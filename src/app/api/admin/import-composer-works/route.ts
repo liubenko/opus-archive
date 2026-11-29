@@ -309,7 +309,7 @@ export async function POST(request: Request) {
         dedup_key: meta.dedupKey,
         status: "pending",
         suggestion_type: "work",
-        source_type: "composer_catalog_sync",
+        source_type: "season_sync",
         suggested_composer_name: composer.name,
         matched_composer_id: composer.id,
         suggested_work_title: cand.title,
