@@ -25,6 +25,7 @@ import { WorkListeningPanel } from "@/components/WorkListeningPanel";
 import { WorkImslpEditions } from "@/components/WorkImslpEditions";
 import { WorkWorkspaceActions } from "@/components/WorkWorkspaceActions";
 import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
+import { SuggestWorkEditButton } from "@/components/SuggestWorkEditModal";
 
 export const dynamic = "force-dynamic";
 
@@ -333,6 +334,21 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
             <WorkWorkspaceActions
               workId={work.id}
               defaultDuration={work.duration_minutes}
+            />
+
+            <SuggestWorkEditButton
+              work={{
+                id: work.id,
+                title: work.title,
+                genre: work.genre,
+                catalog_display: work.catalog_display,
+                year_composed: work.year_composed,
+                key_signature: work.key_signature,
+                duration_minutes: work.duration_minutes,
+                instrumentation: work.instrumentation,
+                imslp_url: work.imslp_url,
+                description: work.description,
+              }}
             />
 
             <AdminWorkEnrichButton

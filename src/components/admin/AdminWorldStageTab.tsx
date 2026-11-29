@@ -727,6 +727,46 @@ export function AdminWorldStageTab({
       const catRaw = sug.suggested_catalog_display?.trim() || null;
       const catMatch = catRaw?.match(/^([A-Za-z]+\.?)\s*(.+)$/);
 
+      // If this suggestion is an Edit Request for an existing work, UPDATE that work instead of inserting a duplicate!
+      if (sug.resolved_work_id) {
+        const { error: upErr } = await supabase
+          .from("works")
+          .update({
+            title: sug.suggested_work_title.trim(),
+            genre: sug.suggested_genre || "Orchestral",
+            catalog_system: catMatch ? catMatch[1] : null,
+            catalog_number: catMatch ? catMatch[2] : null,
+            year_composed: sug.suggested_year ?? null,
+            key_signature: sug.suggested_key_signature?.trim() || null,
+            duration_minutes: sug.suggested_duration_minutes ?? null,
+            instrumentation: sug.suggested_instrumentation?.trim() || null,
+            description: sug.suggested_description?.trim() || null,
+            imslp_url: sug.suggested_imslp_url?.trim() || null,
+          })
+          .eq("id", sug.resolved_work_id);
+
+        if (upErr) {
+          showToast("error", upErr.message || "Failed to apply edit.");
+          return;
+        }
+
+        await supabase
+          .from("catalog_suggestions")
+          .update({
+            status: "approved",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", sug.id);
+
+        showToast(
+          "success",
+          `Applied suggested changes to "${sug.suggested_work_title}"!`
+        );
+        loadStageAdmin();
+        onCatalogChanged();
+        return;
+      }
+
       const { data: newWork, error: workErr } = await supabase
         .from("works")
         .insert({
@@ -1787,6 +1827,7 @@ export function AdminWorldStageTab({
             {/* ============================================================= */}
             {visibleWorks.map((sug) => {
               const isComposerProposal = sug.suggestion_type === "composer";
+              const isWorkEdit = !isComposerProposal && Boolean(sug.resolved_work_id);
               const isUserSearch = sug.source_type === "user_search";
               const matchedComp = sug.matched_composer_id
                 ? composerById.get(sug.matched_composer_id)
@@ -1806,7 +1847,9 @@ export function AdminWorldStageTab({
                         className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
                           isComposerProposal
                             ? "bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30"
-                            : "bg-amber-500/10 text-[#9a7432] dark:text-[#e3c27d] border-amber-500/30"
+                            : isWorkEdit
+                              ? "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                              : "bg-amber-500/10 text-[#9a7432] dark:text-[#e3c27d] border-amber-500/30"
                         }`}
                       >
                         {isComposerProposal ? (
@@ -1814,14 +1857,26 @@ export function AdminWorldStageTab({
                         ) : (
                           <Music className="w-3 h-3" />
                         )}
-                        {isComposerProposal ? "Composer" : "Work"}
+                        {isComposerProposal
+                          ? "Composer"
+                          : isWorkEdit
+                            ? `Edit Request · Work #${sug.resolved_work_id}`
+                            : "Work"}
                       </span>
 
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-stone-200/70 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
-                        {isUserSearch
-                          ? "Community Search Proposal"
-                          : sug.source_context || "Season Sync"}
+                        {isWorkEdit
+                          ? sug.source_context || "User Edit Proposal"
+                          : isUserSearch
+                            ? "Community Search Proposal"
+                            : sug.source_context || "Season Sync"}
                       </span>
+
+                      {sug.submitter_note && (
+                        <span className="text-[11px] italic text-stone-600 dark:text-stone-300">
+                          &ldquo;{sug.submitter_note}&rdquo;
+                        </span>
+                      )}
 
                       {sug.source_url && (
                         <a

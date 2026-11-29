@@ -38,6 +38,15 @@ export async function POST(request: Request) {
   }
 
   const authHeader = request.headers.get("Authorization");
+  const isEditWork = body.mode === "edit_work";
+
+  if (isEditWork && !authHeader?.startsWith("Bearer ")) {
+    return NextResponse.json(
+      { error: "Please sign in to suggest changes." },
+      { status: 401 }
+    );
+  }
+
   const client = createClient<Database>(supabaseUrl, supabaseAnonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
     ...(authHeader?.startsWith("Bearer ")
@@ -45,9 +54,20 @@ export async function POST(request: Request) {
       : {}),
   });
 
-  const { data, error } = await client.rpc("submit_catalog_suggestion", {
-    payload: body as unknown as Json,
-  });
+  const { data, error } = isEditWork
+    ? await (
+        client as unknown as {
+          rpc: (
+            fn: string,
+            args: { payload: Json }
+          ) => Promise<{ data: unknown; error: { message: string } | null }>;
+        }
+      ).rpc("submit_work_edit_suggestion", {
+        payload: body as unknown as Json,
+      })
+    : await client.rpc("submit_catalog_suggestion", {
+        payload: body as unknown as Json,
+      });
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });

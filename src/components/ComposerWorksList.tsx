@@ -1,9 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Clock, Layers, Search, Sparkles, Music, FileMusic, ExternalLink } from "lucide-react";
+import {
+  Clock,
+  Layers,
+  Search,
+  Sparkles,
+  Music,
+  FileMusic,
+  ExternalLink,
+  PencilLine,
+} from "lucide-react";
+import { supabase } from "@/lib/supabase";
 import type { Work } from "@/types/database";
+import { SuggestWorkEditModal } from "./SuggestWorkEditModal";
 
 interface ComposerWorksListProps {
   works: Work[];
@@ -13,6 +24,24 @@ export function ComposerWorksList({ works }: ComposerWorksListProps) {
   const [genreFilter, setGenreFilter] = useState<string>("All");
   const [popularOnly, setPopularOnly] = useState<boolean>(false);
   const [query, setQuery] = useState<string>("");
+  const [isSignedIn, setIsSignedIn] = useState(false);
+  const [suggestingWork, setSuggestingWork] = useState<Work | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active) setIsSignedIn(Boolean(session?.user));
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_ev, session) => {
+      setIsSignedIn(Boolean(session?.user));
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const genres = useMemo(() => {
     return Array.from(new Set(works.map((w) => w.genre))).sort();
@@ -205,10 +234,27 @@ export function ComposerWorksList({ works }: ComposerWorksListProps) {
                     <ExternalLink className="w-2.5 h-2.5 opacity-75" />
                   </a>
                 )}
+                {isSignedIn && (
+                  <button
+                    type="button"
+                    onClick={() => setSuggestingWork(work)}
+                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-stone-200 dark:border-stone-700 text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-900 dark:hover:text-stone-100 transition-colors cursor-pointer"
+                  >
+                    <PencilLine className="w-3 h-3" />
+                    Suggest Edit
+                  </button>
+                )}
               </div>
             </div>
           ))}
         </div>
+      )}
+
+      {suggestingWork && (
+        <SuggestWorkEditModal
+          work={suggestingWork}
+          onClose={() => setSuggestingWork(null)}
+        />
       )}
     </div>
   );
