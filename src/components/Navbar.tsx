@@ -1,9 +1,20 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Music2, Library, Network, Users, Bookmark, Search, Globe2 } from "lucide-react";
+import {
+  Music2,
+  Library,
+  Network,
+  Users,
+  Bookmark,
+  Search,
+  Globe2,
+  Shield,
+} from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
+import { supabase } from "@/lib/supabase";
 
 const NAV_ITEMS = [
   { href: "/", label: "Composers", icon: Users },
@@ -15,6 +26,24 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!active) return;
+      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   return (
     <header className="sticky top-0 z-40 border-b border-stone-200/80 dark:border-stone-800/80 bg-[#faf8f4]/90 dark:bg-[#11100e]/90 backdrop-blur-md">
@@ -69,6 +98,20 @@ export function Navbar() {
             <Search className="w-3.5 h-3.5" />
             <span className="hidden md:inline font-mono text-[11px]">⌘K</span>
           </button>
+          {isAdmin && (
+            <Link
+              href="/admin"
+              title="Admin Cabinet"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
+                pathname.startsWith("/admin")
+                  ? "bg-[#9a7432] dark:bg-[#d4af6a] border-[#9a7432] dark:border-[#d4af6a] text-white dark:text-[#11100e]"
+                  : "border-amber-300/80 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-900/50"
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Admin</span>
+            </Link>
+          )}
           <ThemeToggle />
         </div>
       </div>

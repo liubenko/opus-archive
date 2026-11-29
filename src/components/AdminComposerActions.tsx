@@ -277,8 +277,8 @@ export function AdminComposerActions({
   }
 
   return (
-    <div className="space-y-1.5 shrink-0">
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="pt-2 border-t border-stone-200/70 dark:border-stone-800/80 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={handleEnrich}

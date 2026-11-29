@@ -122,57 +122,29 @@ export default async function ComposerDetailPage({
             size="xl"
           />
 
-          <div className="flex-1 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
-                  >
-                    <span className={`w-2 h-2 rounded-full ${eraStyle.color}`} />
-                    {composer.era}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs text-stone-500 dark:text-stone-400">
-                    <Globe className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500" />
-                    {composer.nationality}
-                  </span>
-                </div>
-
-                <h1 className="font-serif text-3xl sm:text-4xl font-bold text-[#1a1816] dark:text-[#f3efe6] mt-2">
-                  {composer.name}
-                </h1>
-                {composer.full_name !== composer.name && (
-                  <p className="text-sm text-stone-500 dark:text-stone-400 mt-0.5">
-                    {composer.full_name}
-                  </p>
-                )}
+          <div className="flex-1 min-w-0 space-y-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${eraStyle.color}`} />
+                  {composer.era}
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs text-stone-500 dark:text-stone-400">
+                  <Globe className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500" />
+                  {composer.nationality}
+                </span>
               </div>
 
-              <AdminComposerActions
-                composer={{
-                  id: composer.id,
-                  name: composer.name,
-                  full_name: composer.full_name,
-                  sort_name: composer.sort_name,
-                  era: composer.era,
-                  nationality: composer.nationality,
-                  birth_year: composer.birth_year,
-                  death_year: composer.death_year,
-                  birth_place: composer.birth_place,
-                  avatar_url: composer.avatar_url,
-                  imslp_url: composer.imslp_url,
-                  short_bio: composer.short_bio,
-                  notable_for: composer.notable_for,
-                }}
-                missingFields={[
-                  !composer.avatar_url ? "Portrait" : null,
-                  !composer.imslp_url ? "IMSLP Link" : null,
-                  !composer.birth_place ? "Birth Place" : null,
-                  !composer.short_bio || composer.short_bio.trim().length < 40
-                    ? "Biography"
-                    : null,
-                ].filter((x): x is string => Boolean(x))}
-              />
+              <h1 className="font-serif text-3xl sm:text-4xl font-bold text-[#1a1816] dark:text-[#f3efe6] mt-2">
+                {composer.name}
+              </h1>
+              {composer.full_name !== composer.name && (
+                <p className="text-sm text-stone-500 dark:text-stone-400 mt-0.5">
+                  {composer.full_name}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-stone-600 dark:text-stone-400">
@@ -214,6 +186,32 @@ export default async function ComposerDetailPage({
             <p className="text-sm sm:text-base text-stone-700 dark:text-stone-300 leading-relaxed">
               {composer.short_bio}
             </p>
+
+            <AdminComposerActions
+              composer={{
+                id: composer.id,
+                name: composer.name,
+                full_name: composer.full_name,
+                sort_name: composer.sort_name,
+                era: composer.era,
+                nationality: composer.nationality,
+                birth_year: composer.birth_year,
+                death_year: composer.death_year,
+                birth_place: composer.birth_place,
+                avatar_url: composer.avatar_url,
+                imslp_url: composer.imslp_url,
+                short_bio: composer.short_bio,
+                notable_for: composer.notable_for,
+              }}
+              missingFields={[
+                !composer.avatar_url ? "Portrait" : null,
+                !composer.imslp_url ? "IMSLP Link" : null,
+                !composer.birth_place ? "Birth Place" : null,
+                !composer.short_bio || composer.short_bio.trim().length < 40
+                  ? "Biography"
+                  : null,
+              ].filter((x): x is string => Boolean(x))}
+            />
           </div>
         </div>
       </section>
