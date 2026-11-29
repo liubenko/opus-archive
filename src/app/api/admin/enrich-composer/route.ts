@@ -66,7 +66,22 @@ export async function POST(request: Request) {
   const patch: Database["public"]["Tables"]["composers"]["Update"] = {};
   const updatedFields: string[] = [];
 
-  if (!comp.avatar_url && top.avatar_url) {
+  // Check if existing avatar_url is missing OR broken (e.g. stale Special:FilePath / 404 image)
+  let needsAvatar = !comp.avatar_url;
+  if (comp.avatar_url && top.avatar_url && comp.avatar_url !== top.avatar_url) {
+    if (/Special:FilePath|Special:Redirect/i.test(comp.avatar_url)) {
+      needsAvatar = true;
+    } else {
+      try {
+        const head = await fetch(comp.avatar_url, { method: "HEAD" });
+        if (!head.ok) needsAvatar = true;
+      } catch {
+        needsAvatar = true;
+      }
+    }
+  }
+
+  if (needsAvatar && top.avatar_url) {
     patch.avatar_url = top.avatar_url;
     updatedFields.push("Portrait");
   }

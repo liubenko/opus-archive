@@ -504,7 +504,24 @@ async function searchMultilingualWikipedia(
     }
   }
 
-  return Array.from(byKey.values()).slice(0, limit + 1);
+  // Rank exact biographical/topic titles above tangential articles ("Death of ...", "List of ...", "Works by ...")
+  const qLower = q.toLowerCase();
+  const latinLower = latinQuery.toLowerCase();
+  const scoreWikiHit = (item: WikiSummaryWithLang) => {
+    const t = String(item.title || "").replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
+    let score = 0;
+    if (t === qLower || t === latinLower) score += 100;
+    else if (t.startsWith(qLower) || t.startsWith(latinLower)) score += 40;
+    if (/^(?:death of|list of|works by|compositions by|discography of|legacy of|category:)/i.test(t)) {
+      score -= 80;
+    }
+    if (item.thumbnail?.source) score += 5;
+    return score;
+  };
+
+  return Array.from(byKey.values())
+    .sort((a, b) => scoreWikiHit(b) - scoreWikiHit(a))
+    .slice(0, limit + 1);
 }
 
 /**
