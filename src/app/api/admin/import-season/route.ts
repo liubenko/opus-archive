@@ -4,6 +4,7 @@ import type { Database } from "@/types/database";
 import {
   extractEventsMultiTier,
   fetchKyivPhilharmonicEvents,
+  fetchWpRestServiceLiveEvents,
   parseNyPhilPrograms,
   splitComposerAndWork,
 } from "../../../../../scripts/lib/season-parser.mjs";
@@ -141,11 +142,28 @@ export async function POST(request: Request) {
     }
     const html = fetchRes.text;
 
-    const { events: rawEvents, tierUsed } = extractEventsMultiTier(
+    let { events: rawEvents, tierUsed } = extractEventsMultiTier(
       html,
       tourUrl,
       { defaultTitlePrefix: perf.name }
     );
+
+    // Fallback for headless WordPress artist SPAs exposing `/wp-json/restservice/get_all_posts` (e.g. raphaelagromes.de)
+    if (
+      rawEvents.length === 0 &&
+      (/id=["']appRoot["']|webAppConfig|raphaelagromes\.de/i.test(html) ||
+        /raphaelagromes\.de/i.test(tourUrl))
+    ) {
+      const wpLive = (await fetchWpRestServiceLiveEvents(
+        tourUrl,
+        perf.name,
+        40
+      )) as IncomingStageEvent[];
+      if (wpLive.length > 0) {
+        rawEvents = wpLive;
+        tierUsed = "wp_restservice";
+      }
+    }
 
     const incoming: IncomingStageEvent[] = rawEvents.map((ev) => {
       const existingPerfs = ev.performers || [];

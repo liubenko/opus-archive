@@ -21,6 +21,8 @@ import {
   Loader2,
   AlertCircle,
   Globe2,
+  Building2,
+  Mic2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -32,6 +34,7 @@ import type {
 import { ERA_ORDER, RELATION_META, formatLifespan } from "@/lib/constants";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { AdminWorldStageTab } from "./AdminWorldStageTab";
+import { AdminStageDirectoryTab } from "./AdminStageDirectoryTab";
 
 const WORK_GENRES = [
   "Symphony",
@@ -47,7 +50,16 @@ const WORK_GENRES = [
   "Stage & Incidental",
 ] as const;
 
-type TabId = "overview" | "stage" | "composers" | "works" | "relations" | "settings";
+type TabId =
+  | "overview"
+  | "stage"
+  | "orchestras"
+  | "soloists"
+  | "venues"
+  | "composers"
+  | "works"
+  | "relations"
+  | "settings";
 
 function slugify(text: string) {
   return text
@@ -82,6 +94,9 @@ export function AdminPanel() {
     composers: 0,
     works: 0,
     relations: 0,
+    orchestras: 0,
+    soloists: 0,
+    venues: 0,
     pendingSuggestions: 0,
     missingAvatars: 0,
     missingYears: 0,
@@ -170,6 +185,9 @@ export function AdminPanel() {
       pendingSugRes,
       pendingEntRes,
       pendingCpRes,
+      orchCountRes,
+      solCountRes,
+      venuesCountRes,
     ] = await Promise.all([
       supabase.from("composers").select("*").order("sort_name", { ascending: true }),
       supabase.from("composer_relations").select("*").order("id", { ascending: false }),
@@ -203,6 +221,15 @@ export function AdminPanel() {
         .from("concert_event_proposals")
         .select("*", { count: "exact", head: true })
         .eq("status", "pending"),
+      supabase
+        .from("performers")
+        .select("*", { count: "exact", head: true })
+        .in("performer_type", ["orchestra", "ensemble"]),
+      supabase
+        .from("performers")
+        .select("*", { count: "exact", head: true })
+        .in("performer_type", ["soloist", "conductor"]),
+      supabase.from("venues").select("*", { count: "exact", head: true }),
     ]);
 
     const compList = compListRes.data ?? [];
@@ -215,6 +242,9 @@ export function AdminPanel() {
       composers: compList.length,
       works: worksCountRes.count ?? 0,
       relations: relList.length,
+      orchestras: orchCountRes.count ?? 0,
+      soloists: solCountRes.count ?? 0,
+      venues: venuesCountRes.count ?? 0,
       pendingSuggestions:
         (pendingSugRes.count ?? 0) +
         (pendingEntRes.count ?? 0) +
@@ -795,6 +825,21 @@ export function AdminPanel() {
       label: `Stage & Inbox (${stats.pendingSuggestions})`,
       icon: Globe2,
     },
+    {
+      id: "orchestras",
+      label: `Orchestras (${stats.orchestras})`,
+      icon: Users,
+    },
+    {
+      id: "soloists",
+      label: `Soloists & Conductors (${stats.soloists})`,
+      icon: Mic2,
+    },
+    {
+      id: "venues",
+      label: `Venues (${stats.venues})`,
+      icon: Building2,
+    },
     { id: "composers", label: `Composers (${composers.length})`, icon: Users },
     { id: "works", label: `Works (${stats.works})`, icon: Music },
     { id: "relations", label: `Connections (${relations.length})`, icon: Network },
@@ -865,6 +910,29 @@ export function AdminPanel() {
           </button>
         ))}
       </div>
+
+      {/* DEDICATED DIRECTORY TABS: ORCHESTRAS, SOLOISTS/CONDUCTORS, VENUES */}
+      {activeTab === "orchestras" && (
+        <AdminStageDirectoryTab
+          mode="orchestras"
+          onCatalogChanged={loadCoreData}
+          showToast={showToast}
+        />
+      )}
+      {activeTab === "soloists" && (
+        <AdminStageDirectoryTab
+          mode="soloists"
+          onCatalogChanged={loadCoreData}
+          showToast={showToast}
+        />
+      )}
+      {activeTab === "venues" && (
+        <AdminStageDirectoryTab
+          mode="venues"
+          onCatalogChanged={loadCoreData}
+          showToast={showToast}
+        />
+      )}
 
       {/* TAB 1: OVERVIEW */}
       {activeTab === "overview" && (

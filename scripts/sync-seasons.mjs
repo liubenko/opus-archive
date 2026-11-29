@@ -27,6 +27,7 @@ import {
   computeCanonicalFingerprint,
   extractEventsMultiTier,
   fetchKyivPhilharmonicEvents,
+  fetchWpRestServiceLiveEvents,
   matchCatalogVenue,
   parseNyPhilPrograms,
 } from "./lib/season-parser.mjs";
@@ -172,6 +173,18 @@ async function fetchAndExtractMultiTier(url, options = {}) {
             : tier12.tierUsed,
         blocked: false,
       };
+    }
+
+    // Headless WP `/wp-json/restservice/get_all_posts` fallback (e.g. raphaelagromes.de)
+    if (/id=["']appRoot["']|webAppConfig|raphaelagromes\.de/i.test(fetchRes.text)) {
+      const wpLive = await fetchWpRestServiceLiveEvents(
+        url,
+        options.defaultTitlePrefix || "",
+        40
+      );
+      if (wpLive.length > 0) {
+        return { events: wpLive, tierUsed: "wp_restservice", blocked: false };
+      }
     }
   }
 

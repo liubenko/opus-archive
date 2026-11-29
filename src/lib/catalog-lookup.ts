@@ -1307,7 +1307,100 @@ export async function discoverCalendarUrl(
       }
     }
 
-    return bestScore >= 5 ? bestUrl : null;
+    if (bestScore >= 5 && bestUrl) return bestUrl;
+
+    // Fallback for JS SPAs (e.g. headless WordPress): check /page-sitemap.xml or /sitemap.xml
+    for (const smPath of ["/page-sitemap.xml", "/sitemap.xml"]) {
+      try {
+        const smCtrl = new AbortController();
+        const smTimer = setTimeout(() => smCtrl.abort(), 2500);
+        const smRes = await fetch(`${base.origin}${smPath}`, {
+          headers: { "User-Agent": UA },
+          signal: smCtrl.signal,
+        });
+        clearTimeout(smTimer);
+        if (!smRes.ok) continue;
+        const xml = await smRes.text();
+        const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/gi)].map((m) =>
+          m[1].trim()
+        );
+        const calLoc =
+          locs.find((u) =>
+            /\/(?:en|de)?\/?(?:live|concerts?|konzerte|termine|tour|calendar|schedule|events|agenda)\/?$/i.test(
+              u
+            )
+          ) ||
+          locs.find((u) =>
+            /(?:live|concerts?|konzerte|termine|tour|calendar|schedule)/i.test(u) &&
+            !/archiv/i.test(u)
+          );
+        if (calLoc) return calLoc;
+      } catch {
+        // Ignore sitemap fallback error
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fallback official website discovery from a Wikipedia article's External Links (`prop=extlinks`)
+ * when Wikidata P856 and MusicBrainz have no official homepage listed (e.g. Raphaela Gromes).
+ */
+async function findWikipediaOfficialWebsite(
+  lang: WikiLang,
+  pageTitle: string,
+  artistName: string
+): Promise<string | null> {
+  if (!pageTitle) return null;
+  const surname = artistName
+    .trim()
+    .split(/\s+/)
+    .pop()
+    ?.toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  if (!surname || surname.length < 4) return null;
+
+  try {
+    const r = await fetch(
+      `https://${lang}.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+        pageTitle
+      )}&prop=extlinks&ellimit=15&format=json`,
+      { headers: { "User-Agent": UA } }
+    );
+    if (!r.ok) return null;
+    const j = (await r.json()) as {
+      query?: {
+        pages?: Record<string, { extlinks?: { "*"?: string }[] }>;
+      };
+    };
+    const page = Object.values(j.query?.pages ?? {})[0];
+    const links = (page?.extlinks ?? [])
+      .map((x) => x["*"] || "")
+      .filter(Boolean);
+
+    for (const raw of links) {
+      try {
+        const u = new URL(raw);
+        const host = u.hostname.toLowerCase();
+        if (
+          /wikipedia|wikimedia|wikidata|youtube|youtu\.be|facebook|instagram|twitter|x\.com|imdb|viaf|d-nb|spotify|apple|discogs|musicbrainz|toolforge|allmusic/i.test(
+            host
+          )
+        ) {
+          continue;
+        }
+        if (host.includes(surname)) {
+          return `https://${u.hostname}`;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -1675,15 +1768,28 @@ export async function lookupPerformerCandidates(
         wd?.occupationQids || []
       );
 
+    let wikiExtSite: string | null = null;
+    if (i === 0 && !wd?.website && !mbOfficialSite && sum.title) {
+      wikiExtSite = await findWikipediaOfficialWebsite(
+        sum.wikiLang,
+        sum.title,
+        displayName
+      );
+    }
+
     const websiteUrl =
       wd?.website ||
       (i === 0 ? mbOfficialSite : null) ||
+      wikiExtSite ||
       wd?.describedAtUrl ||
       (i === 0 ? kyivRoster?.calendarUrl || null : null);
 
+    const primarySiteForCrawl =
+      wd?.website || (i === 0 ? mbOfficialSite : null) || wikiExtSite;
+
     const crawledCalendar =
-      i === 0 && (wd?.website || mbOfficialSite)
-        ? await discoverCalendarUrl(wd?.website || mbOfficialSite)
+      i === 0 && primarySiteForCrawl
+        ? await discoverCalendarUrl(primarySiteForCrawl)
         : null;
 
     const calendarUrl =

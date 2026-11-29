@@ -1143,3 +1143,239 @@ export async function fetchKyivPhilharmonicEvents(limit = 12) {
 
   return out;
 }
+
+const EURO_COUNTRY_ABBR = {
+  D: "Germany",
+  DE: "Germany",
+  A: "Austria",
+  AT: "Austria",
+  CH: "Switzerland",
+  F: "France",
+  FR: "France",
+  I: "Italy",
+  IT: "Italy",
+  UK: "United Kingdom",
+  GB: "United Kingdom",
+  US: "United States",
+  USA: "United States",
+  NL: "Netherlands",
+  B: "Belgium",
+  BE: "Belgium",
+  E: "Spain",
+  ES: "Spain",
+  P: "Portugal",
+  PL: "Poland",
+  CZ: "Czech Republic",
+  SK: "Slovakia",
+  HU: "Hungary",
+  DK: "Denmark",
+  S: "Sweden",
+  SE: "Sweden",
+  N: "Norway",
+  NO: "Norway",
+  FIN: "Finland",
+  FI: "Finland",
+  JP: "Japan",
+  KR: "South Korea",
+  CN: "China",
+  UA: "Ukraine",
+  CA: "Canada",
+  AU: "Australia",
+  LU: "Luxembourg",
+  LI: "Liechtenstein",
+};
+
+const EURO_CITY_ENGLISH = {
+  Wien: "Vienna",
+  München: "Munich",
+  Köln: "Cologne",
+  Nürnberg: "Nuremberg",
+  Zürich: "Zurich",
+  Genf: "Geneva",
+  Mailand: "Milan",
+  Rom: "Rome",
+  Venedig: "Venice",
+  Prag: "Prague",
+  Warschau: "Warsaw",
+  Brüssel: "Brussels",
+};
+
+function parseTimeFromText(text) {
+  // Match "19:30 Uhr", "19.30 Uhr", "7:30 pm", "4 pm", "20:00"
+  const m24 = text.match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\s*(?:Uhr|h\b)?/i);
+  if (m24 && Number(m24[1]) >= 10) {
+    return `${String(m24[1]).padStart(2, "0")}:${m24[2]}`;
+  }
+  const m12 = text.match(/\b(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\b/i);
+  if (m12) {
+    let h = Number(m12[1]);
+    const min = m12[2] || "00";
+    const ap = m12[3].toLowerCase();
+    if (ap === "pm" && h < 12) h += 12;
+    if (ap === "am" && h === 12) h = 0;
+    return `${String(h).padStart(2, "0")}:${min}`;
+  }
+  return "19:30";
+}
+
+/**
+ * Fetches structured concerts from headless WordPress artist sites exposing
+ * `/wp-json/restservice/get_all_posts` (e.g. raphaelagromes.de).
+ */
+export async function fetchWpRestServiceLiveEvents(
+  siteUrl,
+  defaultPerformerName = "",
+  limit = 40
+) {
+  let origin = "";
+  try {
+    origin = new URL(siteUrl).origin;
+  } catch {
+    return [];
+  }
+
+  const endpoint = `${origin}/wp-json/restservice/get_all_posts`;
+  const res = await fetch(endpoint, {
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "application/json",
+    },
+  }).catch(() => null);
+  if (!res?.ok) return [];
+
+  const json = await res.json().catch(() => null);
+  if (!json || typeof json !== "object") return [];
+
+  const liveNode =
+    (Array.isArray(json.en?.live?._post?.acf?.sections) && json.en.live) ||
+    (Array.isArray(json.de?.live?._post?.acf?.sections) && json.de.live) ||
+    null;
+
+  const sections = liveNode?._post?.acf?.sections;
+  if (!Array.isArray(sections)) return [];
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const hostSlug = new URL(siteUrl).hostname.replace(/^www\./, "");
+  const out = [];
+
+  for (const sec of sections) {
+    const modules = Array.isArray(sec?.modules) ? sec.modules : [];
+    for (const mod of modules) {
+      const dateRaw = String(mod?.date || "").trim();
+      const isoBase = parseFlexibleDateToIso(dateRaw);
+      if (!isoBase) continue;
+      const datePart = isoBase.slice(0, 10);
+      if (datePart < todayIso) continue;
+
+      const locRaw = decodeHtmlEntities(stripTags(mod?.title || "")).trim();
+      const locParts = locRaw.split(/\s*\/\s*/);
+      const rawCity = (locParts[0] || "").trim();
+      const city = EURO_CITY_ENGLISH[rawCity] || rawCity || "Unknown City";
+      const countryCode = (locParts[1] || "").trim().toUpperCase();
+      const country = EURO_COUNTRY_ABBR[countryCode] || "Germany";
+
+      const rawText = decodeHtmlEntities(String(mod?.text || ""))
+        .replace(/\r\n/g, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .trim();
+      const lines = rawText
+        .split("\n")
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+
+      const timeStr = parseTimeFromText(rawText);
+      const startsAt = `${datePart}T${timeStr}:00+01:00`;
+
+      // Extract co-performers & venue name from lines
+      const performers = [];
+      let venueName = null;
+      for (const line of lines) {
+        // e.g. "Duo recital with Julian Riem, piano" or "Alondra de la Parra, conductor"
+        const withMatch = line.match(
+          /(?:with|mit)\s+([A-ZÄÖÜ][^,&\n]{2,50}?)(?:,\s*(piano|klavier|conductor|dirigent|violin|violine|cello|soprano|tenor|orchestra))?(?:\s*&|$)/i
+        );
+        if (withMatch) {
+          const pName = withMatch[1].trim().replace(/\s*&\s*$/, "");
+          const pInst = withMatch[2]?.trim() || null;
+          if (pName.length >= 3 && !/recital|concert|konzert/i.test(pName)) {
+            performers.push({
+              name: pName,
+              role: inferRoleFromNameOrJob(pName, pInst || ""),
+              instrument: pInst
+                ? pInst[0].toUpperCase() + pInst.slice(1).toLowerCase()
+                : null,
+            });
+          }
+        }
+        const roleLine = line.match(
+          /^([A-ZÄÖÜ][^,\n]{3,45}),\s*(conductor|dirigent|piano|klavier|violin|violine|viola|cello|soprano|mezzo-soprano|tenor|baritone)$/i
+        );
+        if (roleLine) {
+          const pName = roleLine[1].trim();
+          const pInst = roleLine[2].trim();
+          if (!performers.some((p) => p.name.toLowerCase() === pName.toLowerCase())) {
+            performers.push({
+              name: pName,
+              role: inferRoleFromNameOrJob(pName, pInst),
+              instrument: pInst[0].toUpperCase() + pInst.slice(1).toLowerCase(),
+            });
+          }
+        }
+      }
+
+      // Venue line is usually the last line containing a hall/time/city
+      const venueLine =
+        [...lines]
+          .reverse()
+          .find((l) =>
+            /saal|hall|philharmoni|musikverein|konzerthaus|brucknerhaus|theater|oper|kirche|schloss|festspiel|zentrum|forum|palais|museum|tonhalle|elbp|alte oper|laeiszhalle|gasteig|stadthalle|kurhaus|stiftung|stätten/i.test(
+              l
+            )
+          ) || lines[lines.length - 1];
+
+      if (venueLine) {
+        venueName = venueLine
+          .replace(/\b(?:\d{1,2}[:.]\d{2}\s*(?:Uhr|h)?|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi, "")
+          .replace(/^[,\s·–-]+|[,\s·–-]+$/g, "")
+          .replace(new RegExp(`^${rawCity}[,\\s]+`, "i"), "")
+          .trim();
+      }
+      if (!venueName || venueName.length < 3) {
+        venueName = `${city} Concert Venue`;
+      }
+
+      const ticketLink =
+        (Array.isArray(mod?.links) &&
+          mod.links.find((l) => l?.extern)?.extern) ||
+        siteUrl;
+
+      const programLead = lines[0] || `${defaultPerformerName || "Live"} in ${city}`;
+      const cleanTitle =
+        defaultPerformerName &&
+        !programLead.toLowerCase().includes(defaultPerformerName.toLowerCase())
+          ? `${defaultPerformerName} — ${programLead}`
+          : programLead;
+
+      out.push({
+        externalKey: `wprest:${hostSlug}:${datePart}:${slugify(city).slice(0, 20)}:${slugify(venueName).slice(0, 24)}`,
+        title: cleanTitle.slice(0, 140),
+        subtitle: lines.slice(1).join(" · ").slice(0, 180) || null,
+        startsAt,
+        season: datePart >= "2026-08-01" && datePart < "2027-08-01" ? "2026/27" : "2027/28",
+        venueName,
+        city,
+        country,
+        sourceUrl: ticketLink,
+        ticketUrl: ticketLink,
+        performers,
+        works: [],
+      });
+
+      if (out.length >= limit) break;
+    }
+    if (out.length >= limit) break;
+  }
+
+  return out;
+}
