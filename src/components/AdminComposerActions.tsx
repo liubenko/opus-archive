@@ -1,8 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Loader2, Pencil, Shield, Sparkles, X } from "lucide-react";
+import {
+  Check,
+  Inbox,
+  Loader2,
+  Pencil,
+  Shield,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { ERA_ORDER } from "@/lib/constants";
 import type { Database } from "@/types/database";
@@ -35,11 +44,13 @@ export function AdminComposerActions({
   const router = useRouter();
   const [isAdmin, setIsAdmin] = useState(false);
   const [enriching, setEnriching] = useState(false);
+  const [stagingWorks, setStagingWorks] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{
     type: "success" | "info" | "error";
     text: string;
+    inboxLink?: boolean;
   } | null>(null);
 
   const [form, setForm] = useState({
@@ -154,6 +165,71 @@ export function AdminComposerActions({
     }
   }
 
+  async function handleFetchWorksToInbox() {
+    setStagingWorks(true);
+    setStatus(null);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setStatus({ type: "error", text: "Admin session expired." });
+        return;
+      }
+
+      const res = await fetch("/api/admin/import-composer-works", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          composerId: composer.id,
+          mode: "inbox",
+          limit: 60,
+        }),
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        stagedToInbox?: number;
+        linkedImslpScores?: number;
+        skippedExistingWorks?: number;
+        skippedAlreadyInInbox?: number;
+      };
+
+      if (!res.ok) {
+        setStatus({
+          type: "error",
+          text: json.error || "Failed to fetch works.",
+        });
+        return;
+      }
+
+      const staged = json.stagedToInbox ?? 0;
+      const dupCatalog = json.skippedExistingWorks ?? 0;
+      const dupInbox = json.skippedAlreadyInInbox ?? 0;
+
+      if (staged === 0) {
+        setStatus({
+          type: "info",
+          text: `No new works to propose (${dupCatalog} already in catalog, ${dupInbox} already in Inbox).`,
+          inboxLink: dupInbox > 0,
+        });
+      } else {
+        setStatus({
+          type: "success",
+          text: `Sent ${staged} new works to Inbox (${json.linkedImslpScores ?? 0} with IMSLP scores · ${dupCatalog + dupInbox} duplicates skipped).`,
+          inboxLink: true,
+        });
+        router.refresh();
+      }
+    } catch {
+      setStatus({ type: "error", text: "Network error while fetching works." });
+    } finally {
+      setStagingWorks(false);
+    }
+  }
+
   async function handleSaveManualEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!form.name.trim() || !form.birth_year.trim()) return;
@@ -202,11 +278,11 @@ export function AdminComposerActions({
 
   return (
     <div className="space-y-1.5 shrink-0">
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={handleEnrich}
-          disabled={enriching}
+          disabled={enriching || stagingWorks}
           title={
             missingFields.length > 0
               ? `Missing: ${missingFields.join(", ")}`
@@ -230,6 +306,21 @@ export function AdminComposerActions({
 
         <button
           type="button"
+          onClick={handleFetchWorksToInbox}
+          disabled={stagingWorks || enriching}
+          title="Fetch missing works for this composer from OpenOpus, IMSLP & MusicBrainz and stage them in Admin Inbox (deduplicated)"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#211e1a] text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer disabled:opacity-60"
+        >
+          {stagingWorks ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Inbox className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+          )}
+          <span>{stagingWorks ? "Fetching..." : "Fetch Works → Inbox"}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setEditOpen(true)}
           title="Edit composer manually (Admin)"
           className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#211e1a] text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
@@ -240,8 +331,8 @@ export function AdminComposerActions({
       </div>
 
       {status && (
-        <p
-          className={`text-[11px] leading-snug px-2.5 py-1.5 rounded-lg border flex items-start gap-1.5 max-w-xs ${
+        <div
+          className={`text-[11px] leading-snug px-2.5 py-1.5 rounded-lg border flex items-start gap-1.5 max-w-sm ${
             status.type === "success"
               ? "bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200"
               : status.type === "error"
@@ -252,8 +343,18 @@ export function AdminComposerActions({
           {status.type === "success" && (
             <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           )}
-          <span>{status.text}</span>
-        </p>
+          <span>
+            {status.text}{" "}
+            {status.inboxLink && (
+              <Link
+                href="/admin"
+                className="underline font-semibold hover:opacity-80"
+              >
+                Open Inbox →
+              </Link>
+            )}
+          </span>
+        </div>
       )}
 
       {/* Manual Edit Composer Modal */}

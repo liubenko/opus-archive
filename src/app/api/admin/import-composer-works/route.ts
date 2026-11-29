@@ -8,6 +8,7 @@ import {
   isMovementSubworkTitle,
   mapWorkGenre,
 } from "../../../../../scripts/lib/dedup.mjs";
+import { buildSuggestionMetadata } from "../../../../../scripts/lib/season-parser.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -39,8 +40,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const { composerId } = (await request.json().catch(() => ({}))) as {
+  const { composerId, mode = "direct", limit = 60 } = (await request
+    .json()
+    .catch(() => ({}))) as {
     composerId?: number;
+    mode?: "direct" | "inbox";
+    limit?: number;
   };
   if (!composerId) {
     return NextResponse.json(
@@ -48,6 +53,7 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+  const maxBatch = Math.min(Math.max(Number(limit) || 60, 10), 120);
 
   const { data: composer } = await client
     .from("composers")
@@ -219,7 +225,7 @@ export async function POST(request: Request) {
   }
 
   // 2c. Also include IMSLP category pages directly (especially useful for public-domain composers not in OpenOpus!)
-  for (const page of imslpPages.slice(0, 40)) {
+  for (const page of imslpPages.slice(0, 80)) {
     const cleanTitle = page.title.replace(/\s*\([^()]+\)\s*$/, "").trim();
     if (!cleanTitle || isMovementSubworkTitle(cleanTitle)) continue;
     candidateWorks.push({
@@ -230,7 +236,7 @@ export async function POST(request: Request) {
     });
   }
 
-  // Match IMSLP URLs onto OpenOpus/MB candidates and insert unique works
+  // Match IMSLP URLs onto OpenOpus/MB candidates and insert or stage unique works
   const imslpMatcher = buildWorkMatcher(
     imslpPages.map((p) => {
       const clean = p.title.replace(/\s*\([^()]+\)\s*$/, "").trim();
@@ -244,8 +250,25 @@ export async function POST(request: Request) {
     })
   );
 
+  // If staging to inbox, pre-load existing suggestion dedup_keys to avoid inbox duplicates
+  const existingInboxKeys = new Set<string>();
+  if (mode === "inbox") {
+    const { data: existingSugs } = await client
+      .from("catalog_suggestions")
+      .select("dedup_key")
+      .eq("suggestion_type", "work")
+      .or(`matched_composer_id.eq.${composer.id},suggested_composer_name.ilike.%${lastName}%`)
+      .limit(1000);
+    for (const s of existingSugs ?? []) {
+      if (s.dedup_key) existingInboxKeys.add(s.dedup_key);
+    }
+  }
+
   const rowsToInsert: Database["public"]["Tables"]["works"]["Insert"][] = [];
+  const suggestionsToInsert: Database["public"]["Tables"]["catalog_suggestions"]["Insert"][] = [];
   let linkedImslpScores = 0;
+  let skippedExistingWorks = 0;
+  let skippedAlreadyInInbox = 0;
 
   for (const cand of candidateWorks) {
     const cat = extractCatalog(cand.title);
@@ -256,7 +279,10 @@ export async function POST(request: Request) {
       catalog_system: cat.catalog_system,
       catalog_number: cat.catalog_number,
     });
-    if (already) continue;
+    if (already) {
+      skippedExistingWorks++;
+      continue;
+    }
 
     let imslpUrl = cand.imslp_url;
     if (!imslpUrl) {
@@ -270,26 +296,87 @@ export async function POST(request: Request) {
       if (imslpHit?.url) imslpUrl = imslpHit.url;
     }
 
-    if (imslpUrl) linkedImslpScores++;
+    if (mode === "inbox") {
+      const meta = buildSuggestionMetadata(composer.name, cand.title);
+      if (existingInboxKeys.has(meta.dedupKey)) {
+        skippedAlreadyInInbox++;
+        continue;
+      }
+      existingInboxKeys.add(meta.dedupKey);
+      if (imslpUrl) linkedImslpScores++;
 
-    rowsToInsert.push({
-      composer_id: composer.id,
-      title: cand.title,
-      genre: cand.genre,
-      catalog_system: cat.catalog_system,
-      catalog_number: cat.catalog_number,
-      key_signature: extractKey(cand.title),
-      is_popular: cand.is_popular,
-      imslp_url: imslpUrl,
+      suggestionsToInsert.push({
+        dedup_key: meta.dedupKey,
+        status: "pending",
+        suggestion_type: "work",
+        source_type: "composer_catalog_sync",
+        suggested_composer_name: composer.name,
+        matched_composer_id: composer.id,
+        suggested_work_title: cand.title,
+        suggested_genre: cand.genre || meta.genre,
+        suggested_catalog_display:
+          cat.catalog_system && cat.catalog_number
+            ? `${cat.catalog_system} ${cat.catalog_number}`
+            : meta.catalogDisplay,
+        suggested_key_signature: extractKey(cand.title),
+        suggested_imslp_url: imslpUrl,
+        source_context: `Auto-fetched catalog works for ${composer.name} (OpenOpus / IMSLP / MusicBrainz)`,
+        source_url: imslpUrl || composerImslpUrl || null,
+        occurrence_count: 1,
+      });
+
+      matcher.add({
+        title: cand.title,
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+      });
+
+      if (suggestionsToInsert.length >= maxBatch) break;
+    } else {
+      if (imslpUrl) linkedImslpScores++;
+
+      rowsToInsert.push({
+        composer_id: composer.id,
+        title: cand.title,
+        genre: cand.genre,
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+        key_signature: extractKey(cand.title),
+        is_popular: cand.is_popular,
+        imslp_url: imslpUrl,
+      });
+
+      matcher.add({
+        title: cand.title,
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+      });
+
+      if (rowsToInsert.length >= 45) break;
+    }
+  }
+
+  if (mode === "inbox") {
+    if (suggestionsToInsert.length > 0) {
+      const { error: sugErr } = await client
+        .from("catalog_suggestions")
+        .upsert(suggestionsToInsert, {
+          onConflict: "dedup_key",
+          ignoreDuplicates: true,
+        });
+      if (sugErr) {
+        return NextResponse.json({ error: sugErr.message }, { status: 400 });
+      }
+    }
+
+    return NextResponse.json({
+      mode: "inbox",
+      stagedToInbox: suggestionsToInsert.length,
+      linkedImslpScores,
+      skippedExistingWorks,
+      skippedAlreadyInInbox,
+      composerImslpUrl,
     });
-
-    matcher.add({
-      title: cand.title,
-      catalog_system: cat.catalog_system,
-      catalog_number: cat.catalog_number,
-    });
-
-    if (rowsToInsert.length >= 45) break;
   }
 
   if (rowsToInsert.length > 0) {
@@ -300,8 +387,10 @@ export async function POST(request: Request) {
   }
 
   return NextResponse.json({
+    mode: "direct",
     importedWorks: rowsToInsert.length,
     linkedImslpScores,
+    skippedExistingWorks,
     composerImslpUrl,
   });
 }
