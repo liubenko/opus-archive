@@ -1275,41 +1275,84 @@ export async function fetchWpRestServiceLiveEvents(
       const countryCode = (locParts[1] || "").trim().toUpperCase();
       const country = EURO_COUNTRY_ABBR[countryCode] || "Germany";
 
-      const rawText = decodeHtmlEntities(String(mod?.text || ""))
-        .replace(/\r\n/g, "\n")
+      const rawText = String(mod?.text || "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/p>/gi, "\n")
         .replace(/<[^>]+>/g, " ")
-        .trim();
+        .replace(/\r\n/g, "\n");
       const lines = rawText
         .split("\n")
-        .map((l) => l.replace(/\s+/g, " ").trim())
+        .map((l) => decodeHtmlEntities(l).trim())
         .filter(Boolean);
 
-      const timeStr = parseTimeFromText(rawText);
+      const timeStr = parseTimeFromText(lines.join(" "));
       const startsAt = `${datePart}T${timeStr}:00+01:00`;
 
-      // Extract co-performers & venue name from lines
+      // Extract co-performers, works (program), and venue name from separate lines
       const performers = [];
-      let venueName = null;
-      for (const line of lines) {
-        // e.g. "Duo recital with Julian Riem, piano" or "Alondra de la Parra, conductor"
+      const works = [];
+      const KNOWN_SHORTHAND_WORKS = [
+        [/rokoko\s*variations?|rococo\s*variations?/i, "Pyotr Ilyich Tchaikovsky", "Variations on a Rococo Theme, Op. 33"],
+        [/saint-sa[ëe]ns.*(?:cello|violoncello).*?(?:no\.?\s*1|nr\.?\s*1|op\.?\s*33)/i, "Camille Saint-Saëns", "Cello Concerto No. 1 in A minor, Op. 33"],
+        [/dvo[řr][áa]k.*(?:cello|violoncello)\s*(?:concerto|konzert)/i, "Antonín Dvořák", "Cello Concerto in B minor, Op. 104"],
+        [/elgar.*(?:cello|violoncello)\s*(?:concerto|konzert)/i, "Edward Elgar", "Cello Concerto in E minor, Op. 85"],
+        [/schumann.*(?:cello|violoncello)\s*(?:concerto|konzert)/i, "Robert Schumann", "Cello Concerto in A minor, Op. 129"],
+        [/haydn.*(?:cello|violoncello)\s*(?:concerto|konzert).*?(?:c\s*major|c-dur)/i, "Joseph Haydn", "Cello Concerto No. 1 in C major, Hob. VIIb:1"],
+        [/haydn.*(?:cello|violoncello)\s*(?:concerto|konzert).*?(?:d\s*major|d-dur)/i, "Joseph Haydn", "Cello Concerto No. 2 in D major, Hob. VIIb:2"],
+        [/shostakovich|schostakowitsch.*(?:cello|violoncello)\s*(?:concerto|konzert).*?(?:no\.?\s*1|nr\.?\s*1)/i, "Dmitri Shostakovich", "Cello Concerto No. 1 in E-flat major, Op. 107"],
+      ];
+
+      const pushWork = (composerName, workTitle) => {
+        if (!workTitle || workTitle.length < 3) return;
+        if (
+          works.some(
+            (w) =>
+              w.workTitle.toLowerCase() === workTitle.toLowerCase() &&
+              w.composerName.toLowerCase() === composerName.toLowerCase()
+          )
+        ) {
+          return;
+        }
+        works.push({ composerName, workTitle });
+      };
+
+      const fullJoined = lines.join(" ");
+      for (const [rx, comp, title] of KNOWN_SHORTHAND_WORKS) {
+        if (rx.test(fullJoined)) {
+          pushWork(comp, title);
+        }
+      }
+
+      const WORK_KEYWORD_RE =
+        /\b(concerto|konzert|symphon(?:y|ie)|sinfonie|sonat[ae]|quartet(?:t)?|trio|quintet(?:t)?|variations?|variationen|suite|overture|ouvertüre|rhapsod(?:y|ie)|nocturne|serenade|op\.?\s*\d+|bwv\s*\d+|kv\.?\s*\d+|hob\.?)/i;
+      const VENUE_KEYWORD_RE =
+        /saal|hall|philharmoni|musikverein|konzerthaus|brucknerhaus|theater|oper|kirche|schloss|festspiel|zentrum|forum|palais|museum|tonhalle|elbp|alte oper|laeiszhalle|gasteig|stadthalle|kurhaus|stiftung|stätten|kolleg/i;
+
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+
+        // 1. Co-performers ("with Bruckner Orchester Linz &", "Duo recital with Julian Riem, piano", "Alondra de la Parra, conductor")
         const withMatch = line.match(
-          /(?:with|mit)\s+([A-ZÄÖÜ][^,&\n]{2,50}?)(?:,\s*(piano|klavier|conductor|dirigent|violin|violine|cello|soprano|tenor|orchestra))?(?:\s*&|$)/i
+          /(?:with|mit)\s+([A-ZÄÖÜ][^,&\n]{2,55}?)(?:,\s*(piano|klavier|conductor|dirigent|violin|violine|cello|soprano|tenor|orchestra))?(?:\s*&|$)/i
         );
         if (withMatch) {
           const pName = withMatch[1].trim().replace(/\s*&\s*$/, "");
           const pInst = withMatch[2]?.trim() || null;
           if (pName.length >= 3 && !/recital|concert|konzert/i.test(pName)) {
-            performers.push({
-              name: pName,
-              role: inferRoleFromNameOrJob(pName, pInst || ""),
-              instrument: pInst
-                ? pInst[0].toUpperCase() + pInst.slice(1).toLowerCase()
-                : null,
-            });
+            if (!performers.some((p) => p.name.toLowerCase() === pName.toLowerCase())) {
+              performers.push({
+                name: pName,
+                role: inferRoleFromNameOrJob(pName, pInst || ""),
+                instrument: pInst
+                  ? pInst[0].toUpperCase() + pInst.slice(1).toLowerCase()
+                  : null,
+              });
+            }
           }
         }
+
         const roleLine = line.match(
-          /^([A-ZÄÖÜ][^,\n]{3,45}),\s*(conductor|dirigent|piano|klavier|violin|violine|viola|cello|soprano|mezzo-soprano|tenor|baritone)$/i
+          /^([A-ZÄÖÜ][^,\n]{3,48}),\s*(conductor|dirigent|piano|klavier|violin|violine|viola|cello|soprano|mezzo-soprano|tenor|baritone)$/i
         );
         if (roleLine) {
           const pName = roleLine[1].trim();
@@ -1321,18 +1364,54 @@ export async function fetchWpRestServiceLiveEvents(
               instrument: pInst[0].toUpperCase() + pInst.slice(1).toLowerCase(),
             });
           }
+          continue;
+        }
+
+        // Standalone orchestra/ensemble line (e.g. "Stuttgarter Kammerorchester")
+        if (
+          /orchester|orchestra|philharmoni|kammerorchester|quartet|quartett|ensemble/i.test(line) &&
+          !WORK_KEYWORD_RE.test(line) &&
+          !VENUE_KEYWORD_RE.test(line) &&
+          line.length <= 60
+        ) {
+          const cleanOrch = line.replace(/^(?:with|mit)\s+/i, "").replace(/\s*&\s*$/, "").trim();
+          if (!performers.some((p) => p.name.toLowerCase() === cleanOrch.toLowerCase())) {
+            performers.push({
+              name: cleanOrch,
+              role: inferRoleFromNameOrJob(cleanOrch, ""),
+              instrument: null,
+            });
+          }
+          continue;
+        }
+
+        // 2. Program work lines:
+        //    Case A: "Composer: Work" or "Composer – Work"
+        if (WORK_KEYWORD_RE.test(line) && !VENUE_KEYWORD_RE.test(line)) {
+          const sp = splitComposerAndWork(line);
+          if (sp && sp.composerName !== "Unknown Composer") {
+            pushWork(sp.composerName, sp.workTitle);
+          } else {
+            // Case B: "Camille Saint-Saëns Konzert für Violoncello..." (2–3 capitalized words before work keyword)
+            const leadComp = line.match(
+              /^([A-ZÄÖÜ][a-zäöüßéèêë-]+(?:\s+[A-ZÄÖÜ][a-zäöüßéèêë-]+){1,2})\s+((?:Konzert|Concerto|Symphon|Sinfonie|Sonat|Variat|Quartet|Trio|Suite|Rhapsod).+)$/i
+            );
+            if (leadComp) {
+              pushWork(leadComp[1].trim(), leadComp[2].trim());
+            } else if (li > 0 && /^[A-ZÄÖÜ][a-zäöüßéèêë-]+(?:\s+[A-ZÄÖÜ][a-zäöüßéèêë-]+){1,2}$/.test(lines[li - 1])) {
+              // Case C: Previous line is composer name, current line is work title
+              pushWork(lines[li - 1].trim(), line);
+            }
+          }
         }
       }
 
       // Venue line is usually the last line containing a hall/time/city
+      let venueName = null;
       const venueLine =
         [...lines]
           .reverse()
-          .find((l) =>
-            /saal|hall|philharmoni|musikverein|konzerthaus|brucknerhaus|theater|oper|kirche|schloss|festspiel|zentrum|forum|palais|museum|tonhalle|elbp|alte oper|laeiszhalle|gasteig|stadthalle|kurhaus|stiftung|stätten/i.test(
-              l
-            )
-          ) || lines[lines.length - 1];
+          .find((l) => VENUE_KEYWORD_RE.test(l)) || lines[lines.length - 1];
 
       if (venueLine) {
         venueName = venueLine
@@ -1369,7 +1448,7 @@ export async function fetchWpRestServiceLiveEvents(
         sourceUrl: ticketLink,
         ticketUrl: ticketLink,
         performers,
-        works: [],
+        works,
       });
 
       if (out.length >= limit) break;
