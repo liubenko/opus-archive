@@ -112,21 +112,24 @@ export async function POST(request: Request) {
         })
         .eq("id", prop.id);
 
-      // Retroactively resolve `matched_performer_id` inside pending staged concerts
-      const { data: pendingConcerts } = await client
+      // Retroactively resolve `matched_performer_id` inside BOTH pending staged concerts
+      // AND already-published live concerts (`concert_event_performers`) so approval order never matters!
+      const { data: linkedConcerts } = await client
         .from("concert_event_proposals")
-        .select("id, performers_payload")
-        .eq("status", "pending");
+        .select("id, status, resolved_event_id, performers_payload")
+        .in("status", ["pending", "approved"]);
 
-      for (const pc of pendingConcerts ?? []) {
+      for (const pc of linkedConcerts ?? []) {
         const arr = Array.isArray(pc.performers_payload)
           ? (pc.performers_payload as unknown as StagedPerformerPayloadItem[])
           : [];
         let changed = false;
+        let matchedItem: StagedPerformerPayloadItem | null = null;
         const updatedArr = arr.map((item) => {
           if (item.proposal_id === prop.id) {
             changed = true;
-            return { ...item, matched_performer_id: savedPerf.id };
+            matchedItem = { ...item, matched_performer_id: savedPerf.id };
+            return matchedItem;
           }
           return item;
         });
@@ -138,6 +141,40 @@ export async function POST(request: Request) {
                 updatedArr as unknown as Database["public"]["Tables"]["concert_event_proposals"]["Update"]["performers_payload"],
             })
             .eq("id", pc.id);
+
+          // If this concert is already live on World Stage, attach the newly approved performer immediately!
+          if (pc.resolved_event_id && matchedItem) {
+            const role =
+              (matchedItem as StagedPerformerPayloadItem).role ||
+              savedPerf.performer_type ||
+              "soloist";
+            await client.from("concert_event_performers").upsert(
+              {
+                event_id: pc.resolved_event_id,
+                performer_id: savedPerf.id,
+                billing_role: role,
+                instrument_label:
+                  (matchedItem as StagedPerformerPayloadItem).instrument ||
+                  savedPerf.instrument_or_role ||
+                  null,
+                display_order: updatedArr.length,
+              },
+              { onConflict: "event_id,performer_id" }
+            );
+            if (role === "orchestra") {
+              await client
+                .from("concert_events")
+                .update({ primary_orchestra_id: savedPerf.id })
+                .eq("id", pc.resolved_event_id)
+                .is("primary_orchestra_id", null);
+            } else if (role === "conductor") {
+              await client
+                .from("concert_events")
+                .update({ conductor_id: savedPerf.id })
+                .eq("id", pc.resolved_event_id)
+                .is("conductor_id", null);
+            }
+          }
         }
       }
 
