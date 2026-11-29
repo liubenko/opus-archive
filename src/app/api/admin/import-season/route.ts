@@ -14,6 +14,7 @@ import {
   stageIncomingEvents,
   type IncomingStageEvent,
 } from "@/lib/stage-staging";
+import { discoverCalendarUrl } from "@/lib/catalog-lookup";
 
 export const dynamic = "force-dynamic";
 
@@ -103,7 +104,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const tourUrl = await resolvePerformerTourUrl(perf);
+    let tourUrl = await resolvePerformerTourUrl(perf);
     if (!tourUrl) {
       return NextResponse.json(
         {
@@ -113,6 +114,44 @@ export async function POST(request: Request) {
       );
     }
 
+    const polite = createPoliteSession({
+      minDelayMs: 1200,
+      maxDelayMs: 2600,
+      timeoutMs: 9000,
+      firecrawlApiKey: process.env.FIRECRAWL_API_KEY || "",
+    });
+    let fetchRes = await polite.fetchText(tourUrl, {
+      skipDelay: true,
+      allowFirecrawlFallback: true,
+    });
+
+    // Self-healing 404/410 recovery: if a saved calendar_url moved, re-discover it from website_url!
+    if (
+      !fetchRes.ok &&
+      (fetchRes.status === 404 || fetchRes.status === 410) &&
+      (perf.website_url || tourUrl)
+    ) {
+      const originSite =
+        perf.website_url ||
+        (() => {
+          try {
+            return new URL(tourUrl).origin;
+          } catch {
+            return null;
+          }
+        })();
+      if (originSite) {
+        const rediscovered = await discoverCalendarUrl(originSite);
+        if (rediscovered && rediscovered !== tourUrl) {
+          tourUrl = rediscovered;
+          fetchRes = await polite.fetchText(tourUrl, {
+            skipDelay: true,
+            allowFirecrawlFallback: true,
+          });
+        }
+      }
+    }
+
     if (tourUrl !== perf.calendar_url) {
       await client
         .from("performers")
@@ -120,16 +159,6 @@ export async function POST(request: Request) {
         .eq("id", perf.id);
     }
 
-    const polite = createPoliteSession({
-      minDelayMs: 1200,
-      maxDelayMs: 2600,
-      timeoutMs: 9000,
-      firecrawlApiKey: process.env.FIRECRAWL_API_KEY || "",
-    });
-    const fetchRes = await polite.fetchText(tourUrl, {
-      skipDelay: true,
-      allowFirecrawlFallback: true,
-    });
     if (!fetchRes.ok || !fetchRes.text) {
       return NextResponse.json(
         {
