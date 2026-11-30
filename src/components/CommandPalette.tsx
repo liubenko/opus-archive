@@ -19,6 +19,10 @@ import {
 import { supabase } from "@/lib/supabase";
 import type { SearchCatalogResult } from "@/types/database";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
+import {
+  containsCyrillic,
+  translateCyrillicSearchQuery,
+} from "@/lib/cyrillic-search";
 
 const QUICK_LINKS = [
   { label: "Browse All Composers", href: "/", icon: User },
@@ -80,8 +84,11 @@ export function CommandPalette() {
     let cancelled = false;
     setLoading(true);
     const t = setTimeout(async () => {
+      const effectiveQuery = containsCyrillic(q)
+        ? translateCyrillicSearchQuery(q)
+        : q;
       const { data } = await supabase.rpc("search_catalog", {
-        query_text: q,
+        query_text: effectiveQuery,
         max_results: 10,
       });
       if (!cancelled) {

@@ -15,6 +15,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import type { Work } from "@/types/database";
 import { SuggestWorkEditModal } from "./SuggestWorkEditModal";
+import { matchesSearchQuery } from "@/lib/cyrillic-search";
 
 interface ComposerWorksListProps {
   works: Work[];
@@ -63,9 +64,8 @@ export function ComposerWorksList({ works }: ComposerWorksListProps) {
           w.description,
         ]
           .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+          .join(" ");
+        if (!matchesSearchQuery(hay, query)) return false;
       }
       return true;
     });

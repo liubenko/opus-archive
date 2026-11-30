@@ -8,6 +8,10 @@ import type { SearchCatalogResult } from "@/types/database";
 import { ComposerAvatar } from "./ComposerAvatar";
 import { getEraStyle } from "@/lib/constants";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
+import {
+  containsCyrillic,
+  translateCyrillicSearchQuery,
+} from "@/lib/cyrillic-search";
 
 const EXAMPLE_QUERIES = [
   "BWV 1007",
@@ -50,8 +54,11 @@ export function CatalogSearchBar() {
     setIsLoading(true);
 
     const timer = setTimeout(async () => {
+      const effectiveQuery = containsCyrillic(trimmed)
+        ? translateCyrillicSearchQuery(trimmed)
+        : trimmed;
       const { data, error } = await supabase.rpc("search_catalog", {
-        query_text: trimmed,
+        query_text: effectiveQuery,
         max_results: 12,
       });
 

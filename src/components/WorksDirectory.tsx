@@ -21,6 +21,10 @@ import type { WorkWithComposer } from "@/types/database";
 import { ERA_ORDER, getEraStyle } from "@/lib/constants";
 import { SelectMenu } from "./SelectMenu";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
+import {
+  containsCyrillic,
+  translateCyrillicSearchQuery,
+} from "@/lib/cyrillic-search";
 
 const GENRE_OPTIONS = [
   "Symphony",
@@ -232,11 +236,29 @@ export function WorksDirectory({
         if (popularOnly) req = req.eq("is_popular", true);
         if (imslpOnly) req = req.not("imslp_url", "is", null);
 
-        const q = query.trim();
+        const rawQ = query.trim();
+        const q = containsCyrillic(rawQ)
+          ? translateCyrillicSearchQuery(rawQ)
+          : rawQ;
         if (q) {
-          req = req.or(
-            `title.ilike.%${q}%,nickname.ilike.%${q}%,catalog_display.ilike.%${q}%,instrumentation.ilike.%${q}%,key_signature.ilike.%${q}%`
-          );
+          // Also match works by composer name when user searches e.g. "шопен" or "chopin"
+          const { data: matchedComps } = await supabase
+            .from("composers")
+            .select("id")
+            .or(`name.ilike.%${q}%,full_name.ilike.%${q}%`)
+            .limit(20);
+          const compIdsFromQ = (matchedComps ?? []).map((c) => c.id);
+          const orParts = [
+            `title.ilike.%${q}%`,
+            `nickname.ilike.%${q}%`,
+            `catalog_display.ilike.%${q}%`,
+            `instrumentation.ilike.%${q}%`,
+            `key_signature.ilike.%${q}%`,
+          ];
+          if (compIdsFromQ.length > 0) {
+            orParts.push(`composer_id.in.(${compIdsFromQ.join(",")})`);
+          }
+          req = req.or(orParts.join(","));
         }
 
         const { data, count } = await req

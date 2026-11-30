@@ -8,6 +8,7 @@ import { ERA_ORDER, formatLifespan, getEraStyle } from "@/lib/constants";
 import { ComposerAvatar } from "./ComposerAvatar";
 import { SelectMenu } from "./SelectMenu";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
+import { matchesSearchQuery } from "@/lib/cyrillic-search";
 
 interface ComposerDirectoryProps {
   composers: ComposerWithWorkCount[];
@@ -41,8 +42,8 @@ export function ComposerDirectory({ composers }: ComposerDirectoryProps) {
         return false;
       }
       if (q) {
-        const hay = `${c.name} ${c.full_name} ${c.nationality} ${c.era}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${c.name} ${c.full_name} ${c.nationality} ${c.era}`;
+        if (!matchesSearchQuery(hay, searchQuery)) return false;
       }
       return true;
     });
