@@ -3,6 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import {
   fetchImslpWorkInfoByUrl,
+  fetchMusicBrainzMovementsWithDurations,
+  inferEnsembleSizeCategory,
   lookupWorkCandidates,
 } from "@/lib/catalog-lookup";
 import { extractCatalog, extractKey } from "../../../../../scripts/lib/dedup.mjs";
@@ -54,8 +56,9 @@ export async function POST(request: Request) {
         .maybeSingle(),
       client
         .from("work_movements")
-        .select("id")
-        .eq("work_id", body.workId),
+        .select("id, movement_number, title, duration_seconds")
+        .eq("work_id", body.workId)
+        .order("movement_number", { ascending: true }),
     ]);
 
   if (workErr || !workRow) {
@@ -168,32 +171,96 @@ export async function POST(request: Request) {
     updatedFields.push("IMSLP Link");
   }
 
-  // Insert parsed movements if none exist yet
-  let insertedMovements = 0;
-  const existingMovCount = existingMovs?.length ?? 0;
-  if (existingMovCount === 0 && imslp?.movements && imslp.movements.length > 0) {
-    const { data: insMovs } = await client
-      .from("work_movements")
-      .insert(
-        imslp.movements.map((m) => ({
-          work_id: workRow.id,
-          movement_number: m.movement_number,
-          title: m.title,
-          tempo_marking: m.tempo_marking,
-        }))
-      )
-      .select("id");
-    insertedMovements = insMovs?.length ?? 0;
-    if (insertedMovements > 0) {
-      updatedFields.push(`${insertedMovements} Movements`);
+  if (!workRow.ensemble_size_category) {
+    const inferredSize = inferEnsembleSizeCategory(
+      workRow.genre,
+      patch.instrumentation || workRow.instrumentation
+    );
+    if (inferredSize) {
+      patch.ensemble_size_category = inferredSize;
+      updatedFields.push("Ensemble Size");
     }
+  }
+
+  // Insert parsed movements (IMSLP + MusicBrainz durations) OR fill missing durations on existing movements
+  let insertedMovements = 0;
+  let updatedMovementDurations = 0;
+  const existingList = existingMovs ?? [];
+  const needsMovementDurations =
+    existingList.length === 0 ||
+    existingList.some((m) => !m.duration_seconds);
+
+  const mbMovements = needsMovementDurations
+    ? await fetchMusicBrainzMovementsWithDurations(workRow.title, composerName)
+    : [];
+  if (mbMovements.length > 0) sources.add("MusicBrainz Recordings");
+
+  let totalMovementSeconds = 0;
+
+  if (existingList.length === 0) {
+    const imslpMovs = imslp?.movements ?? [];
+    const chosenMovs =
+      imslpMovs.length > 0
+        ? imslpMovs.map((m, idx) => ({
+            ...m,
+            duration_seconds:
+              m.duration_seconds ?? mbMovements[idx]?.duration_seconds ?? null,
+          }))
+        : mbMovements;
+
+    if (chosenMovs.length > 0) {
+      const { data: insMovs } = await client
+        .from("work_movements")
+        .insert(
+          chosenMovs.map((m) => ({
+            work_id: workRow.id,
+            movement_number: m.movement_number,
+            label: m.label || null,
+            title: m.title,
+            tempo_marking: m.tempo_marking,
+            duration_seconds: m.duration_seconds ?? null,
+          }))
+        )
+        .select("id, duration_seconds");
+      insertedMovements = insMovs?.length ?? 0;
+      totalMovementSeconds = (insMovs ?? []).reduce(
+        (sum, m) => sum + (m.duration_seconds ?? 0),
+        0
+      );
+      if (insertedMovements > 0) {
+        updatedFields.push(`${insertedMovements} Movements`);
+      }
+    }
+  } else if (mbMovements.length > 0) {
+    for (let idx = 0; idx < existingList.length; idx++) {
+      const ex = existingList[idx];
+      const dur = ex.duration_seconds ?? mbMovements[idx]?.duration_seconds ?? null;
+      if (!ex.duration_seconds && dur) {
+        await client
+          .from("work_movements")
+          .update({ duration_seconds: dur })
+          .eq("id", ex.id);
+        updatedMovementDurations++;
+      }
+      totalMovementSeconds += dur ?? 0;
+    }
+    if (updatedMovementDurations > 0) {
+      updatedFields.push(`${updatedMovementDurations} Movement Lengths`);
+    }
+  }
+
+  if (!workRow.duration_minutes && !patch.duration_minutes && totalMovementSeconds >= 60) {
+    patch.duration_minutes = Math.round(totalMovementSeconds / 60);
+    updatedFields.push("Duration");
   }
 
   if (!workRow.movements_count) {
     const movCount =
       insertedMovements > 0
         ? insertedMovements
-        : imslp?.movements_count || null;
+        : existingList.length > 0
+          ? existingList.length
+          : imslp?.movements_count || null;
     if (movCount) {
       patch.movements_count = movCount;
       if (insertedMovements === 0) {

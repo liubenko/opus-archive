@@ -893,8 +893,195 @@ export async function lookupComposerCandidates(
 
 export interface ParsedImslpMovement {
   movement_number: number;
+  label?: string | null;
   title: string;
   tempo_marking: string | null;
+  duration_seconds?: number | null;
+}
+
+const ROMAN_LABELS = [
+  "I.", "II.", "III.", "IV.", "V.", "VI.", "VII.", "VIII.", "IX.", "X.",
+  "XI.", "XII.", "XIII.", "XIV.", "XV.", "XVI.", "XVII.", "XVIII.", "XIX.", "XX.",
+];
+
+function parseInlineMovementDurationSec(text: string): number | null {
+  const mmss = text.match(/\(\s*(?:ca\.?\s*)?(\d{1,2}):([0-5]\d)\s*\)/);
+  if (mmss) return Number(mmss[1]) * 60 + Number(mmss[2]);
+  const mins = text.match(/\(\s*(?:ca\.?\s*)?(\d{1,2})\s*(?:min|')\s*\)/i);
+  if (mins) return Number(mins[1]) * 60;
+  return null;
+}
+
+export function inferEnsembleSizeCategory(
+  genre: string,
+  instrumentation?: string | null
+):
+  | "solo"
+  | "duo"
+  | "chamber"
+  | "chamber_orchestra"
+  | "full_orchestra"
+  | "choral"
+  | "opera_stage"
+  | null {
+  const g = String(genre || "").toLowerCase();
+  const i = String(instrumentation || "").toLowerCase();
+  const combined = `${g} ${i}`;
+  if (g === "opera" || g === "ballet" || g === "stage & incidental") {
+    return "opera_stage";
+  }
+  if (g === "sacred" || g === "choral & vocal" || /\bchoir\b|\bchorus\b|\bsatb\b/.test(i)) {
+    return "choral";
+  }
+  if (g === "symphony" || g === "orchestral" || g === "concerto") {
+    if (/chamber orchestra|strings\b|string orchestra/i.test(i) && !/full orchestra|winds|brass/i.test(i)) {
+      return "chamber_orchestra";
+    }
+    return "full_orchestra";
+  }
+  if (g === "piano solo" || g === "solo instrumental") {
+    return /piano|accompaniment|and|&/.test(i) && !/solo piano|unaccompanied/i.test(i)
+      ? "duo"
+      : "solo";
+  }
+  if (g === "chamber") {
+    if (/sonata|duo|2\s+/.test(combined) && !/trio|quartet|quintet|sextet|octet/.test(combined)) {
+      return "duo";
+    }
+    return "chamber";
+  }
+  return null;
+}
+
+/**
+ * Fetches ordered movement titles & median recording durations (in seconds)
+ * from MusicBrainz work-rels (`parts`) + recordings.
+ * Respects MusicBrainz's 1 req/sec rate limit with polite pacing & 503 retry.
+ */
+export async function fetchMusicBrainzMovementsWithDurations(
+  workTitle: string,
+  composerName: string
+): Promise<ParsedImslpMovement[]> {
+  const baseTitle = stripCatalogSuffix(workTitle) || workTitle;
+  const shortTitleQuery = baseTitle.replace(/\s+in\s+[A-G](?:-?(?:flat|sharp))?\s+(?:major|minor)\b/i, "").trim();
+  const composerLast = composerName.trim().split(/\s+/).pop() || "";
+
+  let lastMbCallAt = 0;
+  const mbFetch = async (url: string): Promise<Response | null> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const waitMs = Math.max(0, 1100 - (Date.now() - lastMbCallAt));
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      lastMbCallAt = Date.now();
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent": UA,
+          Accept: "application/json",
+        },
+      });
+      if (res.status === 503 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1400));
+        continue;
+      }
+      return res;
+    }
+    return null;
+  };
+
+  try {
+    const queryCandidates = [
+      composerLast ? `${baseTitle} AND artist:${composerLast}` : baseTitle,
+      shortTitleQuery && shortTitleQuery !== baseTitle && composerLast
+        ? `${shortTitleQuery} AND artist:${composerLast}`
+        : null,
+    ].filter((q): q is string => Boolean(q));
+
+    let topWork: { id: string; title: string } | undefined;
+    for (const q of queryCandidates) {
+      const searchRes = await mbFetch(
+        `https://musicbrainz.org/ws/2/work/?query=${encodeURIComponent(q)}&fmt=json&limit=5`
+      );
+      if (!searchRes?.ok) continue;
+      const searchJson = (await searchRes.json()) as {
+        works?: { id: string; title: string }[];
+      };
+      topWork = (searchJson.works ?? []).find(
+        (w) => w.id && !/:\s*([IVX]+\.|No\.\s*\d+)/i.test(w.title || "")
+      );
+      if (topWork?.id) break;
+    }
+    if (!topWork?.id) return [];
+
+    const relRes = await mbFetch(
+      `https://musicbrainz.org/ws/2/work/${topWork.id}?inc=work-rels&fmt=json`
+    );
+    if (!relRes?.ok) return [];
+    const relJson = (await relRes.json()) as {
+      relations?: {
+        type?: string;
+        direction?: string;
+        "ordering-key"?: number;
+        work?: { id?: string; title?: string };
+      }[];
+    };
+
+    const parts = (relJson.relations ?? [])
+      .filter((r) => r.type === "parts" && r.direction === "forward" && r.work?.id && r.work?.title)
+      .sort((a, b) => (a["ordering-key"] ?? 999) - (b["ordering-key"] ?? 999))
+      .slice(0, 8);
+
+    if (parts.length === 0) return [];
+
+    const out: ParsedImslpMovement[] = [];
+    for (let idx = 0; idx < parts.length; idx++) {
+      const part = parts[idx];
+      const rawTitle = String(part.work?.title || "");
+      const colonIdx = rawTitle.lastIndexOf(":");
+      const shortTitle = (
+        colonIdx !== -1 ? rawTitle.slice(colonIdx + 1) : rawTitle
+      )
+        .replace(/^(?:[IVXLCDM]+\.|\d+\.)\s*/, "")
+        .trim();
+
+      let medianSec: number | null = null;
+      try {
+        const recRes = await mbFetch(
+          `https://musicbrainz.org/ws/2/work/${part.work?.id}?inc=recording-rels&fmt=json`
+        );
+        if (recRes?.ok) {
+          const recJson = (await recRes.json()) as {
+            relations?: {
+              type?: string;
+              recording?: { length?: number | null };
+            }[];
+          };
+          const lengths = (recJson.relations ?? [])
+            .map((r) => r.recording?.length)
+            .filter((len): len is number => typeof len === "number" && len >= 15000 && len <= 3600000)
+            .sort((a, b) => a - b);
+          if (lengths.length > 0) {
+            const mid = lengths[Math.floor(lengths.length / 2)];
+            medianSec = Math.round(mid / 1000);
+          }
+        }
+      } catch {
+        // Non-fatal duration lookup error
+      }
+
+      out.push({
+        movement_number: idx + 1,
+        label: ROMAN_LABELS[idx] ?? `${idx + 1}.`,
+        title: shortTitle || `Movement ${idx + 1}`,
+        tempo_marking: shortTitle.split(/[—–(]/)[0].trim().slice(0, 60) || null,
+        duration_seconds: medianSec,
+      });
+    }
+
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function cleanWikiInline(raw: string): string {
@@ -960,12 +1147,20 @@ export function parseImslpWorkInfo(wikitext: string) {
         .trim();
       if (!cleaned || cleaned.length < 2 || cleaned.length > 140) continue;
       if (/^(?:movements?|sections?|act|part|book)\s*\d*$/i.test(cleaned)) continue;
+      const durSec = parseInlineMovementDurationSec(cleaned);
+      const cleanTitleNoDur = cleaned
+        .replace(/\(\s*(?:ca\.?\s*)?(?:\d{1,2}:[0-5]\d|\d{1,2}\s*(?:min|'))\s*\)/gi, "")
+        .trim();
       num++;
       if (num > 30) break;
       movements.push({
         movement_number: num,
-        title: cleaned,
-        tempo_marking: cleaned.split(/[—–:(]/)[0].trim().slice(0, 60) || null,
+        label: ROMAN_LABELS[num - 1] ?? `${num}.`,
+        title: cleanTitleNoDur || cleaned,
+        tempo_marking:
+          (cleanTitleNoDur || cleaned).split(/[—–:(]/)[0].trim().slice(0, 60) ||
+          null,
+        duration_seconds: durSec,
       });
     }
   }

@@ -20,13 +20,29 @@ const WORK_GENRES = [
   "Stage & Incidental",
 ] as const;
 
+const ENSEMBLE_SIZE_OPTIONS = [
+  { value: "", label: "— Unspecified —" },
+  { value: "solo", label: "Solo" },
+  { value: "duo", label: "Duo" },
+  { value: "chamber", label: "Chamber Ensemble" },
+  { value: "chamber_orchestra", label: "Chamber Orchestra" },
+  { value: "full_orchestra", label: "Full Orchestra" },
+  { value: "choral", label: "Choral / Vocal" },
+  { value: "opera_stage", label: "Opera / Stage" },
+] as const;
+
 export interface EditableWorkSnapshot {
   id: number;
   title: string;
+  original_title: string | null;
   nickname: string | null;
   genre: string;
+  ensemble_size_category: string | null;
   year_composed: number | null;
+  premiere_date: string | null;
+  premiere_location_text: string | null;
   key_signature: string | null;
+  difficulty_grade: string | null;
   duration_minutes: number | null;
   movements_count: number | null;
   catalog_system: string | null;
@@ -61,10 +77,15 @@ export function AdminWorkEnrichButton({
 
   const [form, setForm] = useState({
     title: work.title,
+    original_title: work.original_title ?? "",
     nickname: work.nickname ?? "",
     genre: work.genre,
+    ensemble_size_category: work.ensemble_size_category ?? "",
     year_composed: work.year_composed != null ? String(work.year_composed) : "",
+    premiere_date: work.premiere_date ?? "",
+    premiere_location_text: work.premiere_location_text ?? "",
     key_signature: work.key_signature ?? "",
+    difficulty_grade: work.difficulty_grade ?? "",
     duration_minutes:
       work.duration_minutes != null ? String(work.duration_minutes) : "",
     movements_count:
@@ -84,11 +105,16 @@ export function AdminWorkEnrichButton({
   useEffect(() => {
     setForm({
       title: work.title,
+      original_title: work.original_title ?? "",
       nickname: work.nickname ?? "",
       genre: work.genre,
+      ensemble_size_category: work.ensemble_size_category ?? "",
       year_composed:
         work.year_composed != null ? String(work.year_composed) : "",
+      premiere_date: work.premiere_date ?? "",
+      premiere_location_text: work.premiere_location_text ?? "",
       key_signature: work.key_signature ?? "",
+      difficulty_grade: work.difficulty_grade ?? "",
       duration_minutes:
         work.duration_minutes != null ? String(work.duration_minutes) : "",
       movements_count:
@@ -200,10 +226,15 @@ export function AdminWorkEnrichButton({
     // Note: `catalog_display` is GENERATED ALWAYS — update `catalog_system` + `catalog_number` only
     const payload: Database["public"]["Tables"]["works"]["Update"] = {
       title: form.title.trim(),
+      original_title: form.original_title.trim() || null,
       nickname: form.nickname.trim() || null,
       genre: form.genre,
+      ensemble_size_category: form.ensemble_size_category.trim() || null,
       year_composed: parseOptionalInt(form.year_composed),
+      premiere_date: form.premiere_date.trim() || null,
+      premiere_location_text: form.premiere_location_text.trim() || null,
       key_signature: form.key_signature.trim() || null,
+      difficulty_grade: form.difficulty_grade.trim() || null,
       duration_minutes: parseOptionalInt(form.duration_minutes),
       movements_count: parseOptionalInt(form.movements_count),
       catalog_system: form.catalog_system.trim() || null,
@@ -330,6 +361,21 @@ export function AdminWorkEnrichButton({
                     value={form.title}
                     onChange={(e) =>
                       setForm((f) => ({ ...f, title: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="sm:col-span-2 block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Original Language Title
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Концерт № 1 для фортепиано с оркестром / Symphonie Nr. 3"
+                    value={form.original_title}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, original_title: e.target.value }))
                     }
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm text-stone-900 dark:text-stone-100"
                   />
@@ -462,6 +508,78 @@ export function AdminWorkEnrichButton({
                       }))
                     }
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm font-mono text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Ensemble Scale
+                  </span>
+                  <select
+                    value={form.ensemble_size_category}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        ensemble_size_category: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm text-stone-900 dark:text-stone-100"
+                  >
+                    {ENSEMBLE_SIZE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Difficulty Grade
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Henle 8, ABRSM Grade 8, Diploma"
+                    value={form.difficulty_grade}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        difficulty_grade: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Premiere Date
+                  </span>
+                  <input
+                    type="date"
+                    value={form.premiere_date}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, premiere_date: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm font-mono text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Premiere Venue / City
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Boston Music Hall, Boston"
+                    value={form.premiere_location_text}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        premiere_location_text: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm text-stone-900 dark:text-stone-100"
                   />
                 </label>
 

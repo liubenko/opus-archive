@@ -12,7 +12,6 @@ import {
   Sparkles,
   BookOpen,
   Tag,
-  ListMusic,
   ChevronRight,
   Globe2,
   MapPin,
@@ -26,6 +25,7 @@ import { WorkImslpEditions } from "@/components/WorkImslpEditions";
 import { WorkWorkspaceActions } from "@/components/WorkWorkspaceActions";
 import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
 import { SuggestWorkEditButton } from "@/components/SuggestWorkEditModal";
+import { WorkMovementsSection } from "@/components/WorkMovementsSection";
 
 export const dynamic = "force-dynamic";
 
@@ -33,35 +33,15 @@ interface WorkPageProps {
   params: Promise<{ slug: string }>;
 }
 
-const ROMAN_NUMERALS = [
-  "I",
-  "II",
-  "III",
-  "IV",
-  "V",
-  "VI",
-  "VII",
-  "VIII",
-  "IX",
-  "X",
-  "XI",
-  "XII",
-  "XIII",
-  "XIV",
-  "XV",
-  "XVI",
-  "XVII",
-  "XVIII",
-  "XIX",
-  "XX",
-];
-
-function formatMovementDuration(seconds: number | null) {
-  if (!seconds || seconds <= 0) return null;
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins}:${String(secs).padStart(2, "0")}`;
-}
+const ENSEMBLE_SIZE_LABELS: Record<string, string> = {
+  solo: "Solo",
+  duo: "Duo",
+  chamber: "Chamber Ensemble",
+  chamber_orchestra: "Chamber Orchestra",
+  full_orchestra: "Full Orchestra",
+  choral: "Choral / Vocal",
+  opera_stage: "Opera / Stage",
+};
 
 async function fetchWorkBySlugOrId(slugOrId: string) {
   const isNumericId = /^\d+$/.test(slugOrId);
@@ -242,6 +222,17 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300">
                 {work.genre}
               </span>
+              {work.ensemble_size_category &&
+                ENSEMBLE_SIZE_LABELS[work.ensemble_size_category] && (
+                  <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-stone-100/80 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 border border-stone-200/70 dark:border-stone-700/70">
+                    {ENSEMBLE_SIZE_LABELS[work.ensemble_size_category]}
+                  </span>
+                )}
+              {work.difficulty_grade && (
+                <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-100/80 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 border border-stone-200/70 dark:border-stone-700/70">
+                  {work.difficulty_grade}
+                </span>
+              )}
               {composer && (
                 <span
                   className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
@@ -263,6 +254,11 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               <h1 className="font-serif text-2xl sm:text-4xl font-bold text-[#1a1816] dark:text-[#f3efe6] leading-tight">
                 {work.title}
               </h1>
+              {work.original_title && work.original_title !== work.title && (
+                <p className="text-sm text-stone-500 dark:text-stone-400 mt-0.5">
+                  {work.original_title}
+                </p>
+              )}
               {work.nickname && (
                 <p className="text-base sm:text-lg font-serif italic text-[#9a7432] dark:text-[#d4af6a] mt-1">
                   &ldquo;{work.nickname}&rdquo;
@@ -355,10 +351,15 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               work={{
                 id: work.id,
                 title: work.title,
+                original_title: work.original_title,
                 nickname: work.nickname,
                 genre: work.genre,
+                ensemble_size_category: work.ensemble_size_category,
                 year_composed: work.year_composed,
+                premiere_date: work.premiere_date,
+                premiere_location_text: work.premiere_location_text,
                 key_signature: work.key_signature,
+                difficulty_grade: work.difficulty_grade,
                 duration_minutes: work.duration_minutes,
                 movements_count: effectiveMovementsCount,
                 catalog_system: work.catalog_system,
@@ -438,15 +439,57 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           </div>
         </div>
 
-        {/* Instrumentation */}
-        {work.instrumentation && (
-          <div className="p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
-              Instrumentation &amp; Scoring
-            </span>
-            <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
-              {work.instrumentation}
-            </p>
+        {/* Instrumentation & Premiere */}
+        {(work.instrumentation ||
+          work.premiere_date ||
+          work.premiere_location_text) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {work.instrumentation && (
+              <div
+                className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
+                  !work.premiere_date && !work.premiere_location_text
+                    ? "md:col-span-2"
+                    : ""
+                }`}
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
+                  Instrumentation &amp; Scoring
+                </span>
+                <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
+                  {work.instrumentation}
+                </p>
+              </div>
+            )}
+
+            {(work.premiere_date || work.premiere_location_text) && (
+              <div
+                className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
+                  !work.instrumentation ? "md:col-span-2" : ""
+                }`}
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
+                  World Premiere
+                </span>
+                <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
+                  {[
+                    work.premiere_date
+                      ? new Date(work.premiere_date).toLocaleDateString(
+                          "en-US",
+                          {
+                            month: "long",
+                            day: "numeric",
+                            year: "numeric",
+                            timeZone: "UTC",
+                          }
+                        )
+                      : null,
+                    work.premiere_location_text,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -541,50 +584,8 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         </section>
       )}
 
-      {/* Structured Movements */}
-      {movements.length > 0 && (
-        <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden">
-          <div className="px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex items-center justify-between">
-            <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
-              <ListMusic className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-              Movements &amp; Sections ({movements.length})
-            </h2>
-          </div>
-          <ol className="divide-y divide-stone-100 dark:divide-stone-800/80">
-            {movements.map((m) => {
-              const roman =
-                ROMAN_NUMERALS[m.movement_number - 1] ?? `${m.movement_number}`;
-              const dur = formatMovementDuration(m.duration_seconds);
-              return (
-                <li
-                  key={m.id}
-                  className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-[#faf8f4]/60 dark:hover:bg-[#221f1b]/60 transition-colors"
-                >
-                  <div className="flex items-baseline gap-3 min-w-0">
-                    <span className="font-serif font-semibold text-xs text-[#9a7432] dark:text-[#d4af6a] w-7 shrink-0">
-                      {roman}.
-                    </span>
-                    <div className="min-w-0">
-                      <span className="text-sm font-medium text-stone-900 dark:text-stone-100">
-                        {m.title}
-                      </span>
-                      {m.tempo_marking && (
-                        <span className="ml-2 text-xs italic text-stone-500 dark:text-stone-400">
-                          {m.tempo_marking}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-stone-400 shrink-0">
-                    {m.key_signature && <span>{m.key_signature}</span>}
-                    {dur && <span className="font-mono">{dur}</span>}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      )}
+      {/* Structured Movements & Individual Lengths */}
+      <WorkMovementsSection workId={work.id} initialMovements={movements} />
 
       {/* More by Composer */}
       {composer && moreByComposer.length > 0 && (
