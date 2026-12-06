@@ -768,8 +768,10 @@ export type Database = {
         Row: {
           created_at: string;
           custom_duration_minutes: number | null;
+          custom_duration_seconds: number | null;
           half: number;
           id: number;
+          movement_id: number | null;
           position: number;
           program_id: number;
           program_note: string | null;
@@ -779,8 +781,10 @@ export type Database = {
         Insert: {
           created_at?: string;
           custom_duration_minutes?: number | null;
+          custom_duration_seconds?: number | null;
           half?: number;
           id?: never;
+          movement_id?: number | null;
           position?: number;
           program_id: number;
           program_note?: string | null;
@@ -790,8 +794,10 @@ export type Database = {
         Update: {
           created_at?: string;
           custom_duration_minutes?: number | null;
+          custom_duration_seconds?: number | null;
           half?: number;
           id?: never;
+          movement_id?: number | null;
           position?: number;
           program_id?: number;
           program_note?: string | null;
@@ -811,6 +817,13 @@ export type Database = {
             columns: ["work_id"];
             isOneToOne: false;
             referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "recital_program_items_movement_id_fkey";
+            columns: ["movement_id"];
+            isOneToOne: false;
+            referencedRelation: "work_movements";
             referencedColumns: ["id"];
           },
         ];
@@ -899,6 +912,7 @@ export type Database = {
           difficulty: number | null;
           id: number;
           last_practiced_at: string | null;
+          movement_id: number | null;
           notes: string | null;
           status: string;
           updated_at: string;
@@ -910,6 +924,7 @@ export type Database = {
           difficulty?: number | null;
           id?: never;
           last_practiced_at?: string | null;
+          movement_id?: number | null;
           notes?: string | null;
           status?: string;
           updated_at?: string;
@@ -921,6 +936,7 @@ export type Database = {
           difficulty?: number | null;
           id?: never;
           last_practiced_at?: string | null;
+          movement_id?: number | null;
           notes?: string | null;
           status?: string;
           updated_at?: string;
@@ -933,6 +949,13 @@ export type Database = {
             columns: ["work_id"];
             isOneToOne: false;
             referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "user_repertoire_movement_id_fkey";
+            columns: ["movement_id"];
+            isOneToOne: false;
+            referencedRelation: "work_movements";
             referencedColumns: ["id"];
           },
         ];

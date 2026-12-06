@@ -68,7 +68,23 @@ const STATUS_META: Record<string, { label: string; badge: string }> = {
   },
 };
 
+type MovementSnippet = {
+  id: number;
+  movement_number: number;
+  label: string | null;
+  title: string;
+  duration_seconds: number | null;
+};
+
+function formatSecMMSS(sec: number | null | undefined): string | null {
+  if (!sec || sec <= 0) return null;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 type RepertoireEntry = UserRepertoire & {
+  work_movements?: MovementSnippet | null;
   works:
     | (Pick<
         Work,
@@ -93,6 +109,7 @@ type PracticeSessionEntry = PracticeSession & {
 };
 
 type ProgramItemWithWork = RecitalProgramItem & {
+  work_movements?: MovementSnippet | null;
   works:
     | (Pick<
         Work,
@@ -245,7 +262,7 @@ export function MusicianStudio() {
       supabase
         .from("user_repertoire")
         .select(
-          "*, works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, imslp_url, composers(name, slug))"
+          "*, work_movements(id, movement_number, label, title, duration_seconds), works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, imslp_url, composers(name, slug))"
         )
         .order("updated_at", { ascending: false }),
       supabase
@@ -278,7 +295,7 @@ export function MusicianStudio() {
     const { data } = await supabase
       .from("recital_program_items")
       .select(
-        "*, works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, description, composers(name, slug, birth_year, death_year))"
+        "*, work_movements(id, movement_number, label, title, duration_seconds), works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, description, composers(name, slug, birth_year, death_year))"
       )
       .eq("program_id", programId)
       .order("half", { ascending: true })
@@ -453,15 +470,29 @@ export function MusicianStudio() {
       );
       return;
     }
-    const { error } = await supabase.from("user_repertoire").upsert(
-      {
-        user_id: user.id,
-        work_id: work.id,
-        status: "learning",
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,work_id" }
-    );
+    const { data: existing } = await supabase
+      .from("user_repertoire")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("work_id", work.id)
+      .is("movement_id", null)
+      .maybeSingle();
+
+    const { error } = existing
+      ? await supabase
+          .from("user_repertoire")
+          .update({
+            status: "learning",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existing.id)
+      : await supabase.from("user_repertoire").insert({
+          user_id: user.id,
+          work_id: work.id,
+          movement_id: null,
+          status: "learning",
+          updated_at: new Date().toISOString(),
+        });
     if (!error) {
       setPickerTarget(null);
       setPickerQuery("");
@@ -1089,6 +1120,8 @@ export function MusicianStudio() {
             <div className="divide-y divide-stone-200/70 dark:divide-stone-800/80 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 overflow-hidden">
               {filteredRepertoire.map((entry) => {
                 const w = entry.works;
+                const mov = entry.work_movements;
+                const movDur = formatSecMMSS(mov?.duration_seconds);
                 return (
                   <div
                     key={entry.id}
@@ -1108,12 +1141,20 @@ export function MusicianStudio() {
                           >
                             {w?.title ?? `Work #${entry.work_id}`}
                           </Link>
+                          {mov && (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-[#8a6526] dark:text-[#e3c27d] border border-amber-200/80 dark:border-amber-800/70">
+                              {mov.label ? `${mov.label} ` : ""}
+                              {mov.title}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-stone-500 dark:text-stone-400">
                           {w?.composers?.name}
-                          {w?.duration_minutes
-                            ? ` · ~${w.duration_minutes} min`
-                            : ""}
+                          {movDur
+                            ? ` · ${movDur}`
+                            : w?.duration_minutes
+                              ? ` · ~${w.duration_minutes} min`
+                              : ""}
                           {entry.last_practiced_at
                             ? ` · Last practiced ${entry.last_practiced_at}`
                             : ""}
@@ -1762,6 +1803,12 @@ export function MusicianStudio() {
                         {list.map((item, idx) => {
                           const w = item.works;
                           const c = w?.composers;
+                          const mov = item.work_movements;
+                          const exactSec =
+                            item.custom_duration_seconds ??
+                            mov?.duration_seconds ??
+                            null;
+                          const exactFormatted = formatSecMMSS(exactSec);
                           const dur =
                             item.custom_duration_minutes ??
                             w?.duration_minutes ??
@@ -1787,7 +1834,13 @@ export function MusicianStudio() {
                                     ? `, ${w.catalog_display}`
                                     : ""}
                                 </Link>
-                                {w?.description && (
+                                {mov && (
+                                  <p className="text-xs font-medium text-[#8a6526] dark:text-[#e3c27d]">
+                                    {mov.label ? `${mov.label} ` : ""}
+                                    {mov.title}
+                                  </p>
+                                )}
+                                {w?.description && !mov && (
                                   <p className="text-xs text-stone-500 dark:text-stone-400 line-clamp-2 pt-0.5">
                                     {w.description}
                                   </p>
@@ -1796,7 +1849,7 @@ export function MusicianStudio() {
 
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <span className="font-mono text-xs text-stone-500 dark:text-stone-400 mr-1">
-                                  {dur ? `~${dur} min` : "—"}
+                                  {exactFormatted ?? (dur ? `~${dur} min` : "—")}
                                 </span>
                                 <div className="flex items-center gap-1 print:hidden">
                                   <button

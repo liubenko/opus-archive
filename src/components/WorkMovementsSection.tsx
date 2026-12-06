@@ -1,19 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  BookmarkCheck,
+  BookmarkPlus,
   Check,
   Clock,
   ListMusic,
+  ListPlus,
   Loader2,
   Pencil,
   Plus,
   Trash2,
   X,
 } from "lucide-react";
+import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
-import type { WorkMovement } from "@/types/database";
+import type { RecitalProgram, WorkMovement } from "@/types/database";
 
 const ROMAN_NUMERALS = [
   "I",
@@ -78,10 +83,18 @@ export function WorkMovementsSection({
   initialMovements,
 }: WorkMovementsSectionProps) {
   const router = useRouter();
+  const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Per-movement Repertoire & Program actions
+  const [trackedMovements, setTrackedMovements] = useState<Record<number, string>>({});
+  const [programs, setPrograms] = useState<RecitalProgram[]>([]);
+  const [openProgramMovId, setOpenProgramMovId] = useState<number | null>(null);
+  const [actionBusyMovId, setActionBusyMovId] = useState<number | null>(null);
+  const [movFeedback, setMovFeedback] = useState<{ movId: number; text: string } | null>(null);
 
   const [rows, setRows] = useState<EditableMovementRow[]>(() =>
     initialMovements.map((m, idx) => ({
@@ -117,19 +130,127 @@ export function WorkMovementsSection({
 
   useEffect(() => {
     let active = true;
+    async function loadAuth(u: User | null) {
+      if (!active) return;
+      setUser(u);
+      setIsAdmin(u?.app_metadata?.role === "admin");
+      if (u) {
+        const [repRes, progRes] = await Promise.all([
+          supabase
+            .from("user_repertoire")
+            .select("movement_id, status")
+            .eq("user_id", u.id)
+            .eq("work_id", workId)
+            .not("movement_id", "is", null),
+          supabase
+            .from("recital_programs")
+            .select("*")
+            .order("created_at", { ascending: false }),
+        ]);
+        if (!active) return;
+        const map: Record<number, string> = {};
+        for (const r of repRes.data ?? []) {
+          if (r.movement_id != null) map[r.movement_id] = r.status;
+        }
+        setTrackedMovements(map);
+        setPrograms((progRes.data ?? []) as RecitalProgram[]);
+      } else {
+        setTrackedMovements({});
+        setPrograms([]);
+      }
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
-      if (active) setIsAdmin(session?.user?.app_metadata?.role === "admin");
+      loadAuth(session?.user ?? null);
     });
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_ev, session) => {
-      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+      loadAuth(session?.user ?? null);
     });
     return () => {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [workId]);
+
+  function flashMov(movId: number, text: string) {
+    setMovFeedback({ movId, text });
+    setTimeout(() => {
+      setMovFeedback((cur) => (cur?.movId === movId ? null : cur));
+    }, 2600);
+  }
+
+  async function handleToggleMovementRepertoire(m: WorkMovement) {
+    if (!user) return;
+    setActionBusyMovId(m.id);
+    try {
+      const existingStatus = trackedMovements[m.id];
+      if (existingStatus) {
+        await supabase
+          .from("user_repertoire")
+          .delete()
+          .eq("user_id", user.id)
+          .eq("movement_id", m.id);
+        setTrackedMovements((prev) => {
+          const next = { ...prev };
+          delete next[m.id];
+          return next;
+        });
+        flashMov(m.id, "Removed");
+      } else {
+        const { error } = await supabase.from("user_repertoire").insert({
+          user_id: user.id,
+          work_id: workId,
+          movement_id: m.id,
+          status: "learning",
+          updated_at: new Date().toISOString(),
+        });
+        if (!error) {
+          setTrackedMovements((prev) => ({ ...prev, [m.id]: "learning" }));
+          flashMov(m.id, "Saved to Studio");
+        }
+      }
+    } finally {
+      setActionBusyMovId(null);
+    }
+  }
+
+  async function handleAddMovementToProgram(
+    m: WorkMovement,
+    programId: number,
+    half: 1 | 2
+  ) {
+    if (!user) return;
+    setActionBusyMovId(m.id);
+    try {
+      const { count } = await supabase
+        .from("recital_program_items")
+        .select("*", { count: "exact", head: true })
+        .eq("program_id", programId)
+        .eq("half", half);
+
+      const durSec = m.duration_seconds && m.duration_seconds > 0 ? m.duration_seconds : null;
+      const durMin = durSec ? Math.max(1, Math.round(durSec / 60)) : null;
+
+      const { error } = await supabase.from("recital_program_items").insert({
+        program_id: programId,
+        user_id: user.id,
+        work_id: workId,
+        movement_id: m.id,
+        half,
+        position: (count ?? 0) + 1,
+        custom_duration_minutes: durMin,
+        custom_duration_seconds: durSec,
+      });
+      setOpenProgramMovId(null);
+      if (!error) {
+        flashMov(m.id, `Added to Half ${half === 1 ? "I" : "II"}`);
+      }
+    } finally {
+      setActionBusyMovId(null);
+    }
+  }
 
   if (initialMovements.length === 0 && !isAdmin) {
     return null;
@@ -239,7 +360,7 @@ export function WorkMovementsSection({
   }
 
   return (
-    <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden">
+    <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90">
       <div className="px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
           <ListMusic className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
@@ -478,6 +599,112 @@ export function WorkMovementsSection({
                     <span className="font-mono font-semibold text-stone-800 dark:text-stone-200">
                       {dur}
                     </span>
+                  )}
+
+                  {user && (
+                    <div className="flex items-center gap-1 pl-1 relative">
+                      {movFeedback?.movId === m.id && (
+                        <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 mr-1 whitespace-nowrap">
+                          {movFeedback.text}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={actionBusyMovId === m.id}
+                        onClick={() => handleToggleMovementRepertoire(m)}
+                        title={
+                          trackedMovements[m.id]
+                            ? "Tracked in My Studio (click to remove)"
+                            : "Track this movement in My Studio"
+                        }
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          trackedMovements[m.id]
+                            ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                            : "border-stone-200 dark:border-stone-800 text-stone-400 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                        }`}
+                      >
+                        {trackedMovements[m.id] ? (
+                          <BookmarkCheck className="w-3.5 h-3.5" />
+                        ) : (
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={actionBusyMovId === m.id}
+                        onClick={() =>
+                          setOpenProgramMovId((cur) => (cur === m.id ? null : m.id))
+                        }
+                        title="Add this movement to a Recital Program"
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          openProgramMovId === m.id
+                            ? "bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-[#9a7432] dark:text-[#d4af6a]"
+                            : "border-stone-200 dark:border-stone-800 text-stone-400 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                        }`}
+                      >
+                        <ListPlus className="w-3.5 h-3.5" />
+                      </button>
+
+                      {openProgramMovId === m.id && (
+                        <div className="absolute right-0 top-full mt-1.5 w-60 bg-white dark:bg-[#1f1c18] rounded-xl border border-stone-200 dark:border-stone-700 shadow-xl z-40 p-2 space-y-1.5">
+                          <div className="flex items-center justify-between px-1 pb-1 border-b border-stone-100 dark:border-stone-800">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                              Add {label} {dur ? `(${dur})` : ""}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setOpenProgramMovId(null)}
+                              className="text-stone-400 hover:text-stone-600 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                          {programs.length === 0 ? (
+                            <div className="p-1.5 text-xs text-stone-500 dark:text-stone-400 space-y-1.5">
+                              <p>No recital programs yet.</p>
+                              <Link
+                                href="/studio"
+                                className="inline-block font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
+                              >
+                                Create one in My Studio →
+                              </Link>
+                            </div>
+                          ) : (
+                            programs.map((prog) => (
+                              <div
+                                key={prog.id}
+                                className="p-2 rounded-lg bg-[#faf8f4] dark:bg-[#141210] space-y-1.5"
+                              >
+                                <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
+                                  {prog.title}
+                                </p>
+                                <div className="flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddMovementToProgram(m, prog.id, 1)
+                                    }
+                                    className="flex-1 py-1 text-[11px] font-medium rounded-md bg-white dark:bg-[#23201c] border border-stone-200 dark:border-stone-700 hover:border-[#d4af6a] cursor-pointer"
+                                  >
+                                    + Half I
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddMovementToProgram(m, prog.id, 2)
+                                    }
+                                    className="flex-1 py-1 text-[11px] font-medium rounded-md bg-white dark:bg-[#23201c] border border-stone-200 dark:border-stone-700 hover:border-[#d4af6a] cursor-pointer"
+                                  >
+                                    + Half II
+                                  </button>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </li>

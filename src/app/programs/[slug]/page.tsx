@@ -13,6 +13,13 @@ interface SharedProgramPageProps {
 }
 
 type SharedItem = RecitalProgramItem & {
+  work_movements?: {
+    id: number;
+    movement_number: number;
+    label: string | null;
+    title: string;
+    duration_seconds: number | null;
+  } | null;
   works:
     | (Pick<
         Work,
@@ -51,7 +58,7 @@ async function fetchSharedProgram(slug: string) {
   const { data: items } = await supabase
     .from("recital_program_items")
     .select(
-      "*, works(id, slug, title, nickname, catalog_display, genre, key_signature, year_composed, duration_minutes, description, imslp_url, composers(name, slug, birth_year, death_year))"
+      "*, work_movements(id, movement_number, label, title, duration_seconds), works(id, slug, title, nickname, catalog_display, genre, key_signature, year_composed, duration_minutes, description, imslp_url, composers(name, slug, birth_year, death_year))"
     )
     .eq("program_id", program.id)
     .order("half", { ascending: true })
@@ -193,9 +200,18 @@ export default async function SharedProgramPage({
                 {list.map((item) => {
                   const w = item.works;
                   const c = w?.composers;
+                  const mov = item.work_movements;
+                  const exactSec =
+                    item.custom_duration_seconds ??
+                    mov?.duration_seconds ??
+                    null;
+                  const exactFormatted =
+                    exactSec && exactSec > 0
+                      ? `${Math.floor(exactSec / 60)}:${String(exactSec % 60).padStart(2, "0")}`
+                      : null;
                   const dur =
                     item.custom_duration_minutes ?? w?.duration_minutes ?? null;
-                  const note = item.program_note || w?.description;
+                  const note = item.program_note || (!mov ? w?.description : null);
 
                   return (
                     <div key={item.id} className="space-y-1.5">
@@ -219,7 +235,13 @@ export default async function SharedProgramPage({
                             {w?.title}
                             {w?.catalog_display ? `, ${w.catalog_display}` : ""}
                           </Link>
-                          {w?.nickname && (
+                          {mov && (
+                            <p className="text-sm font-serif italic text-[#8a6526] dark:text-[#e3c27d]">
+                              {mov.label ? `${mov.label} ` : ""}
+                              {mov.title}
+                            </p>
+                          )}
+                          {w?.nickname && !mov && (
                             <span className="ml-2 text-xs italic text-stone-500 dark:text-stone-400">
                               &ldquo;{w.nickname}&rdquo;
                             </span>
@@ -227,7 +249,11 @@ export default async function SharedProgramPage({
                         </div>
 
                         <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-stone-400 shrink-0">
-                          {dur && <span className="font-mono">~{dur} min</span>}
+                          {(exactFormatted || dur) && (
+                            <span className="font-mono">
+                              {exactFormatted ?? `~${dur} min`}
+                            </span>
+                          )}
                           {w?.imslp_url && (
                             <a
                               href={w.imslp_url}

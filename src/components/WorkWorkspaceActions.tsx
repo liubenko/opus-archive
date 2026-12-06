@@ -47,8 +47,9 @@ export function WorkWorkspaceActions({
         const [repRes, progRes] = await Promise.all([
           supabase
             .from("user_repertoire")
-            .select("status")
+            .select("id, status")
             .eq("work_id", workId)
+            .is("movement_id", null)
             .maybeSingle(),
           supabase
             .from("recital_programs")
@@ -75,15 +76,29 @@ export function WorkWorkspaceActions({
   async function handleTrackStatus(newStatus: string) {
     if (!user) return;
     setBusy(true);
-    const { error } = await supabase.from("user_repertoire").upsert(
-      {
-        user_id: user.id,
-        work_id: workId,
-        status: newStatus,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id,work_id" }
-    );
+    const { data: existing } = await supabase
+      .from("user_repertoire")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("work_id", workId)
+      .is("movement_id", null)
+      .maybeSingle();
+
+    const { error } = existing
+      ? await supabase
+          .from("user_repertoire")
+          .update({
+            status: newStatus,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existing.id)
+      : await supabase.from("user_repertoire").insert({
+          user_id: user.id,
+          work_id: workId,
+          movement_id: null,
+          status: newStatus,
+          updated_at: new Date().toISOString(),
+        });
     setBusy(false);
     if (!error) {
       setTrackedStatus(newStatus);
