@@ -99,12 +99,13 @@ export function TodayInClassicalCard({
     return a.composer.birth_year - b.composer.birth_year;
   });
 
-  const todayEvents = allEvents.filter((e) => e.daysAhead === 0);
-  const displayEvents = (
+  const todayEvents = allEvents.filter((e) => e.daysAhead === 0).slice(0, 3);
+  const upcomingEvents =
     todayEvents.length >= 3
-      ? todayEvents.slice(0, 4)
-      : [...todayEvents, ...allEvents.filter((e) => e.daysAhead > 0).slice(0, 3 - todayEvents.length)]
-  );
+      ? []
+      : allEvents
+          .filter((e) => e.daysAhead > 0)
+          .slice(0, Math.max(2, 3 - todayEvents.length));
 
   const todayLabel = `${MONTH_LONG[todayMonth - 1]} ${todayDay}`;
 
@@ -123,54 +124,91 @@ export function TodayInClassicalCard({
           )}
         </div>
 
-        {displayEvents.length === 0 ? (
-          <p className="text-xs text-stone-500 dark:text-stone-400">
-            Browse all composer birthdays and memorial dates in the calendar.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {displayEvents.map((ev) => {
+        {/* Highlighted Today's Birthdays / Memorials */}
+        {todayEvents.length > 0 ? (
+          <div className="space-y-2">
+            {todayEvents.map((ev) => {
               const yearsAgo = currentYear - ev.year;
-              const isToday = ev.daysAhead === 0;
-              const dateTag = isToday
-                ? "Today"
-                : ev.daysAhead === 1
-                  ? "Tomorrow"
-                  : `${MONTH_SHORT[ev.month - 1]} ${ev.day}`;
               return (
                 <Link
                   key={ev.key}
                   href={`/composers/${ev.composer.slug}`}
-                  className="flex items-center gap-3 group"
+                  className="flex items-center gap-3.5 p-3 rounded-xl bg-gradient-to-r from-amber-50/90 to-[#faf8f4] dark:from-amber-950/40 dark:to-[#1f1b15] border border-amber-300/70 dark:border-amber-800/70 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors group"
                 >
                   <ComposerAvatar
                     name={ev.composer.name}
                     avatarUrl={ev.composer.avatar_url}
                     era={ev.composer.era}
-                    size="sm"
+                    size="md"
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors truncate">
-                        {ev.composer.name}
-                      </span>
-                    </div>
-                    <p className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1 truncate">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#9a7432] dark:text-[#e3c27d]">
                       {ev.kind === "birth" ? (
-                        <Cake className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
+                        <Cake className="w-3 h-3" />
                       ) : (
-                        <Flame className="w-3 h-3 text-stone-400 shrink-0" />
+                        <Flame className="w-3 h-3" />
                       )}
-                      <span>
-                        {isToday ? "" : `${dateTag} · `}
-                        {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
-                        {yearsAgo > 0 ? ` (${yearsAgo} yrs)` : ""}
-                      </span>
+                      {ev.kind === "birth" ? "Born Today" : "Memorial Today"}
+                    </span>
+                    <p className="font-serif font-bold text-base text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors truncate leading-snug">
+                      {ev.composer.name}
+                    </p>
+                    <p className="text-xs text-stone-600 dark:text-stone-400 truncate">
+                      {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
+                      {yearsAgo > 0 ? ` · ${yearsAgo} years ago` : ""}
                     </p>
                   </div>
                 </Link>
               );
             })}
+          </div>
+        ) : (
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            No cataloged composer birthdays on {todayLabel}.
+          </p>
+        )}
+
+        {/* Clearly Separated Upcoming Section */}
+        {upcomingEvents.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <span className="text-[10px] font-semibold uppercase tracking-widest text-stone-400 dark:text-stone-500 block">
+              Coming Up Next
+            </span>
+            <div className="space-y-2">
+              {upcomingEvents.map((ev) => {
+                const dateTag =
+                  ev.daysAhead === 1
+                    ? "Tomorrow"
+                    : `${MONTH_SHORT[ev.month - 1]} ${ev.day}`;
+                return (
+                  <Link
+                    key={ev.key}
+                    href={`/composers/${ev.composer.slug}`}
+                    className="flex items-center justify-between gap-2.5 group opacity-85 hover:opacity-100 transition-opacity"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ComposerAvatar
+                        name={ev.composer.name}
+                        avatarUrl={ev.composer.avatar_url}
+                        era={ev.composer.era}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-serif font-medium text-xs text-stone-800 dark:text-stone-200 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors truncate">
+                          {ev.composer.name}
+                        </p>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                          {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800/80 text-stone-500 dark:text-stone-400 shrink-0">
+                      {dateTag}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
