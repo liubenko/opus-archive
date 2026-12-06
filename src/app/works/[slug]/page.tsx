@@ -17,7 +17,13 @@ import {
   MapPin,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import type { Composer, Work, WorkMovement } from "@/types/database";
+import type {
+  Composer,
+  Work,
+  WorkInstrumentationWithInstrument,
+  WorkMovement,
+  WorkRecording,
+} from "@/types/database";
 import { formatLifespan, getEraStyle } from "@/lib/constants";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { WorkListeningPanel } from "@/components/WorkListeningPanel";
@@ -26,6 +32,7 @@ import { WorkWorkspaceActions } from "@/components/WorkWorkspaceActions";
 import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
 import { SuggestWorkEditButton } from "@/components/SuggestWorkEditModal";
 import { WorkMovementsSection } from "@/components/WorkMovementsSection";
+import { WorkInstrumentationSection } from "@/components/WorkInstrumentationSection";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +106,14 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
 
   const { work, composer } = found;
 
-  const [movementsRes, moreByComposerRes, similarWorksRes, liveEventsRes] = await Promise.all([
+  const [
+    movementsRes,
+    moreByComposerRes,
+    similarWorksRes,
+    liveEventsRes,
+    instrumentationRes,
+    recordingsRes,
+  ] = await Promise.all([
     supabase
       .from("work_movements")
       .select("*")
@@ -131,9 +145,23 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         "event_id, concert_events(id, title, starts_at, ticket_url, venues(slug, name, short_name, city, country))"
       )
       .eq("work_id", work.id),
+    supabase
+      .from("work_instrumentation")
+      .select("*, instruments(*)")
+      .eq("work_id", work.id)
+      .order("chair_order", { ascending: true }),
+    supabase
+      .from("work_recordings")
+      .select("*")
+      .eq("work_id", work.id)
+      .order("is_reference", { ascending: false })
+      .order("recording_year", { ascending: false }),
   ]);
 
   const movements = (movementsRes.data ?? []) as WorkMovement[];
+  const structuredInstrumentation = (instrumentationRes.data ??
+    []) as WorkInstrumentationWithInstrument[];
+  const recordings = (recordingsRes.data ?? []) as WorkRecording[];
   const moreByComposer = (moreByComposerRes.data ?? []) as Pick<
     Work,
     | "id"
@@ -440,58 +468,43 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         </div>
 
         {/* Instrumentation & Premiere */}
-        {(work.instrumentation ||
-          work.premiere_date ||
-          work.premiere_location_text) && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {work.instrumentation && (
-              <div
-                className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
-                  !work.premiere_date && !work.premiere_location_text
-                    ? "md:col-span-2"
-                    : ""
-                }`}
-              >
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
-                  Instrumentation &amp; Scoring
-                </span>
-                <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
-                  {work.instrumentation}
-                </p>
-              </div>
-            )}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <WorkInstrumentationSection
+            workId={work.id}
+            rawInstrumentation={work.instrumentation}
+            initialRows={structuredInstrumentation}
+            fullWidth={!work.premiere_date && !work.premiere_location_text}
+          />
 
-            {(work.premiere_date || work.premiere_location_text) && (
-              <div
-                className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
-                  !work.instrumentation ? "md:col-span-2" : ""
-                }`}
-              >
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
-                  World Premiere
-                </span>
-                <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
-                  {[
-                    work.premiere_date
-                      ? new Date(work.premiere_date).toLocaleDateString(
-                          "en-US",
-                          {
-                            month: "long",
-                            day: "numeric",
-                            year: "numeric",
-                            timeZone: "UTC",
-                          }
-                        )
-                      : null,
-                    work.premiere_location_text,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+          {(work.premiere_date || work.premiere_location_text) && (
+            <div
+              className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
+                !work.instrumentation && structuredInstrumentation.length === 0
+                  ? "md:col-span-2"
+                  : ""
+              }`}
+            >
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
+                World Premiere
+              </span>
+              <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
+                {[
+                  work.premiere_date
+                    ? new Date(work.premiere_date).toLocaleDateString("en-US", {
+                        month: "long",
+                        day: "numeric",
+                        year: "numeric",
+                        timeZone: "UTC",
+                      })
+                    : null,
+                  work.premiere_location_text,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Program Notes */}
@@ -517,6 +530,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         spotifyUrl={work.spotify_url}
         appleMusicUrl={work.apple_music_url}
         recordingNotes={work.recording_notes}
+        initialRecordings={recordings}
       />
 
       {/* IMSLP Sheet Music Editions */}

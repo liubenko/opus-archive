@@ -1144,6 +1144,143 @@ export type Database = {
           },
         ];
       };
+      instruments: {
+        Row: {
+          abbreviation: string | null;
+          created_at: string;
+          family: string;
+          id: number;
+          name: string;
+          slug: string;
+          sort_order: number;
+        };
+        Insert: {
+          abbreviation?: string | null;
+          created_at?: string;
+          family: string;
+          id?: never;
+          name: string;
+          slug: string;
+          sort_order?: number;
+        };
+        Update: {
+          abbreviation?: string | null;
+          created_at?: string;
+          family?: string;
+          id?: never;
+          name?: string;
+          slug?: string;
+          sort_order?: number;
+        };
+        Relationships: [];
+      };
+      work_instrumentation: {
+        Row: {
+          chair_order: number;
+          created_at: string;
+          doubling_notes: string | null;
+          id: number;
+          instrument_id: number;
+          quantity: number;
+          role: string;
+          work_id: number;
+        };
+        Insert: {
+          chair_order?: number;
+          created_at?: string;
+          doubling_notes?: string | null;
+          id?: never;
+          instrument_id: number;
+          quantity?: number;
+          role?: string;
+          work_id: number;
+        };
+        Update: {
+          chair_order?: number;
+          created_at?: string;
+          doubling_notes?: string | null;
+          id?: never;
+          instrument_id?: number;
+          quantity?: number;
+          role?: string;
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_instrumentation_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "work_instrumentation_instrument_id_fkey";
+            columns: ["instrument_id"];
+            isOneToOne: false;
+            referencedRelation: "instruments";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      work_recordings: {
+        Row: {
+          apple_music_url: string | null;
+          conductor: string | null;
+          created_at: string;
+          duration_seconds: number | null;
+          id: number;
+          is_reference: boolean;
+          label: string | null;
+          notes: string | null;
+          orchestra_or_ensemble: string | null;
+          performers_text: string;
+          recording_year: number | null;
+          spotify_url: string | null;
+          work_id: number;
+          youtube_url: string | null;
+        };
+        Insert: {
+          apple_music_url?: string | null;
+          conductor?: string | null;
+          created_at?: string;
+          duration_seconds?: number | null;
+          id?: never;
+          is_reference?: boolean;
+          label?: string | null;
+          notes?: string | null;
+          orchestra_or_ensemble?: string | null;
+          performers_text: string;
+          recording_year?: number | null;
+          spotify_url?: string | null;
+          work_id: number;
+          youtube_url?: string | null;
+        };
+        Update: {
+          apple_music_url?: string | null;
+          conductor?: string | null;
+          created_at?: string;
+          duration_seconds?: number | null;
+          id?: never;
+          is_reference?: boolean;
+          label?: string | null;
+          notes?: string | null;
+          orchestra_or_ensemble?: string | null;
+          performers_text?: string;
+          recording_year?: number | null;
+          spotify_url?: string | null;
+          work_id?: number;
+          youtube_url?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_recordings_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1195,6 +1332,14 @@ export type Composer = Database["public"]["Tables"]["composers"]["Row"];
 export type Work = Database["public"]["Tables"]["works"]["Row"];
 export type WorkMovement =
   Database["public"]["Tables"]["work_movements"]["Row"];
+export type Instrument = Database["public"]["Tables"]["instruments"]["Row"];
+export type WorkInstrumentation =
+  Database["public"]["Tables"]["work_instrumentation"]["Row"];
+export type WorkInstrumentationWithInstrument = WorkInstrumentation & {
+  instruments: Instrument | null;
+};
+export type WorkRecording =
+  Database["public"]["Tables"]["work_recordings"]["Row"];
 export type ComposerRelation =
   Database["public"]["Tables"]["composer_relations"]["Row"];
 export type SiteSettings =

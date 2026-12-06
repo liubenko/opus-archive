@@ -1,23 +1,54 @@
 import { supabase } from "@/lib/supabase";
-import type { WorkWithComposer } from "@/types/database";
+import type { Instrument, WorkWithComposer } from "@/types/database";
 import { WorksDirectory } from "@/components/WorksDirectory";
 
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 50;
 
-export default async function WorksIndexPage() {
-  const { data, count } = await supabase
+interface WorksIndexPageProps {
+  searchParams: Promise<{ instrument?: string }>;
+}
+
+export default async function WorksIndexPage({
+  searchParams,
+}: WorksIndexPageProps) {
+  const { instrument: rawInstrument } = await searchParams;
+  const initialInstrumentSlug = rawInstrument?.trim() || "All";
+
+  const { data: instrumentsData } = await supabase
+    .from("instruments")
+    .select("*")
+    .order("sort_order", { ascending: true });
+  const instruments = (instrumentsData ?? []) as Instrument[];
+
+  const matchedInstrument =
+    initialInstrumentSlug !== "All"
+      ? instruments.find((i) => i.slug === initialInstrumentSlug)
+      : undefined;
+
+  const baseSelect = matchedInstrument
+    ? "*, composers(id, name, slug, era, nationality, avatar_url), work_instrumentation!inner(instrument_id)"
+    : "*, composers(id, name, slug, era, nationality, avatar_url)";
+
+  let worksQuery = supabase
     .from("works")
-    .select("*, composers(id, name, slug, era, nationality, avatar_url)", {
-      count: "exact",
-    })
+    .select(baseSelect, { count: "exact" });
+
+  if (matchedInstrument) {
+    worksQuery = worksQuery.eq(
+      "work_instrumentation.instrument_id",
+      matchedInstrument.id
+    );
+  }
+
+  const { data, count } = await worksQuery
     .order("is_popular", { ascending: false })
     .order("year_composed", { ascending: true })
     .order("id", { ascending: true })
     .range(0, PAGE_SIZE - 1);
 
-  const initialWorks = (data ?? []) as WorkWithComposer[];
+  const initialWorks = (data ?? []) as unknown as WorkWithComposer[];
   const initialTotal = count ?? initialWorks.length;
 
   return (
@@ -44,6 +75,8 @@ export default async function WorksIndexPage() {
         initialWorks={initialWorks}
         initialTotal={initialTotal}
         pageSize={PAGE_SIZE}
+        instruments={instruments}
+        initialInstrument={matchedInstrument ? matchedInstrument.slug : "All"}
       />
     </div>
   );

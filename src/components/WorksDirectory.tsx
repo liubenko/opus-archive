@@ -17,7 +17,7 @@ import {
   Shuffle,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import type { WorkWithComposer } from "@/types/database";
+import type { Instrument, WorkWithComposer } from "@/types/database";
 import { ERA_ORDER, getEraStyle } from "@/lib/constants";
 import { SelectMenu } from "./SelectMenu";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
@@ -109,12 +109,16 @@ interface WorksDirectoryProps {
   initialWorks: WorkWithComposer[];
   initialTotal: number;
   pageSize?: number;
+  instruments?: Instrument[];
+  initialInstrument?: string;
 }
 
 export function WorksDirectory({
   initialWorks,
   initialTotal,
   pageSize = 50,
+  instruments = [],
+  initialInstrument = "All",
 }: WorksDirectoryProps) {
   const router = useRouter();
   const [works, setWorks] = useState<WorkWithComposer[]>(initialWorks);
@@ -125,7 +129,7 @@ export function WorksDirectory({
   const [eraFilter, setEraFilter] = useState("All");
   const [genreFilter, setGenreFilter] = useState("All");
   const [catalogFilter, setCatalogFilter] = useState("All");
-  const [instrumentFilter, setInstrumentFilter] = useState("All");
+  const [instrumentFilter, setInstrumentFilter] = useState(initialInstrument);
   const [durationFilter, setDurationFilter] = useState("All");
   const [keyFilter, setKeyFilter] = useState("All");
   const [periodFilter, setPeriodFilter] = useState("All");
@@ -193,17 +197,29 @@ export function WorksDirectory({
         const from = (page - 1) * pageSize;
         const to = from + pageSize - 1;
 
-        let req = supabase
-          .from("works")
-          .select("*, composers(id, name, slug, era, nationality, avatar_url)", {
-            count: "exact",
-          });
+        const matchedInstrument =
+          instrumentFilter !== "All"
+            ? instruments.find((i) => i.slug === instrumentFilter)
+            : undefined;
+
+        const selectStr = matchedInstrument
+          ? "*, composers(id, name, slug, era, nationality, avatar_url), work_instrumentation!inner(instrument_id)"
+          : "*, composers(id, name, slug, era, nationality, avatar_url)";
+
+        let req = supabase.from("works").select(selectStr, {
+          count: "exact",
+        });
 
         if (composerIds) req = req.in("composer_id", composerIds);
         if (genreFilter !== "All") req = req.eq("genre", genreFilter);
         if (catalogFilter !== "All")
           req = req.eq("catalog_system", catalogFilter);
-        if (instrumentFilter !== "All") {
+        if (matchedInstrument) {
+          req = req.eq(
+            "work_instrumentation.instrument_id",
+            matchedInstrument.id
+          );
+        } else if (instrumentFilter !== "All") {
           req = req.or(
             `instrumentation.ilike.%${instrumentFilter}%,title.ilike.%${instrumentFilter}%`
           );
@@ -268,7 +284,7 @@ export function WorksDirectory({
           .range(from, to);
 
         if (!cancelled) {
-          setWorks((data ?? []) as WorkWithComposer[]);
+          setWorks((data ?? []) as unknown as WorkWithComposer[]);
           setTotal(count ?? 0);
         }
       } finally {
@@ -451,6 +467,24 @@ export function WorksDirectory({
                 {inst.label}
               </button>
             ))}
+            {instruments.length > 0 && (
+              <SelectMenu
+                value={
+                  instruments.some((i) => i.slug === instrumentFilter)
+                    ? instrumentFilter
+                    : "All"
+                }
+                onChange={setInstrumentFilter}
+                ariaLabel="Filter by exact instrument"
+                options={[
+                  { value: "All", label: "More Instruments..." },
+                  ...instruments.map((i) => ({
+                    value: i.slug,
+                    label: i.name,
+                  })),
+                ]}
+              />
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
