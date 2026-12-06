@@ -212,17 +212,21 @@ export async function POST(request: Request) {
 
   if (existingList.length === 0) {
     const imslpMovs = imslp?.movements ?? [];
-    const chosenMovs =
-      imslpMovs.length > 0
-        ? imslpMovs.map((m, idx) => ({
-            ...m,
-            duration_seconds:
-              m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
-          }))
-        : recordingMovements;
+    const useImslpTitles =
+      imslpMovs.length > 0 &&
+      (recordingMovements.length === 0 ||
+        imslpMovs.length === recordingMovements.length);
+
+    const chosenMovs = useImslpTitles
+      ? imslpMovs.map((m, idx) => ({
+          ...m,
+          duration_seconds:
+            m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
+        }))
+      : recordingMovements;
 
     if (chosenMovs.length > 0) {
-      const { data: insMovs } = await client
+      const { data: insMovs, error: movInsErr } = await client
         .from("work_movements")
         .insert(
           chosenMovs.map((m) => ({
@@ -235,6 +239,9 @@ export async function POST(request: Request) {
           }))
         )
         .select("id, duration_seconds");
+      if (movInsErr) {
+        return NextResponse.json({ error: movInsErr.message }, { status: 400 });
+      }
       insertedMovements = insMovs?.length ?? 0;
       totalMovementSeconds = (insMovs ?? []).reduce(
         (sum, m) => sum + (m.duration_seconds ?? 0),

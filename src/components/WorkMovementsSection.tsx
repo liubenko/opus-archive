@@ -13,6 +13,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -87,6 +88,8 @@ export function WorkMovementsSection({
   const [isAdmin, setIsAdmin] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autoFetching, setAutoFetching] = useState(false);
+  const [autoFetchNote, setAutoFetchNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Per-movement Repertoire & Program actions
@@ -359,6 +362,48 @@ export function WorkMovementsSection({
     }
   }
 
+  async function handleAutoFetchMovements() {
+    setAutoFetching(true);
+    setAutoFetchNote(null);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setAutoFetchNote("Admin session expired.");
+        return;
+      }
+      const res = await fetch("/api/admin/enrich-work", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ workId }),
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        updatedFields?: string[];
+        sources?: string[];
+      };
+      if (!res.ok) {
+        setAutoFetchNote(json.error || "Failed to fetch movements.");
+        return;
+      }
+      const updated = json.updatedFields ?? [];
+      if (updated.length > 0) {
+        setAutoFetchNote(`Fetched: ${updated.join(", ")}`);
+        router.refresh();
+      } else {
+        setAutoFetchNote("No additional movement durations found.");
+      }
+    } catch {
+      setAutoFetchNote("Network error while fetching movements.");
+    } finally {
+      setAutoFetching(false);
+    }
+  }
+
   return (
     <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90">
       <div className="px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-2">
@@ -376,6 +421,29 @@ export function WorkMovementsSection({
             </span>
           )}
 
+          {isAdmin &&
+            !editing &&
+            (initialMovements.length === 0 ||
+              initialMovements.some((m) => !m.duration_seconds)) && (
+              <button
+                type="button"
+                disabled={autoFetching}
+                onClick={handleAutoFetchMovements}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300/80 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/40 text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 cursor-pointer disabled:opacity-60"
+              >
+                {autoFetching ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                {autoFetching
+                  ? "Fetching..."
+                  : initialMovements.length === 0
+                    ? "Auto-Fetch Movements"
+                    : "Fetch Lengths"}
+              </button>
+            )}
+
           {isAdmin && !editing && (
             <button
               type="button"
@@ -391,6 +459,12 @@ export function WorkMovementsSection({
           )}
         </div>
       </div>
+
+      {autoFetchNote && !editing && (
+        <div className="px-6 py-2 bg-[#faf8f4] dark:bg-[#141210] border-b border-stone-100 dark:border-stone-800/80 text-xs text-stone-600 dark:text-stone-300">
+          {autoFetchNote}
+        </div>
+      )}
 
       {editing ? (
         <div className="p-5 space-y-3">
@@ -553,7 +627,7 @@ export function WorkMovementsSection({
               m.tempo_marking &&
               m.tempo_marking.toLowerCase() !== m.title.toLowerCase();
 
-            return (
+              return (
               <li
                 key={m.id}
                 className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-[#faf8f4]/60 dark:hover:bg-[#221f1b]/60 transition-colors"

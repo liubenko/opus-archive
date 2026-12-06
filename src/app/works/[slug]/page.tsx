@@ -404,7 +404,11 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                 !work.year_composed ? "Year" : null,
                 !work.key_signature ? "Key" : null,
                 !work.duration_minutes ? "Duration" : null,
-                !effectiveMovementsCount ? "Movements" : null,
+                movements.length === 0
+                  ? "Movements & Lengths"
+                  : movements.some((m) => !m.duration_seconds)
+                    ? "Movement Lengths"
+                    : null,
                 !work.catalog_display ? "Catalog" : null,
                 !work.instrumentation ? "Instrumentation" : null,
                 !work.description ? "Program Note" : null,
