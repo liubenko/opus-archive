@@ -18,7 +18,7 @@ const EXAMPLE_QUERIES = [
   "Moonlight",
   "K. 525",
   "Op. 27",
-  "Chaikovsky",
+  "Schubert",
   "Requiem",
 ];
 
