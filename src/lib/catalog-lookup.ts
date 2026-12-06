@@ -904,6 +904,203 @@ const ROMAN_LABELS = [
   "XI.", "XII.", "XIII.", "XIV.", "XV.", "XVI.", "XVII.", "XVIII.", "XIX.", "XX.",
 ];
 
+const ROMAN_ORDER_MAP: Record<string, number> = {
+  I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10,
+  XI: 11, XII: 12, XIII: 13, XIV: 14, XV: 15, XVI: 16, XVII: 17, XVIII: 18, XIX: 19, XX: 20,
+};
+
+/**
+ * Fetches ordered movement titles & median durations (in seconds) from the
+ * iTunes / Apple Music public classical catalog API. Fast (< 1s), no API key,
+ * filters out arrangements, and computes median track lengths across albums.
+ */
+export async function fetchItunesMovementsWithDurations(
+  workTitle: string,
+  composerName: string,
+  options?: {
+    catalogDisplay?: string | null;
+    instrumentation?: string | null;
+    expectedMovementsCount?: number | null;
+  }
+): Promise<ParsedImslpMovement[]> {
+  const composerLast = composerName.trim().split(/\s+/).pop() || "";
+  const queryParts = [composerLast, workTitle, options?.catalogDisplay]
+    .filter(Boolean)
+    .join(" ");
+
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(
+        queryParts
+      )}&media=music&entity=song&limit=60`,
+      { headers: { "User-Agent": UA } }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      results?: {
+        collectionId?: number;
+        collectionName?: string;
+        trackNumber?: number;
+        discNumber?: number;
+        trackName?: string;
+        trackTimeMillis?: number;
+      }[];
+    };
+    const results = json.results ?? [];
+    if (results.length === 0) return [];
+
+    const escapeRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let workFilterRe: RegExp | null = null;
+    if (options?.catalogDisplay) {
+      const m = options.catalogDisplay.trim().match(/^([A-Za-z]+\.?)\s*(\d+[a-z]?)/i);
+      if (m) {
+        workFilterRe = new RegExp(
+          `\\b${escapeRx(m[1].replace(/\.$/, ""))}\\.?\\s*${escapeRx(m[2])}\\b`,
+          "i"
+        );
+      }
+    }
+    if (!workFilterRe) {
+      const numMatch = workTitle.match(/\bNo\.?\s*(\d+)\b/i);
+      const firstWord = workTitle.split(/\s+/)[0] || "";
+      if (numMatch && firstWord.length >= 4) {
+        workFilterRe = new RegExp(
+          `\\b${escapeRx(firstWord)}\\b.*\\bNo\\.?\\s*${numMatch[1]}\\b`,
+          "i"
+        );
+      }
+    }
+
+    const workCtx = `${workTitle} ${options?.instrumentation || ""}`.toLowerCase();
+    const arrChecks: [string, RegExp][] = [
+      ["guitar", /\bguitar\b/],
+      ["mandolin", /\bmandolin\b/],
+      ["marimba", /\bmarimba\b/],
+      ["accordion", /\baccordion\b/],
+      ["saxophone", /\bsaxophone\b/],
+      ["harp", /\bharp\b/],
+      ["lute", /\blute\b/],
+      ["arr.", /\barr\.\b|\btranscribed\b|\btranscription\b/],
+    ];
+
+    interface TrackCandidate {
+      trackNumber: number;
+      discNumber: number;
+      order: number | null;
+      label: string | null;
+      title: string;
+      duration_seconds: number;
+    }
+
+    const byAlbum = new Map<number, TrackCandidate[]>();
+
+    for (const t of results) {
+      if (!t.collectionId || !t.trackTimeMillis || !t.trackName) continue;
+      const sec = Math.round(t.trackTimeMillis / 1000);
+      if (sec < 15 || sec > 3600) continue;
+
+      const combined = `${t.trackName} ${t.collectionName || ""}`.toLowerCase();
+      if (arrChecks.some(([lbl, rx]) => rx.test(combined) && !workCtx.includes(lbl))) {
+        continue;
+      }
+      if (workFilterRe && !workFilterRe.test(t.trackName)) continue;
+
+      const colonIdx = t.trackName.lastIndexOf(":");
+      const dashIdx = t.trackName.lastIndexOf(" - ");
+      const splitIdx = Math.max(colonIdx, dashIdx);
+      let part =
+        splitIdx !== -1
+          ? t.trackName.slice(splitIdx + (splitIdx === dashIdx ? 3 : 1)).trim()
+          : t.trackName.trim();
+      part = part
+        .replace(/\s*[\(\[](?:live|remaster|mono|stereo|bonus)[^\)\]]*[\)\]]\s*$/gi, "")
+        .trim();
+
+      let order: number | null = null;
+      let label: string | null = null;
+      const romanMatch = part.match(/^([IVX]{1,4})\.\s+(.+)$/);
+      if (romanMatch && ROMAN_ORDER_MAP[romanMatch[1]]) {
+        order = ROMAN_ORDER_MAP[romanMatch[1]];
+        label = `${romanMatch[1]}.`;
+        part = romanMatch[2].trim();
+      } else {
+        const numMatch = part.match(/^(\d{1,2})\.\s+(.+)$/);
+        if (numMatch) {
+          order = Number(numMatch[1]);
+          label = ROMAN_LABELS[order - 1] ?? `${order}.`;
+          part = numMatch[2].trim();
+        }
+      }
+      if (!part || part.length < 2 || part.length > 140) continue;
+
+      const list = byAlbum.get(t.collectionId) ?? [];
+      list.push({
+        trackNumber: t.trackNumber || 0,
+        discNumber: t.discNumber || 1,
+        order,
+        label,
+        title: part,
+        duration_seconds: sec,
+      });
+      byAlbum.set(t.collectionId, list);
+    }
+
+    const targetCount = options?.expectedMovementsCount ?? null;
+    const candidateAlbums: { tracks: TrackCandidate[]; score: number }[] = [];
+    for (const tracks of byAlbum.values()) {
+      tracks.sort(
+        (a, b) =>
+          a.discNumber - b.discNumber ||
+          (a.order ?? a.trackNumber) - (b.order ?? b.trackNumber) ||
+          a.trackNumber - b.trackNumber
+      );
+      const dedup: TrackCandidate[] = [];
+      const seen = new Set<string | number>();
+      for (const tr of tracks) {
+        const key = tr.order ?? tr.title.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        dedup.push(tr);
+      }
+      if (dedup.length < 2 && targetCount !== 1) continue;
+      if (dedup.length > 24) continue;
+      const hasRoman = dedup.filter((d) => d.order != null).length;
+      const exactBonus = targetCount && dedup.length === targetCount ? 50 : 0;
+      candidateAlbums.push({
+        tracks: dedup,
+        score: exactBonus + hasRoman * 4 + dedup.length,
+      });
+    }
+
+    if (candidateAlbums.length === 0) return [];
+    candidateAlbums.sort((a, b) => b.score - a.score);
+    const primary = candidateAlbums[0].tracks;
+    const sameLength = candidateAlbums
+      .filter((a) => a.tracks.length === primary.length)
+      .slice(0, 7);
+
+    return primary.map((tr, idx) => {
+      const durations = sameLength
+        .map((a) => a.tracks[idx]?.duration_seconds)
+        .filter((n): n is number => typeof n === "number" && n > 0)
+        .sort((a, b) => a - b);
+      const medianSec =
+        durations.length > 0
+          ? durations[Math.floor(durations.length / 2)]
+          : tr.duration_seconds;
+      return {
+        movement_number: idx + 1,
+        label: tr.label ?? ROMAN_LABELS[idx] ?? `${idx + 1}.`,
+        title: tr.title,
+        tempo_marking: tr.title.split(/[—–(]/)[0].trim().slice(0, 60) || null,
+        duration_seconds: medianSec,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
 function parseInlineMovementDurationSec(text: string): number | null {
   const mmss = text.match(/\(\s*(?:ca\.?\s*)?(\d{1,2}):([0-5]\d)\s*\)/);
   if (mmss) return Number(mmss[1]) * 60 + Number(mmss[2]);

@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import {
   fetchImslpWorkInfoByUrl,
+  fetchItunesMovementsWithDurations,
   fetchMusicBrainzMovementsWithDurations,
   inferEnsembleSizeCategory,
   lookupWorkCandidates,
@@ -182,7 +183,7 @@ export async function POST(request: Request) {
     }
   }
 
-  // Insert parsed movements (IMSLP + MusicBrainz durations) OR fill missing durations on existing movements
+  // Insert parsed movements (iTunes classical recordings + IMSLP + MusicBrainz fallback) OR fill missing durations
   let insertedMovements = 0;
   let updatedMovementDurations = 0;
   const existingList = existingMovs ?? [];
@@ -190,10 +191,22 @@ export async function POST(request: Request) {
     existingList.length === 0 ||
     existingList.some((m) => !m.duration_seconds);
 
-  const mbMovements = needsMovementDurations
-    ? await fetchMusicBrainzMovementsWithDurations(workRow.title, composerName)
+  let recordingMovements = needsMovementDurations
+    ? await fetchItunesMovementsWithDurations(workRow.title, composerName, {
+        catalogDisplay: workRow.catalog_display,
+        instrumentation: patch.instrumentation || workRow.instrumentation,
+        expectedMovementsCount: workRow.movements_count ?? imslp?.movements_count ?? null,
+      })
     : [];
-  if (mbMovements.length > 0) sources.add("MusicBrainz Recordings");
+  if (recordingMovements.length > 0) {
+    sources.add("Apple Music / iTunes Classical");
+  } else if (needsMovementDurations) {
+    recordingMovements = await fetchMusicBrainzMovementsWithDurations(
+      workRow.title,
+      composerName
+    );
+    if (recordingMovements.length > 0) sources.add("MusicBrainz Recordings");
+  }
 
   let totalMovementSeconds = 0;
 
@@ -204,9 +217,9 @@ export async function POST(request: Request) {
         ? imslpMovs.map((m, idx) => ({
             ...m,
             duration_seconds:
-              m.duration_seconds ?? mbMovements[idx]?.duration_seconds ?? null,
+              m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
           }))
-        : mbMovements;
+        : recordingMovements;
 
     if (chosenMovs.length > 0) {
       const { data: insMovs } = await client
@@ -231,10 +244,10 @@ export async function POST(request: Request) {
         updatedFields.push(`${insertedMovements} Movements`);
       }
     }
-  } else if (mbMovements.length > 0) {
+  } else if (recordingMovements.length > 0) {
     for (let idx = 0; idx < existingList.length; idx++) {
       const ex = existingList[idx];
-      const dur = ex.duration_seconds ?? mbMovements[idx]?.duration_seconds ?? null;
+      const dur = ex.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null;
       if (!ex.duration_seconds && dur) {
         await client
           .from("work_movements")
