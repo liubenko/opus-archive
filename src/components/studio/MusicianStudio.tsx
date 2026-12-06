@@ -34,6 +34,10 @@ import {
   Flame,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import {
+  containsCyrillic,
+  translateCyrillicSearchQuery,
+} from "@/lib/cyrillic-search";
 import type {
   PracticeSession,
   RecitalProgram,
@@ -137,6 +141,7 @@ type CatalogSearchHit = Pick<
   "id" | "slug" | "title" | "catalog_display" | "genre" | "duration_minutes"
 > & {
   composers: { name: string } | null;
+  work_movements?: MovementSnippet[];
 };
 
 function formatStopwatch(totalSeconds: number) {
@@ -317,29 +322,82 @@ export function MusicianStudio() {
     }
   }, [user, selectedProgramId, loadProgramItems]);
 
-  // Debounced catalog picker search
+  // Debounced catalog picker search (uses full-text + Cyrillic + composer-aware search_catalog RPC)
   useEffect(() => {
     if (!pickerTarget) return;
-    const q = pickerQuery.trim();
-    if (!q) {
+    const rawQ = pickerQuery.trim();
+    if (!rawQ) {
       setPickerResults([]);
       return;
     }
     let cancelled = false;
     setPickerLoading(true);
     const t = setTimeout(async () => {
-      const { data } = await supabase
-        .from("works")
-        .select(
-          "id, slug, title, catalog_display, genre, duration_minutes, composers(name)"
-        )
-        .or(
-          `title.ilike.%${q}%,catalog_display.ilike.%${q}%,nickname.ilike.%${q}%`
-        )
-        .order("is_popular", { ascending: false })
-        .limit(20);
+      const q = containsCyrillic(rawQ)
+        ? translateCyrillicSearchQuery(rawQ)
+        : rawQ;
+
+      const { data: rpcHits } = await supabase.rpc("search_catalog", {
+        query_text: q,
+        max_results: 25,
+      });
+
+      const workIds = (rpcHits ?? [])
+        .filter((r) => r.result_type === "work")
+        .map((r) => r.id)
+        .slice(0, 15);
+
+      let results: CatalogSearchHit[] = [];
+      if (workIds.length > 0) {
+        const { data: worksData } = await supabase
+          .from("works")
+          .select(
+            "id, slug, title, catalog_display, genre, duration_minutes, composers(name), work_movements(id, movement_number, label, title, duration_seconds)"
+          )
+          .in("id", workIds);
+
+        const byId = new Map<number, CatalogSearchHit>(
+          ((worksData ?? []) as CatalogSearchHit[]).map((w) => [
+            w.id,
+            {
+              ...w,
+              work_movements: [...(w.work_movements ?? [])].sort(
+                (a, b) => a.movement_number - b.movement_number
+              ),
+            },
+          ])
+        );
+        results = workIds
+          .map((id) => byId.get(id))
+          .filter((w): w is CatalogSearchHit => Boolean(w));
+      } else {
+        // Fallback: direct movement title search (e.g. "Sarabande", "Gavotte")
+        const { data: movHits } = await supabase
+          .from("work_movements")
+          .select("work_id")
+          .or(`title.ilike.%${q}%,tempo_marking.ilike.%${q}%`)
+          .limit(15);
+        const movWorkIds = Array.from(
+          new Set((movHits ?? []).map((m) => m.work_id))
+        );
+        if (movWorkIds.length > 0) {
+          const { data: worksData } = await supabase
+            .from("works")
+            .select(
+              "id, slug, title, catalog_display, genre, duration_minutes, composers(name), work_movements(id, movement_number, label, title, duration_seconds)"
+            )
+            .in("id", movWorkIds);
+          results = ((worksData ?? []) as CatalogSearchHit[]).map((w) => ({
+            ...w,
+            work_movements: [...(w.work_movements ?? [])].sort(
+              (a, b) => a.movement_number - b.movement_number
+            ),
+          }));
+        }
+      }
+
       if (!cancelled) {
-        setPickerResults((data ?? []) as CatalogSearchHit[]);
+        setPickerResults(results);
         setPickerLoading(false);
       }
     }, 200);
@@ -462,7 +520,10 @@ export function MusicianStudio() {
     loadWorkspace();
   }
 
-  async function handleAddWorkToRepertoire(work: CatalogSearchHit) {
+  async function handleAddWorkToRepertoire(
+    work: CatalogSearchHit,
+    movement?: MovementSnippet
+  ) {
     if (!user) return;
     if (!isUnlimited && repertoire.length >= FREE_REPERTOIRE_LIMIT) {
       showToast(
@@ -470,13 +531,15 @@ export function MusicianStudio() {
       );
       return;
     }
-    const { data: existing } = await supabase
+    const existingQuery = supabase
       .from("user_repertoire")
       .select("id")
       .eq("user_id", user.id)
-      .eq("work_id", work.id)
-      .is("movement_id", null)
-      .maybeSingle();
+      .eq("work_id", work.id);
+
+    const { data: existing } = movement
+      ? await existingQuery.eq("movement_id", movement.id).maybeSingle()
+      : await existingQuery.is("movement_id", null).maybeSingle();
 
     const { error } = existing
       ? await supabase
@@ -489,14 +552,17 @@ export function MusicianStudio() {
       : await supabase.from("user_repertoire").insert({
           user_id: user.id,
           work_id: work.id,
-          movement_id: null,
+          movement_id: movement ? movement.id : null,
           status: "learning",
           updated_at: new Date().toISOString(),
         });
     if (!error) {
       setPickerTarget(null);
       setPickerQuery("");
-      showToast(`Added "${work.title}" to Repertoire`);
+      const label = movement
+        ? `${work.title} — ${movement.label ? `${movement.label} ` : ""}${movement.title}`
+        : work.title;
+      showToast(`Added "${label}" to Repertoire`);
       loadWorkspace();
     }
   }
@@ -623,21 +689,38 @@ export function MusicianStudio() {
     loadWorkspace();
   }
 
-  async function handleAddWorkToProgram(work: CatalogSearchHit, half: 1 | 2) {
+  async function handleAddWorkToProgram(
+    work: CatalogSearchHit,
+    half: 1 | 2,
+    movement?: MovementSnippet
+  ) {
     if (!user || !selectedProgramId) return;
     const halfItems = programItems.filter((i) => i.half === half);
+    const durSec =
+      movement?.duration_seconds && movement.duration_seconds > 0
+        ? movement.duration_seconds
+        : null;
+    const durMin = durSec
+      ? Math.max(1, Math.round(durSec / 60))
+      : (work.duration_minutes ?? null);
+
     const { error } = await supabase.from("recital_program_items").insert({
       program_id: selectedProgramId,
       user_id: user.id,
       work_id: work.id,
+      movement_id: movement ? movement.id : null,
       half,
       position: halfItems.length + 1,
-      custom_duration_minutes: work.duration_minutes ?? null,
+      custom_duration_minutes: durMin,
+      custom_duration_seconds: durSec,
     });
     if (!error) {
       setPickerTarget(null);
       setPickerQuery("");
-      showToast(`Added "${work.title}" to Half ${half === 1 ? "I" : "II"}`);
+      const label = movement
+        ? `${work.title} — ${movement.label ? `${movement.label} ` : ""}${movement.title}`
+        : work.title;
+      showToast(`Added "${label}" to Half ${half === 1 ? "I" : "II"}`);
       loadProgramItems(selectedProgramId);
     }
   }
@@ -1939,12 +2022,12 @@ export function MusicianStudio() {
                   type="text"
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder="Search 19,800+ works (e.g. Cello Suite, Op. 67, BWV 1007)..."
+                  placeholder="Search composer, work, opus, or movement (e.g. Bach Cello Suite 5, BWV 1011, Сарабанда)..."
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100"
                 />
               </div>
 
-              <div className="max-h-72 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800">
+              <div className="max-h-80 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800">
                 {pickerLoading ? (
                   <p className="py-6 text-center text-xs text-stone-500">
                     Searching...
@@ -1953,35 +2036,77 @@ export function MusicianStudio() {
                   <p className="py-6 text-center text-xs text-stone-500">
                     {pickerQuery.trim()
                       ? "No matching works found."
-                      : "Type a title, opus, or BWV/K. number to search."}
+                      : "Type a composer, work title, opus, or movement to search."}
                   </p>
                 ) : (
-                  pickerResults.map((w) => (
-                    <button
-                      key={w.id}
-                      type="button"
-                      onClick={() =>
-                        pickerTarget.mode === "repertoire"
-                          ? handleAddWorkToRepertoire(w)
-                          : handleAddWorkToProgram(w, pickerTarget.half)
-                      }
-                      className="w-full text-left py-2.5 px-2 hover:bg-[#faf8f4] dark:hover:bg-[#221f1b] flex items-center justify-between gap-2 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
-                          {w.catalog_display ? `${w.catalog_display} · ` : ""}
-                          {w.title}
-                        </p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400">
-                          {w.composers?.name} · {w.genre}
-                          {w.duration_minutes
-                            ? ` · ~${w.duration_minutes}m`
-                            : ""}
-                        </p>
+                  pickerResults.map((w) => {
+                    const movs = w.work_movements ?? [];
+                    return (
+                      <div key={w.id} className="py-2.5 px-2 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            pickerTarget.mode === "repertoire"
+                              ? handleAddWorkToRepertoire(w)
+                              : handleAddWorkToProgram(w, pickerTarget.half)
+                          }
+                          className="w-full text-left hover:bg-[#faf8f4] dark:hover:bg-[#221f1b] rounded-lg px-1.5 py-1 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
+                              {w.catalog_display ? `${w.catalog_display} · ` : ""}
+                              {w.title}
+                            </p>
+                            <p className="text-xs text-stone-500 dark:text-stone-400">
+                              {w.composers?.name} · {w.genre}
+                              {w.duration_minutes
+                                ? ` · ~${w.duration_minutes}m`
+                                : ""}
+                            </p>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9a7432] dark:text-[#d4af6a] shrink-0">
+                            <Plus className="w-3.5 h-3.5" />
+                            {movs.length > 0 ? "Full" : ""}
+                          </span>
+                        </button>
+
+                        {movs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pl-1.5">
+                            {movs.map((m) => {
+                              const dur = formatSecMMSS(m.duration_seconds);
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() =>
+                                    pickerTarget.mode === "repertoire"
+                                      ? handleAddWorkToRepertoire(w, m)
+                                      : handleAddWorkToProgram(
+                                          w,
+                                          pickerTarget.half,
+                                          m
+                                        )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-[11px] text-stone-700 dark:text-stone-200 cursor-pointer transition-colors"
+                                >
+                                  <Plus className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a]" />
+                                  <span className="font-medium">
+                                    {m.label ? `${m.label} ` : ""}
+                                    {m.title}
+                                  </span>
+                                  {dur && (
+                                    <span className="font-mono text-[10px] text-stone-400">
+                                      {dur}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                      <Plus className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
-                    </button>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
