@@ -35,6 +35,7 @@ import { ERA_ORDER, RELATION_META, formatLifespan } from "@/lib/constants";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { AdminWorldStageTab } from "./AdminWorldStageTab";
 import { AdminStageDirectoryTab } from "./AdminStageDirectoryTab";
+import { AdminBatchEnrichPanel } from "./AdminBatchEnrichPanel";
 
 const WORK_GENRES = [
   "Symphony",
@@ -958,6 +959,13 @@ export function AdminPanel() {
             ))}
           </div>
 
+          <AdminBatchEnrichPanel
+            composers={composers}
+            onComplete={() => {
+              loadCoreData();
+            }}
+          />
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-6 space-y-3">
               <h2 className="font-serif text-lg font-semibold text-stone-900 dark:text-[#f3efe6]">
@@ -1341,6 +1349,14 @@ export function AdminPanel() {
       {/* TAB 3: WORKS */}
       {activeTab === "works" && (
         <div className="space-y-4">
+          <AdminBatchEnrichPanel
+            composers={composers}
+            onComplete={() => {
+              loadWorks();
+              loadCoreData();
+            }}
+          />
+
           <div className="flex flex-col md:flex-row gap-3 justify-between">
             <div className="flex flex-col sm:flex-row gap-2 flex-1">
               <div className="relative flex-1 max-w-md">

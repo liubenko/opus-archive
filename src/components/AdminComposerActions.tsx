@@ -15,6 +15,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import { ERA_ORDER } from "@/lib/constants";
 import type { Database } from "@/types/database";
+import { AdminBatchEnrichPanel } from "@/components/admin/AdminBatchEnrichPanel";
 
 export interface EditableComposerSnapshot {
   id: number;
@@ -328,6 +329,12 @@ export function AdminComposerActions({
           <Pencil className="w-3.5 h-3.5" />
           <span>Edit</span>
         </button>
+
+        <AdminBatchEnrichPanel
+          composerId={composer.id}
+          composerName={composer.name}
+          compact
+        />
       </div>
 
       {status && (
