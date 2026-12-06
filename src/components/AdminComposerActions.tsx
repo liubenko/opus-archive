@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Check,
-  Inbox,
+  ListPlus,
   Loader2,
   Pencil,
   Shield,
@@ -16,6 +16,7 @@ import { supabase } from "@/lib/supabase";
 import { ERA_ORDER } from "@/lib/constants";
 import type { Database } from "@/types/database";
 import { AdminBatchEnrichPanel } from "@/components/admin/AdminBatchEnrichPanel";
+import { DiscoverMissingWorksModal } from "@/components/admin/DiscoverMissingWorksModal";
 
 export interface EditableComposerSnapshot {
   id: number;
@@ -45,7 +46,7 @@ export function AdminComposerActions({
   const router = useRouter();
   const [isAdmin, setIsAdmin] = useState(false);
   const [enriching, setEnriching] = useState(false);
-  const [stagingWorks, setStagingWorks] = useState(false);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{
@@ -166,71 +167,6 @@ export function AdminComposerActions({
     }
   }
 
-  async function handleFetchWorksToInbox() {
-    setStagingWorks(true);
-    setStatus(null);
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session?.access_token) {
-        setStatus({ type: "error", text: "Admin session expired." });
-        return;
-      }
-
-      const res = await fetch("/api/admin/import-composer-works", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          composerId: composer.id,
-          mode: "inbox",
-          limit: 60,
-        }),
-      });
-      const json = (await res.json()) as {
-        error?: string;
-        stagedToInbox?: number;
-        linkedImslpScores?: number;
-        skippedExistingWorks?: number;
-        skippedAlreadyInInbox?: number;
-      };
-
-      if (!res.ok) {
-        setStatus({
-          type: "error",
-          text: json.error || "Failed to fetch works.",
-        });
-        return;
-      }
-
-      const staged = json.stagedToInbox ?? 0;
-      const dupCatalog = json.skippedExistingWorks ?? 0;
-      const dupInbox = json.skippedAlreadyInInbox ?? 0;
-
-      if (staged === 0) {
-        setStatus({
-          type: "info",
-          text: `No new works to propose (${dupCatalog} already in catalog, ${dupInbox} already in Inbox).`,
-          inboxLink: dupInbox > 0,
-        });
-      } else {
-        setStatus({
-          type: "success",
-          text: `Sent ${staged} new works to Inbox (${json.linkedImslpScores ?? 0} with IMSLP scores · ${dupCatalog + dupInbox} duplicates skipped).`,
-          inboxLink: true,
-        });
-        router.refresh();
-      }
-    } catch {
-      setStatus({ type: "error", text: "Network error while fetching works." });
-    } finally {
-      setStagingWorks(false);
-    }
-  }
-
   async function handleSaveManualEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!form.name.trim() || !form.birth_year.trim()) return;
@@ -283,7 +219,7 @@ export function AdminComposerActions({
         <button
           type="button"
           onClick={handleEnrich}
-          disabled={enriching || stagingWorks}
+          disabled={enriching}
           title={
             missingFields.length > 0
               ? `Missing: ${missingFields.join(", ")}`
@@ -307,17 +243,13 @@ export function AdminComposerActions({
 
         <button
           type="button"
-          onClick={handleFetchWorksToInbox}
-          disabled={stagingWorks || enriching}
-          title="Fetch missing works for this composer from OpenOpus, IMSLP & MusicBrainz and stage them in Admin Inbox (deduplicated)"
+          onClick={() => setDiscoverOpen(true)}
+          disabled={enriching}
+          title="Scan OpenOpus, IMSLP & MusicBrainz for missing works and pick which ones to add directly to the catalog"
           className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#211e1a] text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer disabled:opacity-60"
         >
-          {stagingWorks ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Inbox className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-          )}
-          <span>{stagingWorks ? "Fetching..." : "Fetch Works → Inbox"}</span>
+          <ListPlus className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+          <span>Find Missing Works</span>
         </button>
 
         <button
@@ -583,6 +515,18 @@ export function AdminComposerActions({
           </div>
         </div>
       )}
+      <DiscoverMissingWorksModal
+        open={discoverOpen}
+        composerId={composer.id}
+        composerName={composer.name}
+        onClose={() => setDiscoverOpen(false)}
+        onAdded={(count) => {
+          setStatus({
+            type: "success",
+            text: `Added ${count} missing work${count === 1 ? "" : "s"} directly to the catalog.`,
+          });
+        }}
+      />
     </div>
   );
 }

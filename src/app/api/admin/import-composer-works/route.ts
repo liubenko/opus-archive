@@ -40,12 +40,26 @@ export async function POST(request: Request) {
     );
   }
 
-  const { composerId, mode = "direct", limit = 60 } = (await request
-    .json()
-    .catch(() => ({}))) as {
+  interface SelectedWorkPayload {
+    title: string;
+    genre?: string;
+    catalog_system?: string | null;
+    catalog_number?: string | null;
+    key_signature?: string | null;
+    is_popular?: boolean;
+    imslp_url?: string | null;
+  }
+
+  const {
+    composerId,
+    mode = "direct",
+    limit = 80,
+    works: selectedWorks,
+  } = (await request.json().catch(() => ({}))) as {
     composerId?: number;
-    mode?: "direct" | "inbox";
+    mode?: "direct" | "inbox" | "preview" | "commit";
     limit?: number;
+    works?: SelectedWorkPayload[];
   };
   if (!composerId) {
     return NextResponse.json(
@@ -53,7 +67,7 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
-  const maxBatch = Math.min(Math.max(Number(limit) || 60, 10), 120);
+  const maxBatch = Math.min(Math.max(Number(limit) || 80, 10), 150);
 
   const { data: composer } = await client
     .from("composers")
@@ -71,6 +85,67 @@ export async function POST(request: Request) {
     .eq("composer_id", composer.id);
 
   const matcher = buildWorkMatcher(existingWorks || []);
+
+  // Fast path: commit only the admin-selected works directly into public.works
+  if (mode === "commit") {
+    const incoming = Array.isArray(selectedWorks) ? selectedWorks : [];
+    const toInsert: Database["public"]["Tables"]["works"]["Insert"][] = [];
+    let skippedDuplicates = 0;
+
+    for (const w of incoming) {
+      const cleanTitle = String(w.title || "").trim();
+      if (!cleanTitle) continue;
+      const cat =
+        w.catalog_system && w.catalog_number
+          ? { catalog_system: w.catalog_system, catalog_number: w.catalog_number }
+          : extractCatalog(cleanTitle);
+      const already = matcher.findMatch({
+        musicbrainz_id: undefined,
+        openopus_id: undefined,
+        title: cleanTitle,
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+      });
+      if (already) {
+        skippedDuplicates++;
+        continue;
+      }
+      toInsert.push({
+        composer_id: composer.id,
+        title: cleanTitle,
+        genre: w.genre || mapWorkGenre("", cleanTitle),
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+        key_signature: w.key_signature ?? extractKey(cleanTitle),
+        is_popular: Boolean(w.is_popular),
+        imslp_url: w.imslp_url || null,
+      });
+      matcher.add({
+        title: cleanTitle,
+        catalog_system: cat.catalog_system,
+        catalog_number: cat.catalog_number,
+      });
+    }
+
+    let insertedIds: number[] = [];
+    if (toInsert.length > 0) {
+      const { data: inserted, error: insErr } = await client
+        .from("works")
+        .insert(toInsert)
+        .select("id");
+      if (insErr) {
+        return NextResponse.json({ error: insErr.message }, { status: 400 });
+      }
+      insertedIds = (inserted ?? []).map((r) => r.id);
+    }
+
+    return NextResponse.json({
+      mode: "commit",
+      importedWorks: insertedIds.length,
+      insertedIds,
+      skippedDuplicates,
+    });
+  }
   const lastName = composer.sort_name.split(",")[0].trim();
 
   type OpenSearchTuple = [string, string[], string[], string[]];
@@ -352,8 +427,21 @@ export async function POST(request: Request) {
         catalog_number: cat.catalog_number,
       });
 
-      if (rowsToInsert.length >= 45) break;
+      if (rowsToInsert.length >= maxBatch) break;
     }
+  }
+
+  if (mode === "preview") {
+    return NextResponse.json({
+      mode: "preview",
+      composerId: composer.id,
+      composerName: composer.name,
+      existingCount: (existingWorks ?? []).length,
+      candidates: rowsToInsert,
+      linkedImslpScores,
+      skippedExistingWorks,
+      composerImslpUrl,
+    });
   }
 
   if (mode === "inbox") {

@@ -4,12 +4,14 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
+  ListPlus,
   Loader2,
   Play,
   Sparkles,
   Square,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { DiscoverMissingWorksModal } from "./DiscoverMissingWorksModal";
 
 type EnrichScope = "essential" | "missing_movements" | "all";
 
@@ -51,6 +53,7 @@ export function AdminBatchEnrichPanel({
     fixedComposerId ? String(fixedComposerId) : ""
   );
   const [onlyMissingMovements, setOnlyMissingMovements] = useState(true);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
 
   const [running, setRunning] = useState(false);
   const [totalTarget, setTotalTarget] = useState(0);
@@ -67,6 +70,11 @@ export function AdminBatchEnrichPanel({
     : selectedComposerId
       ? Number(selectedComposerId)
       : null;
+
+  const effectiveComposerName =
+    fixedComposerName ||
+    composers.find((c) => c.id === effectiveComposerId)?.name ||
+    "";
 
   async function handleStart() {
     if (running) return;
@@ -356,25 +364,44 @@ export function AdminBatchEnrichPanel({
           </p>
         </div>
 
-        {!running ? (
-          <button
-            type="button"
-            onClick={handleStart}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            Enrich Catalog
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleStop}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer shrink-0"
-          >
-            <Square className="w-3.5 h-3.5 fill-current" />
-            Stop Batch
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!fixedComposerId && (
+            <button
+              type="button"
+              disabled={running || !effectiveComposerId}
+              onClick={() => setDiscoverOpen(true)}
+              title={
+                effectiveComposerId
+                  ? `Find missing works for ${effectiveComposerName} and choose which to add`
+                  : "Select a composer below to discover missing works"
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-300 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-xs font-semibold text-stone-800 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <ListPlus className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+              Find Missing Works
+            </button>
+          )}
+
+          {!running ? (
+            <button
+              type="button"
+              onClick={handleStart}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              Enrich Catalog
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              Stop Batch
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scope controls */}
@@ -496,6 +523,21 @@ export function AdminBatchEnrichPanel({
             </div>
           )}
         </div>
+      )}
+
+      {effectiveComposerId && (
+        <DiscoverMissingWorksModal
+          open={discoverOpen}
+          composerId={effectiveComposerId}
+          composerName={effectiveComposerName}
+          onClose={() => setDiscoverOpen(false)}
+          onAdded={(count) => {
+            setCurrentLabel(
+              `Added ${count} missing work${count === 1 ? "" : "s"} for ${effectiveComposerName} directly to the catalog.`
+            );
+            onComplete?.();
+          }}
+        />
       )}
     </div>
   );
