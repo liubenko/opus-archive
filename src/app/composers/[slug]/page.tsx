@@ -148,11 +148,41 @@ export default async function ComposerDetailPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-stone-600 dark:text-stone-400">
-              <span className="inline-flex items-center gap-1.5">
+              <Link
+                href="/calendar"
+                title="View in Classical Composers Calendar"
+                className="inline-flex items-center gap-1.5 hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors"
+              >
                 <Calendar className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-                {formatLifespan(composer.birth_year, composer.death_year)}
+                {composer.birth_date || composer.death_date
+                  ? `${
+                      composer.birth_date
+                        ? new Date(composer.birth_date).toLocaleDateString(
+                            "en-US",
+                            {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                              timeZone: "UTC",
+                            }
+                          )
+                        : composer.birth_year
+                    } – ${
+                      composer.death_date
+                        ? new Date(composer.death_date).toLocaleDateString(
+                            "en-US",
+                            {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                              timeZone: "UTC",
+                            }
+                          )
+                        : (composer.death_year ?? "present")
+                    }`
+                  : formatLifespan(composer.birth_year, composer.death_year)}
                 {age ? ` (aged ${age})` : ""}
-              </span>
+              </Link>
               {composer.birth_place && (
                 <span className="inline-flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
@@ -197,6 +227,8 @@ export default async function ComposerDetailPage({
                 nationality: composer.nationality,
                 birth_year: composer.birth_year,
                 death_year: composer.death_year,
+                birth_date: composer.birth_date,
+                death_date: composer.death_date,
                 birth_place: composer.birth_place,
                 avatar_url: composer.avatar_url,
                 imslp_url: composer.imslp_url,

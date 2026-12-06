@@ -6,14 +6,15 @@ import {
   FileMusic,
   Clock,
   ArrowRight,
-  Calendar,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { ComposerWithWorkCount, WorkWithComposer } from "@/types/database";
 import { CatalogSearchBar } from "@/components/CatalogSearchBar";
 import { ComposerDirectory } from "@/components/ComposerDirectory";
-import { ComposerAvatar } from "@/components/ComposerAvatar";
-import { formatLifespan } from "@/lib/constants";
+import {
+  TodayInClassicalCard,
+  type CalendarComposerEntry,
+} from "@/components/TodayInClassicalCard";
 
 export const dynamic = "force-dynamic";
 
@@ -57,22 +58,18 @@ export default async function HomePage() {
       ? spotlightPool[daySeed % spotlightPool.length]
       : null;
 
-  // Milestone composer anniversaries this year (multiples of 25 years from birth or death)
-  const currentYear = new Date().getUTCFullYear();
-  const anniversaryComposers = composers
-    .map((c) => {
-      const birthDiff = currentYear - c.birth_year;
-      const deathDiff = c.death_year ? currentYear - c.death_year : null;
-      if (birthDiff > 0 && birthDiff % 25 === 0) {
-        return { composer: c, label: `${birthDiff}th Birth Anniversary` };
-      }
-      if (deathDiff && deathDiff > 0 && deathDiff % 25 === 0) {
-        return { composer: c, label: `${deathDiff}th Memorial Year` };
-      }
-      return null;
-    })
-    .filter((x): x is NonNullable<typeof x> => Boolean(x))
-    .slice(0, 3);
+  const calendarComposers: CalendarComposerEntry[] = composers.map((c) => ({
+    id: c.id,
+    slug: c.slug,
+    name: c.name,
+    era: c.era,
+    nationality: c.nationality,
+    avatar_url: c.avatar_url,
+    birth_year: c.birth_year,
+    death_year: c.death_year,
+    birth_date: c.birth_date,
+    death_date: c.death_date,
+  }));
 
   const heroBadge =
     settings?.hero_badge ||
@@ -157,8 +154,8 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Daily Spotlight & Historical Anniversaries */}
-      {(featuredWork || anniversaryComposers.length > 0) && (
+      {/* Daily Spotlight & Today's Composer Birthdays / Memorials */}
+      {(featuredWork || calendarComposers.length > 0) && (
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {featuredWork && (
             <div className="lg:col-span-2 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 flex flex-col justify-between gap-4 shadow-xs">
@@ -230,41 +227,8 @@ export default async function HomePage() {
             </div>
           )}
 
-          {anniversaryComposers.length > 0 && (
-            <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 space-y-3.5 shadow-xs">
-              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#9a7432] dark:text-[#d4af6a]">
-                <Calendar className="w-3.5 h-3.5" />
-                {currentYear} Milestone Anniversaries
-              </div>
-              <div className="space-y-3">
-                {anniversaryComposers.map(({ composer, label }) => (
-                  <Link
-                    key={composer.id}
-                    href={`/composers/${composer.slug}`}
-                    className="flex items-center gap-3 group"
-                  >
-                    <ComposerAvatar
-                      name={composer.name}
-                      avatarUrl={composer.avatar_url}
-                      era={composer.era}
-                      size="sm"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-serif text-sm font-semibold text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] truncate">
-                        {composer.name}
-                      </p>
-                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                        {label} ·{" "}
-                        {formatLifespan(
-                          composer.birth_year,
-                          composer.death_year
-                        )}
-                      </p>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            </div>
+          {calendarComposers.length > 0 && (
+            <TodayInClassicalCard composers={calendarComposers} />
           )}
         </section>
       )}

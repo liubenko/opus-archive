@@ -27,6 +27,8 @@ export interface EditableComposerSnapshot {
   nationality: string;
   birth_year: number;
   death_year: number | null;
+  birth_date?: string | null;
+  death_date?: string | null;
   birth_place: string | null;
   avatar_url: string | null;
   imslp_url: string | null;
@@ -63,6 +65,8 @@ export function AdminComposerActions({
     nationality: composer.nationality,
     birth_year: String(composer.birth_year ?? ""),
     death_year: composer.death_year != null ? String(composer.death_year) : "",
+    birth_date: composer.birth_date ?? "",
+    death_date: composer.death_date ?? "",
     birth_place: composer.birth_place ?? "",
     avatar_url: composer.avatar_url ?? "",
     imslp_url: composer.imslp_url ?? "",
@@ -80,6 +84,8 @@ export function AdminComposerActions({
       birth_year: String(composer.birth_year ?? ""),
       death_year:
         composer.death_year != null ? String(composer.death_year) : "",
+      birth_date: composer.birth_date ?? "",
+      death_date: composer.death_date ?? "",
       birth_place: composer.birth_place ?? "",
       avatar_url: composer.avatar_url ?? "",
       imslp_url: composer.imslp_url ?? "",
@@ -187,6 +193,8 @@ export function AdminComposerActions({
       birth_year: Number.isFinite(birthYear) ? birthYear : composer.birth_year,
       death_year:
         deathYear !== null && Number.isFinite(deathYear) ? deathYear : null,
+      birth_date: form.birth_date.trim() || null,
+      death_date: form.death_date.trim() || null,
       birth_place: form.birth_place.trim() || null,
       avatar_url: form.avatar_url.trim() || null,
       imslp_url: form.imslp_url.trim() || null,
@@ -411,6 +419,34 @@ export function AdminComposerActions({
                     value={form.death_year}
                     onChange={(e) =>
                       setForm((f) => ({ ...f, death_year: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm font-mono text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Exact Birth Date
+                  </span>
+                  <input
+                    type="date"
+                    value={form.birth_date}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, birth_date: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm font-mono text-stone-900 dark:text-stone-100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Exact Death Date
+                  </span>
+                  <input
+                    type="date"
+                    value={form.death_date}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, death_date: e.target.value }))
                     }
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-sm font-mono text-stone-900 dark:text-stone-100"
                   />

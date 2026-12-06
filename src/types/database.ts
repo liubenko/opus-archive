@@ -663,9 +663,11 @@ export type Database = {
       composers: {
         Row: {
           avatar_url: string | null;
+          birth_date: string | null;
           birth_place: string | null;
           birth_year: number;
           created_at: string;
+          death_date: string | null;
           death_year: number | null;
           era: string;
           full_name: string;
@@ -684,9 +686,11 @@ export type Database = {
         };
         Insert: {
           avatar_url?: string | null;
+          birth_date?: string | null;
           birth_place?: string | null;
           birth_year: number;
           created_at?: string;
+          death_date?: string | null;
           death_year?: number | null;
           era: string;
           full_name: string;
@@ -705,9 +709,11 @@ export type Database = {
         };
         Update: {
           avatar_url?: string | null;
+          birth_date?: string | null;
           birth_place?: string | null;
           birth_year?: number;
           created_at?: string;
+          death_date?: string | null;
           death_year?: number | null;
           era?: string;
           full_name?: string;
