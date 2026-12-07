@@ -2,7 +2,20 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Cake, Calendar, Flame, Search, Sparkles } from "lucide-react";
+import {
+  ArrowRight,
+  Cake,
+  Calendar as CalendarIcon,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  LayoutGrid,
+  List,
+  Search,
+  Shuffle,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { ERA_ORDER, getEraStyle } from "@/lib/constants";
 import type { CalendarComposerEntry } from "./TodayInClassicalCard";
@@ -31,11 +44,23 @@ const MONTHS = [
   { num: 12, short: "Dec", long: "December" },
 ];
 
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
 function parseIso(iso: string | null): { y: number; m: number; d: number } | null {
   if (!iso) return null;
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return null;
   return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+}
+
+function getDaysInMonth(year: number, month1Based: number): number {
+  return new Date(year, month1Based, 0).getDate();
+}
+
+/** Returns 0 for Monday .. 6 for Sunday */
+function getFirstWeekdayMondayBased(year: number, month1Based: number): number {
+  const jsDay = new Date(year, month1Based - 1, 1).getDay(); // 0=Sun..6=Sat
+  return (jsDay + 6) % 7;
 }
 
 export function ComposerCalendarClient({
@@ -49,6 +74,8 @@ export function ComposerCalendarClient({
   const currentYear = now.getFullYear();
 
   const [selectedMonth, setSelectedMonth] = useState<number>(todayMonth);
+  const [selectedDay, setSelectedDay] = useState<number>(todayDay);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [kindFilter, setKindFilter] = useState<"all" | "birth" | "death">("all");
   const [eraFilter, setEraFilter] = useState<string>("All");
   const [search, setSearch] = useState("");
@@ -82,204 +109,148 @@ export function ComposerCalendarClient({
     return out;
   }, [composers]);
 
-  const todayEvents = useMemo(
-    () =>
-      allEvents
-        .filter((e) => e.month === todayMonth && e.day === todayDay)
-        .sort((a, b) =>
-          a.kind !== b.kind
-            ? a.kind === "birth"
-              ? -1
-              : 1
-            : a.year - b.year
-        ),
-    [allEvents, todayMonth, todayDay]
-  );
-
-  // Filter events (if user typed a search query, search across ALL 12 months!)
-  const q = search.trim().toLowerCase();
-  const filteredEvents = useMemo(() => {
+  // Apply kind + era filters across all 12 months
+  const scopedEvents = useMemo(() => {
     return allEvents.filter((e) => {
       if (kindFilter !== "all" && e.kind !== kindFilter) return false;
       if (eraFilter !== "All" && e.composer.era !== eraFilter) return false;
-      if (q) {
-        const hay = `${e.composer.name} ${e.composer.nationality} ${e.year}`.toLowerCase();
-        return hay.includes(q);
-      }
-      return e.month === selectedMonth;
+      return true;
     });
-  }, [allEvents, kindFilter, eraFilter, q, selectedMonth]);
-
-  // Month counts respecting kind + era filters
-  const monthCounts = useMemo(() => {
-    const counts: Record<number, number> = {};
-    for (const e of allEvents) {
-      if (kindFilter !== "all" && e.kind !== kindFilter) continue;
-      if (eraFilter !== "All" && e.composer.era !== eraFilter) continue;
-      counts[e.month] = (counts[e.month] ?? 0) + 1;
-    }
-    return counts;
   }, [allEvents, kindFilter, eraFilter]);
 
-  // Group filtered events by (month, day)
-  const groupedDays = useMemo(() => {
-    const map = new Map<string, { month: number; day: number; items: CalendarEvent[] }>();
-    for (const e of filteredEvents) {
-      const k = `${String(e.month).padStart(2, "0")}-${String(e.day).padStart(2, "0")}`;
-      const existing = map.get(k);
-      if (existing) existing.items.push(e);
-      else map.set(k, { month: e.month, day: e.day, items: [e] });
+  // Map "MM-DD" -> sorted events
+  const eventsByDayKey = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
+    for (const e of scopedEvents) {
+      const k = `${e.month}-${e.day}`;
+      const list = map.get(k);
+      if (list) list.push(e);
+      else map.set(k, [e]);
     }
-    const sorted = Array.from(map.values()).sort(
-      (a, b) => a.month - b.month || a.day - b.day
-    );
-    for (const g of sorted) {
-      g.items.sort((a, b) =>
+    for (const list of map.values()) {
+      list.sort((a, b) =>
         a.kind !== b.kind ? (a.kind === "birth" ? -1 : 1) : a.year - b.year
       );
     }
-    return sorted;
-  }, [filteredEvents]);
+    return map;
+  }, [scopedEvents]);
 
+  // Search results across all 12 months
+  const q = search.trim().toLowerCase();
+  const searchMatches = useMemo(() => {
+    if (!q) return [];
+    return scopedEvents
+      .filter((e) => {
+        const hay = `${e.composer.name} ${e.composer.nationality} ${e.year} ${MONTHS[e.month - 1].long} ${e.day}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => a.month - b.month || a.day - b.day || a.year - b.year);
+  }, [scopedEvents, q]);
+
+  const daysInMonth = getDaysInMonth(currentYear, selectedMonth);
+  const firstWeekday = getFirstWeekdayMondayBased(currentYear, selectedMonth);
+  const clampedSelectedDay = Math.min(selectedDay, daysInMonth);
+  const selectedDayEvents =
+    eventsByDayKey.get(`${selectedMonth}-${clampedSelectedDay}`) ?? [];
+
+  const monthEventsList = useMemo(() => {
+    const days: { day: number; items: CalendarEvent[] }[] = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const items = eventsByDayKey.get(`${selectedMonth}-${d}`);
+      if (items && items.length > 0) days.push({ day: d, items });
+    }
+    return days;
+  }, [eventsByDayKey, selectedMonth, daysInMonth]);
+
+  const monthTotalCount = monthEventsList.reduce(
+    (sum, g) => sum + g.items.length,
+    0
+  );
+
+  function goToMonth(nextMonth: number, dayToPick = 1) {
+    let m = nextMonth;
+    if (m < 1) m = 12;
+    if (m > 12) m = 1;
+    setSelectedMonth(m);
+    const maxD = getDaysInMonth(currentYear, m);
+    setSelectedDay(Math.min(dayToPick, maxD));
+  }
+
+  function stepDay(delta: -1 | 1) {
+    const dt = new Date(currentYear, selectedMonth - 1, clampedSelectedDay + delta);
+    setSelectedMonth(dt.getMonth() + 1);
+    setSelectedDay(dt.getDate());
+  }
+
+  function jumpToToday() {
+    setSelectedMonth(todayMonth);
+    setSelectedDay(todayDay);
+    setSearch("");
+  }
+
+  function jumpToNextEvent() {
+    for (let offset = 1; offset <= 366; offset++) {
+      const dt = new Date(
+        currentYear,
+        selectedMonth - 1,
+        clampedSelectedDay + offset
+      );
+      const m = dt.getMonth() + 1;
+      const d = dt.getDate();
+      if ((eventsByDayKey.get(`${m}-${d}`)?.length ?? 0) > 0) {
+        setSelectedMonth(m);
+        setSelectedDay(d);
+        return;
+      }
+    }
+  }
+
+  function jumpToRandomDay() {
+    const populatedKeys = Array.from(eventsByDayKey.keys());
+    if (populatedKeys.length === 0) return;
+    const pick =
+      populatedKeys[Math.floor(Math.random() * populatedKeys.length)];
+    const [m, d] = pick.split("-").map(Number);
+    setSelectedMonth(m);
+    setSelectedDay(d);
+    setSearch("");
+  }
+
+  const isViewingToday =
+    selectedMonth === todayMonth && clampedSelectedDay === todayDay;
   const monthObj = MONTHS[selectedMonth - 1];
-  const todayMonthLong = MONTHS[todayMonth - 1].long;
 
   return (
-    <div className="space-y-8">
-      {/* Today Spotlight Banner */}
-      <section className="rounded-3xl bg-gradient-to-br from-amber-50/90 via-[#fdfbf7] to-white dark:from-[#221c12] dark:via-[#191714] dark:to-[#171512] border border-amber-200/80 dark:border-amber-900/60 p-6 sm:p-8 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-[#9a7432] dark:text-[#d4af6a]">
-              <Sparkles className="w-3.5 h-3.5" />
-              Today in Classical History · {todayMonthLong} {todayDay}
-            </span>
-            <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
-              {todayEvents.length > 0
-                ? `${todayEvents.length} Composer ${todayEvents.length === 1 ? "Milestone" : "Milestones"} Today`
-                : `No exact composer dates recorded for ${todayMonthLong} ${todayDay}`}
-            </h2>
-          </div>
-
-          {selectedMonth !== todayMonth && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedMonth(todayMonth);
-                setSearch("");
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer"
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              Jump to Today
-            </button>
-          )}
-        </div>
-
-        {todayEvents.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {todayEvents.map((ev) => {
-              const yearsAgo = currentYear - ev.year;
-              const eraStyle = getEraStyle(ev.composer.era);
-              return (
-                <Link
-                  key={ev.key}
-                  href={`/composers/${ev.composer.slug}`}
-                  className="p-4 rounded-2xl bg-white dark:bg-[#191714] border border-stone-200/90 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors flex items-center gap-3.5 group"
-                >
-                  <ComposerAvatar
-                    name={ev.composer.name}
-                    avatarUrl={ev.composer.avatar_url}
-                    era={ev.composer.era}
-                    size="md"
-                  />
-                  <div className="min-w-0 space-y-1">
-                    <span
-                      className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                        ev.kind === "birth"
-                          ? "bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d]"
-                          : "bg-stone-100 dark:bg-stone-800 border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300"
-                      }`}
-                    >
-                      {ev.kind === "birth" ? (
-                        <Cake className="w-2.5 h-2.5" />
-                      ) : (
-                        <Flame className="w-2.5 h-2.5" />
-                      )}
-                      {ev.kind === "birth" ? "Birthday" : "Memorial"} · {ev.year}
-                    </span>
-                    <p className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] truncate">
-                      {ev.composer.name}
-                    </p>
-                    <p className="text-[11px] text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${eraStyle.color}`} />
-                      {ev.composer.era} · {yearsAgo} years ago
-                    </p>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 12-Month Tabs */}
-      <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
-        {MONTHS.map((m) => {
-          const isSelected = !q && selectedMonth === m.num;
-          const isCurrentMonth = m.num === todayMonth;
-          return (
-            <button
-              key={m.num}
-              type="button"
-              onClick={() => {
-                setSelectedMonth(m.num);
-                setSearch("");
-              }}
-              className={`px-2 py-2.5 rounded-xl border text-center transition-colors cursor-pointer ${
-                isSelected
-                  ? "bg-[#1a1816] dark:bg-[#d4af6a] border-[#1a1816] dark:border-[#d4af6a] text-white dark:text-[#11100e]"
-                  : "bg-white dark:bg-[#191714] border-stone-200/90 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
-              }`}
-            >
-              <span className="text-xs font-semibold block">
-                {m.short}
-                {isCurrentMonth && !isSelected && (
-                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] ml-1 align-middle" />
-                )}
-              </span>
-              <span
-                className={`font-mono text-[10px] ${
-                  isSelected
-                    ? "text-stone-300 dark:text-[#11100e]/75"
-                    : "text-stone-400 dark:text-stone-500"
-                }`}
-              >
-                {monthCounts[m.num] ?? 0}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Filter Bar */}
-      <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-        <div className="relative flex-1">
+    <div className="space-y-6">
+      {/* Top Interactive Controls Bar */}
+      <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-3.5 sm:p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 shadow-xs">
+        {/* Search */}
+        <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search composer across all 12 months (e.g. Schubert, Bach, 1756)..."
-            className="w-full pl-10 pr-4 py-2 text-sm rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
+            placeholder="Find any composer's birthday or memorial date (e.g. Schubert, Bach, 1770)..."
+            className="w-full pl-10 pr-8 py-2 text-sm rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
+        {/* Filters & Actions */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] p-0.5 text-xs">
             {(
               [
-                { id: "all", label: "All Dates" },
+                { id: "all", label: "All" },
                 { id: "birth", label: "Birthdays" },
                 { id: "death", label: "Memorials" },
               ] as const
@@ -303,7 +274,7 @@ export function ComposerCalendarClient({
             value={eraFilter}
             onChange={(e) => setEraFilter(e.target.value)}
             aria-label="Filter by era"
-            className="px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200"
+            className="px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer"
           >
             <option value="All">All Eras</option>
             {ERA_ORDER.map((era) => (
@@ -312,116 +283,516 @@ export function ComposerCalendarClient({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={jumpToRandomDay}
+            title="Jump to a random day in classical music history"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer transition-colors"
+          >
+            <Shuffle className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+            <span className="hidden sm:inline">Surprise Day</span>
+          </button>
+
+          <div className="inline-flex rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("grid")}
+              title="Visual Calendar Grid"
+              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                viewMode === "grid"
+                  ? "bg-white dark:bg-[#23201c] text-stone-900 dark:text-[#f3efe6] shadow-xs"
+                  : "text-stone-400 hover:text-stone-700"
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              title="Chronological List"
+              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                viewMode === "list"
+                  ? "bg-white dark:bg-[#23201c] text-stone-900 dark:text-[#f3efe6] shadow-xs"
+                  : "text-stone-400 hover:text-stone-700"
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Day-by-Day Chronological Feed */}
-      <div className="space-y-4">
-        <div className="flex items-baseline justify-between gap-2">
-          <h2 className="font-serif text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
-            {q ? `Search Results for "${search.trim()}"` : monthObj.long}
-          </h2>
-          <span className="text-xs font-mono text-stone-500 dark:text-stone-400">
-            {filteredEvents.length} {filteredEvents.length === 1 ? "date" : "dates"}
-          </span>
-        </div>
-
-        {groupedDays.length === 0 ? (
-          <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-10 text-center text-sm text-stone-500 dark:text-stone-400">
-            No composer birthdays or memorial dates match your current filter.
+      {/* Live Search Results Mode */}
+      {q ? (
+        <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden shadow-xs">
+          <div className="px-5 py-3.5 border-b border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2">
+            <span className="text-sm font-serif font-bold text-stone-900 dark:text-[#f3efe6]">
+              Matching Dates for &ldquo;{search.trim()}&rdquo; ({searchMatches.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="text-xs text-[#9a7432] dark:text-[#d4af6a] hover:underline cursor-pointer"
+            >
+              Back to Calendar
+            </button>
           </div>
-        ) : (
-          <div className="space-y-3">
-            {groupedDays.map(({ month, day, items }) => {
-              const isToday = month === todayMonth && day === todayDay;
-              const mName = MONTHS[month - 1].long;
-              return (
+          {searchMatches.length === 0 ? (
+            <p className="p-8 text-center text-sm text-stone-500">
+              No composer dates match &ldquo;{search.trim()}&rdquo;.
+            </p>
+          ) : (
+            <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
+              {searchMatches.slice(0, 40).map((ev) => (
                 <div
-                  key={`${month}-${day}`}
-                  className={`rounded-2xl border overflow-hidden ${
-                    isToday
-                      ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700/80"
-                      : "bg-white dark:bg-[#191714] border-stone-200/90 dark:border-stone-800/90"
-                  }`}
+                  key={ev.key}
+                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#faf8f4] dark:hover:bg-[#221f1b] transition-colors"
                 >
-                  <div className="px-5 py-2.5 border-b border-stone-100 dark:border-stone-800/80 flex items-center justify-between gap-2 bg-[#faf8f4]/70 dark:bg-[#141210]/70">
-                    <span className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6]">
-                      {mName} {day}
-                    </span>
-                    {isToday && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]">
-                        Today
-                      </span>
-                    )}
+                  <Link
+                    href={`/composers/${ev.composer.slug}`}
+                    className="flex items-center gap-3 min-w-0 flex-1 group"
+                  >
+                    <ComposerAvatar
+                      name={ev.composer.name}
+                      avatarUrl={ev.composer.avatar_url}
+                      era={ev.composer.era}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] truncate">
+                        {ev.composer.name}
+                      </p>
+                      <p className="text-xs text-stone-500 dark:text-stone-400">
+                        {ev.kind === "birth" ? "Born" : "Died"}{" "}
+                        {MONTHS[ev.month - 1].long} {ev.day}, {ev.year} ·{" "}
+                        {ev.composer.era}
+                      </p>
+                    </div>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedMonth(ev.month);
+                      setSelectedDay(ev.day);
+                      setSearch("");
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer shrink-0"
+                  >
+                    Show on Calendar
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Main Interactive Calendar + Sticky Day Inspector */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT: Visual Calendar Card (8 cols) */}
+          <div className="lg:col-span-8 bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden shadow-xs">
+            {/* Month Header & Quick Navigation */}
+            <div className="p-4 sm:p-5 border-b border-stone-200/80 dark:border-stone-800/80 space-y-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => goToMonth(selectedMonth - 1)}
+                    aria-label="Previous month"
+                    className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-stone-600 dark:text-stone-300 cursor-pointer transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <div className="px-1">
+                    <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] leading-tight">
+                      {monthObj.long}
+                    </h2>
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      {monthTotalCount} composer{" "}
+                      {monthTotalCount === 1 ? "milestone" : "milestones"} across{" "}
+                      {monthEventsList.length} days
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => goToMonth(selectedMonth + 1)}
+                    aria-label="Next month"
+                    className="p-2 rounded-xl border border-stone-200 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-stone-600 dark:text-stone-300 cursor-pointer transition-colors"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
 
-                  <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
-                    {items.map((ev) => {
-                      const yearsAgo = currentYear - ev.year;
-                      const isRoundMilestone =
-                        yearsAgo > 0 && yearsAgo % 25 === 0;
-                      const eraStyle = getEraStyle(ev.composer.era);
+                {!isViewingToday && (
+                  <button
+                    type="button"
+                    onClick={jumpToToday}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300/80 dark:border-amber-800/70 text-xs font-semibold text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100/80 cursor-pointer transition-colors"
+                  >
+                    <CalendarIcon className="w-3.5 h-3.5" />
+                    Today
+                  </button>
+                )}
+              </div>
+
+              {/* Clean Compact Month Scrubber */}
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
+                {MONTHS.map((m) => {
+                  const active = m.num === selectedMonth;
+                  const isCurrent = m.num === todayMonth;
+                  return (
+                    <button
+                      key={m.num}
+                      type="button"
+                      onClick={() =>
+                        goToMonth(m.num, m.num === todayMonth ? todayDay : 1)
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                        active
+                          ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] font-semibold shadow-xs"
+                          : "text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800/70"
+                      }`}
+                    >
+                      {m.short}
+                      {isCurrent && !active && (
+                        <span className="inline-block w-1 h-1 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] ml-1 align-middle" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {viewMode === "grid" ? (
+              <div className="p-3 sm:p-4">
+                {/* Weekday Header */}
+                <div className="grid grid-cols-7 gap-1.5 mb-2">
+                  {WEEKDAYS.map((wd) => (
+                    <div
+                      key={wd}
+                      className="text-center text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 py-1"
+                    >
+                      {wd}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Calendar Day Cells */}
+                <div className="grid grid-cols-7 gap-1.5">
+                  {Array.from({ length: firstWeekday }).map((_, idx) => (
+                    <div
+                      key={`pad-${idx}`}
+                      className="min-h-[68px] sm:min-h-[82px] rounded-xl bg-stone-50/40 dark:bg-[#141210]/40"
+                    />
+                  ))}
+
+                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(
+                    (day) => {
+                      const items =
+                        eventsByDayKey.get(`${selectedMonth}-${day}`) ?? [];
+                      const isToday =
+                        selectedMonth === todayMonth && day === todayDay;
+                      const isSelected = day === clampedSelectedDay;
+                      const hasBirth = items.some((x) => x.kind === "birth");
+                      const hasDeath = items.some((x) => x.kind === "death");
+
                       return (
-                        <Link
-                          key={ev.key}
-                          href={`/composers/${ev.composer.slug}`}
-                          className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#faf8f4]/70 dark:hover:bg-[#221f1b]/60 transition-colors group"
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => setSelectedDay(day)}
+                          className={`min-h-[68px] sm:min-h-[82px] p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between transition-all cursor-pointer relative group ${
+                            isSelected
+                              ? "bg-amber-50/90 dark:bg-amber-950/45 border-[#9a7432] dark:border-[#d4af6a] ring-1 ring-[#9a7432]/40 dark:ring-[#d4af6a]/40 shadow-xs"
+                              : isToday
+                                ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300/80 dark:border-amber-800/70 hover:border-[#9a7432]"
+                                : items.length > 0
+                                  ? "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800/80 hover:border-[#9a7432]/70 dark:hover:border-[#d4af6a]/70"
+                                  : "bg-white dark:bg-[#191714] border-stone-100 dark:border-stone-800/50 opacity-55 hover:opacity-100"
+                          }`}
                         >
-                          <div className="flex items-center gap-3.5 min-w-0">
-                            <ComposerAvatar
-                              name={ev.composer.name}
-                              avatarUrl={ev.composer.avatar_url}
-                              era={ev.composer.era}
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-serif font-semibold text-base text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors">
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span
+                              className={`text-xs font-mono font-semibold leading-none ${
+                                isToday
+                                  ? "px-1.5 py-0.5 rounded-md bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
+                                  : isSelected
+                                    ? "text-[#8a6526] dark:text-[#e3c27d]"
+                                    : "text-stone-700 dark:text-stone-300"
+                              }`}
+                            >
+                              {day}
+                            </span>
+
+                            {items.length > 0 && (
+                              <span className="flex items-center gap-0.5">
+                                {hasBirth && (
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-[#9a7432] dark:bg-[#d4af6a]"
+                                    title="Birthday"
+                                  />
+                                )}
+                                {hasDeath && (
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-stone-400 dark:bg-stone-500"
+                                    title="Memorial date"
+                                  />
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Miniature Composer Portrait Stack */}
+                          {items.length > 0 && (
+                            <div className="flex items-center -space-x-1.5 mt-1 overflow-hidden">
+                              {items.slice(0, 3).map((ev) => (
+                                <div
+                                  key={ev.key}
+                                  className="w-5 h-5 sm:w-6 sm:h-6 rounded-full ring-1 ring-white dark:ring-[#191714] overflow-hidden shrink-0 bg-stone-200 dark:bg-stone-800 flex items-center justify-center text-[8px] font-serif font-bold text-stone-700 dark:text-stone-200"
+                                  title={`${ev.composer.name} (${ev.kind === "birth" ? "Born" : "Died"} ${ev.year})`}
+                                >
+                                  {ev.composer.avatar_url ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={ev.composer.avatar_url}
+                                      alt={ev.composer.name}
+                                      className="w-full h-full object-cover"
+                                      loading="lazy"
+                                    />
+                                  ) : (
+                                    ev.composer.name
+                                      .split(" ")
+                                      .map((p) => p[0])
+                                      .slice(0, 2)
+                                      .join("")
+                                  )}
+                                </div>
+                              ))}
+                              {items.length > 3 && (
+                                <span className="pl-2 text-[9px] font-mono font-semibold text-stone-500 dark:text-stone-400">
+                                  +{items.length - 3}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+
+                {/* Legend */}
+                <div className="mt-3 pt-3 border-t border-stone-100 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400">
+                  <div className="flex items-center gap-4">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-[#9a7432] dark:bg-[#d4af6a]" />
+                      Birthday
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-stone-400 dark:bg-stone-500" />
+                      Memorial Date
+                    </span>
+                  </div>
+                  <span>Click any day to inspect composers</span>
+                </div>
+              </div>
+            ) : (
+              /* List View for Selected Month */
+              <div className="divide-y divide-stone-100 dark:divide-stone-800/80 max-h-[620px] overflow-y-auto">
+                {monthEventsList.length === 0 ? (
+                  <p className="p-8 text-center text-sm text-stone-500">
+                    No matching composer dates in {monthObj.long}.
+                  </p>
+                ) : (
+                  monthEventsList.map(({ day, items }) => {
+                    const isToday =
+                      selectedMonth === todayMonth && day === todayDay;
+                    const isSelected = day === clampedSelectedDay;
+                    return (
+                      <div
+                        key={day}
+                        onClick={() => setSelectedDay(day)}
+                        className={`p-4 cursor-pointer transition-colors ${
+                          isSelected
+                            ? "bg-amber-50/50 dark:bg-amber-950/25"
+                            : "hover:bg-[#faf8f4] dark:hover:bg-[#221f1b]/60"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 mb-2">
+                          <span className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6]">
+                            {monthObj.short} {day}
+                          </span>
+                          {isToday && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]">
+                              Today
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          {items.map((ev) => (
+                            <Link
+                              key={ev.key}
+                              href={`/composers/${ev.composer.slug}`}
+                              className="flex items-center justify-between gap-2 group"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <ComposerAvatar
+                                  name={ev.composer.name}
+                                  avatarUrl={ev.composer.avatar_url}
+                                  era={ev.composer.era}
+                                  size="sm"
+                                />
+                                <span className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] truncate">
                                   {ev.composer.name}
                                 </span>
-                                <span
-                                  className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                                    ev.kind === "birth"
-                                      ? "bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d]"
-                                      : "bg-stone-100 dark:bg-stone-800 border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300"
-                                  }`}
-                                >
-                                  {ev.kind === "birth" ? (
-                                    <Cake className="w-2.5 h-2.5" />
-                                  ) : (
-                                    <Flame className="w-2.5 h-2.5" />
-                                  )}
-                                  {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
-                                </span>
-                                {isRoundMilestone && (
-                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
-                                    {yearsAgo}th Anniversary
-                                  </span>
-                                )}
                               </div>
-                              <p className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5 mt-0.5">
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${eraStyle.color}`}
-                                />
-                                {ev.composer.era} · {ev.composer.nationality}
-                              </p>
-                            </div>
+                              <span className="text-xs font-mono text-stone-500 dark:text-stone-400 shrink-0">
+                                {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
+                              </span>
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT: Sticky Interactive Day Inspector (4 cols) */}
+          <aside className="lg:col-span-4 lg:sticky lg:top-20 bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 p-5 sm:p-6 space-y-5 shadow-xs">
+            <div className="flex items-center justify-between gap-2 border-b border-stone-100 dark:border-stone-800 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-widest text-[#9a7432] dark:text-[#d4af6a]">
+                    {isViewingToday ? "Today in History" : "Selected Date"}
+                  </span>
+                  {isViewingToday && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-[#8a6526] dark:text-[#e3c27d]">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Live
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-serif text-2xl font-bold text-stone-900 dark:text-[#f3efe6] mt-0.5">
+                  {monthObj.long} {clampedSelectedDay}
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => stepDay(-1)}
+                  title="Previous day"
+                  className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-500 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepDay(1)}
+                  title="Next day"
+                  className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-500 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {selectedDayEvents.length === 0 ? (
+              <div className="py-8 text-center space-y-3">
+                <p className="text-sm text-stone-500 dark:text-stone-400">
+                  No cataloged composer birthdays or memorial dates on{" "}
+                  <strong className="text-stone-800 dark:text-stone-200">
+                    {monthObj.long} {clampedSelectedDay}
+                  </strong>
+                  .
+                </p>
+                <button
+                  type="button"
+                  onClick={jumpToNextEvent}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer"
+                >
+                  Jump to Next Milestone
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {selectedDayEvents.map((ev) => {
+                  const yearsAgo = currentYear - ev.year;
+                  const isRound = yearsAgo > 0 && yearsAgo % 25 === 0;
+                  const eraStyle = getEraStyle(ev.composer.era);
+                  return (
+                    <Link
+                      key={ev.key}
+                      href={`/composers/${ev.composer.slug}`}
+                      className={`block p-4 rounded-2xl border transition-all group space-y-2.5 ${
+                        ev.kind === "birth"
+                          ? "bg-gradient-to-br from-amber-50/70 to-[#faf8f4] dark:from-amber-950/30 dark:to-[#141210] border-amber-200/80 dark:border-amber-900/60 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                          : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800 hover:border-stone-400 dark:hover:border-stone-600"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <ComposerAvatar
+                          name={ev.composer.name}
+                          avatarUrl={ev.composer.avatar_url}
+                          era={ev.composer.era}
+                          size="md"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                                ev.kind === "birth"
+                                  ? "bg-amber-100/80 dark:bg-amber-950/80 border-amber-300/80 dark:border-amber-800 text-[#8a6526] dark:text-[#e3c27d]"
+                                  : "bg-stone-200/70 dark:bg-stone-800 border-stone-300/70 dark:border-stone-700 text-stone-600 dark:text-stone-300"
+                              }`}
+                            >
+                              {ev.kind === "birth" ? (
+                                <Cake className="w-2.5 h-2.5" />
+                              ) : (
+                                <Flame className="w-2.5 h-2.5" />
+                              )}
+                              {ev.kind === "birth" ? "Born" : "Died"} {ev.year}
+                            </span>
+                            {isRound && (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                {yearsAgo}th
+                              </span>
+                            )}
                           </div>
 
-                          <div className="text-xs font-mono text-stone-400 dark:text-stone-500 shrink-0 pl-12 sm:pl-0">
-                            {MONTHS[month - 1].short} {day}, {ev.year}
-                            {yearsAgo > 0 ? ` · ${yearsAgo} yrs ago` : ""}
-                          </div>
-                        </Link>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                          <p className="font-serif font-bold text-base text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors leading-snug">
+                            {ev.composer.name}
+                          </p>
+                          <p className="text-xs text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${eraStyle.color}`}
+                            />
+                            {ev.composer.era} · {ev.composer.nationality}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-stone-200/60 dark:border-stone-800/70 text-[11px]">
+                        <span className="font-mono text-stone-500 dark:text-stone-400">
+                          {yearsAgo > 0 ? `${yearsAgo} years ago` : "This year"}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-stone-700 dark:text-stone-200 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a]">
+                          Explore Works
+                          <ArrowRight className="w-3 h-3" />
+                        </span>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
     </div>
   );
 }
