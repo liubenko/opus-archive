@@ -77,6 +77,7 @@ export function ComposerCalendarClient({
   const [selectedDay, setSelectedDay] = useState<number>(todayDay);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [kindFilter, setKindFilter] = useState<"all" | "birth" | "death">("all");
+  const [anniversariesOnly, setAnniversariesOnly] = useState(false);
   const [eraFilter, setEraFilter] = useState<string>("All");
   const [search, setSearch] = useState("");
 
@@ -109,14 +110,27 @@ export function ComposerCalendarClient({
     return out;
   }, [composers]);
 
-  // Apply kind + era filters across all 12 months
+  // Apply kind + era + round anniversary (multiple of 25 yrs) filters across all 12 months
   const scopedEvents = useMemo(() => {
     return allEvents.filter((e) => {
       if (kindFilter !== "all" && e.kind !== kindFilter) return false;
       if (eraFilter !== "All" && e.composer.era !== eraFilter) return false;
+      if (anniversariesOnly) {
+        const diff = currentYear - e.year;
+        if (diff <= 0 || diff % 25 !== 0) return false;
+      }
       return true;
     });
-  }, [allEvents, kindFilter, eraFilter]);
+  }, [allEvents, kindFilter, eraFilter, anniversariesOnly, currentYear]);
+
+  const totalAnniversariesCount = useMemo(() => {
+    return allEvents.filter((e) => {
+      if (kindFilter !== "all" && e.kind !== kindFilter) return false;
+      if (eraFilter !== "All" && e.composer.era !== eraFilter) return false;
+      const diff = currentYear - e.year;
+      return diff > 0 && diff % 25 === 0;
+    }).length;
+  }, [allEvents, kindFilter, eraFilter, currentYear]);
 
   // Map "MM-DD" -> sorted events
   const eventsByDayKey = useMemo(() => {
@@ -269,6 +283,25 @@ export function ComposerCalendarClient({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setAnniversariesOnly((v) => !v)}
+            title={`Show only ${currentYear} round milestone anniversaries (multiples of 25 years)`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              anniversariesOnly
+                ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200"
+                : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              {currentYear} Anniversaries
+              <span className="ml-1 font-mono opacity-75">
+                ({totalAnniversariesCount})
+              </span>
+            </span>
+          </button>
 
           <select
             value={eraFilter}
@@ -440,6 +473,9 @@ export function ComposerCalendarClient({
                 {MONTHS.map((m) => {
                   const active = m.num === selectedMonth;
                   const isCurrent = m.num === todayMonth;
+                  const hasMonthEvents = scopedEvents.some(
+                    (e) => e.month === m.num
+                  );
                   return (
                     <button
                       key={m.num}
@@ -450,13 +486,17 @@ export function ComposerCalendarClient({
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                         active
                           ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] font-semibold shadow-xs"
-                          : "text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800/70"
+                          : anniversariesOnly && !hasMonthEvents
+                            ? "text-stone-400/50 dark:text-stone-600 hover:text-stone-600 dark:hover:text-stone-400"
+                            : "text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800/70"
                       }`}
                     >
                       {m.short}
-                      {isCurrent && !active && (
+                      {anniversariesOnly && hasMonthEvents && !active ? (
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 ml-1 align-middle" />
+                      ) : isCurrent && !active ? (
                         <span className="inline-block w-1 h-1 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] ml-1 align-middle" />
-                      )}
+                      ) : null}
                     </button>
                   );
                 })}
