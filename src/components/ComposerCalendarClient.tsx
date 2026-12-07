@@ -73,6 +73,7 @@ export function ComposerCalendarClient({
   const todayDay = now.getDate();
   const currentYear = now.getFullYear();
 
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedMonth, setSelectedMonth] = useState<number>(todayMonth);
   const [selectedDay, setSelectedDay] = useState<number>(todayDay);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
@@ -80,6 +81,11 @@ export function ComposerCalendarClient({
   const [anniversariesOnly, setAnniversariesOnly] = useState(false);
   const [eraFilter, setEraFilter] = useState<string>("All");
   const [search, setSearch] = useState("");
+
+  const yearOptions = useMemo(
+    () => Array.from({ length: 11 }, (_, i) => currentYear + i),
+    [currentYear]
+  );
 
   const allEvents = useMemo<CalendarEvent[]>(() => {
     const out: CalendarEvent[] = [];
@@ -116,21 +122,21 @@ export function ComposerCalendarClient({
       if (kindFilter !== "all" && e.kind !== kindFilter) return false;
       if (eraFilter !== "All" && e.composer.era !== eraFilter) return false;
       if (anniversariesOnly) {
-        const diff = currentYear - e.year;
+        const diff = selectedYear - e.year;
         if (diff <= 0 || diff % 25 !== 0) return false;
       }
       return true;
     });
-  }, [allEvents, kindFilter, eraFilter, anniversariesOnly, currentYear]);
+  }, [allEvents, kindFilter, eraFilter, anniversariesOnly, selectedYear]);
 
   const totalAnniversariesCount = useMemo(() => {
     return allEvents.filter((e) => {
       if (kindFilter !== "all" && e.kind !== kindFilter) return false;
       if (eraFilter !== "All" && e.composer.era !== eraFilter) return false;
-      const diff = currentYear - e.year;
+      const diff = selectedYear - e.year;
       return diff > 0 && diff % 25 === 0;
     }).length;
-  }, [allEvents, kindFilter, eraFilter, currentYear]);
+  }, [allEvents, kindFilter, eraFilter, selectedYear]);
 
   // Map "MM-DD" -> sorted events
   const eventsByDayKey = useMemo(() => {
@@ -161,8 +167,8 @@ export function ComposerCalendarClient({
       .sort((a, b) => a.month - b.month || a.day - b.day || a.year - b.year);
   }, [scopedEvents, q]);
 
-  const daysInMonth = getDaysInMonth(currentYear, selectedMonth);
-  const firstWeekday = getFirstWeekdayMondayBased(currentYear, selectedMonth);
+  const daysInMonth = getDaysInMonth(selectedYear, selectedMonth);
+  const firstWeekday = getFirstWeekdayMondayBased(selectedYear, selectedMonth);
   const clampedSelectedDay = Math.min(selectedDay, daysInMonth);
   const selectedDayEvents =
     eventsByDayKey.get(`${selectedMonth}-${clampedSelectedDay}`) ?? [];
@@ -186,17 +192,18 @@ export function ComposerCalendarClient({
     if (m < 1) m = 12;
     if (m > 12) m = 1;
     setSelectedMonth(m);
-    const maxD = getDaysInMonth(currentYear, m);
+    const maxD = getDaysInMonth(selectedYear, m);
     setSelectedDay(Math.min(dayToPick, maxD));
   }
 
   function stepDay(delta: -1 | 1) {
-    const dt = new Date(currentYear, selectedMonth - 1, clampedSelectedDay + delta);
+    const dt = new Date(selectedYear, selectedMonth - 1, clampedSelectedDay + delta);
     setSelectedMonth(dt.getMonth() + 1);
     setSelectedDay(dt.getDate());
   }
 
   function jumpToToday() {
+    setSelectedYear(currentYear);
     setSelectedMonth(todayMonth);
     setSelectedDay(todayDay);
     setSearch("");
@@ -205,7 +212,7 @@ export function ComposerCalendarClient({
   function jumpToNextEvent() {
     for (let offset = 1; offset <= 366; offset++) {
       const dt = new Date(
-        currentYear,
+        selectedYear,
         selectedMonth - 1,
         clampedSelectedDay + offset
       );
@@ -231,7 +238,9 @@ export function ComposerCalendarClient({
   }
 
   const isViewingToday =
-    selectedMonth === todayMonth && clampedSelectedDay === todayDay;
+    selectedYear === currentYear &&
+    selectedMonth === todayMonth &&
+    clampedSelectedDay === todayDay;
   const monthObj = MONTHS[selectedMonth - 1];
 
   return (
@@ -284,24 +293,46 @@ export function ComposerCalendarClient({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setAnniversariesOnly((v) => !v)}
-            title={`Show only ${currentYear} round milestone anniversaries (multiples of 25 years)`}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-              anniversariesOnly
-                ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200"
-                : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>
-              {currentYear} Anniversaries
-              <span className="ml-1 font-mono opacity-75">
-                ({totalAnniversariesCount})
+          <div className="inline-flex items-center rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAnniversariesOnly((v) => !v)}
+              title={`Show only ${selectedYear} round milestone anniversaries (multiples of 25 years)`}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                anniversariesOnly
+                  ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200"
+                  : "text-stone-700 dark:text-stone-200 hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {selectedYear} Anniversaries
+                <span className="ml-1 font-mono opacity-75">
+                  ({totalAnniversariesCount})
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+            <select
+              value={selectedYear}
+              onChange={(e) => {
+                setSelectedYear(Number(e.target.value));
+                setAnniversariesOnly(true);
+              }}
+              aria-label="Select anniversary year"
+              title="Browse upcoming anniversary years"
+              className="px-2 py-2 border-l border-stone-200 dark:border-stone-800 bg-transparent text-xs font-mono font-semibold text-stone-700 dark:text-stone-200 focus:outline-none cursor-pointer"
+            >
+              {yearOptions.map((yr) => (
+                <option
+                  key={yr}
+                  value={yr}
+                  className="bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                >
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <select
             value={eraFilter}
@@ -438,7 +469,7 @@ export function ComposerCalendarClient({
                   </button>
                   <div className="px-1">
                     <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] leading-tight">
-                      {monthObj.long}
+                      {monthObj.long} {selectedYear}
                     </h2>
                     <p className="text-[11px] text-stone-500 dark:text-stone-400">
                       {monthTotalCount} composer{" "}
@@ -761,7 +792,7 @@ export function ComposerCalendarClient({
             ) : (
               <div className="space-y-3">
                 {selectedDayEvents.map((ev) => {
-                  const yearsAgo = currentYear - ev.year;
+                  const yearsAgo = selectedYear - ev.year;
                   const isRound = yearsAgo > 0 && yearsAgo % 25 === 0;
                   const eraStyle = getEraStyle(ev.composer.era);
                   return (
@@ -818,7 +849,11 @@ export function ComposerCalendarClient({
 
                       <div className="flex items-center justify-between pt-2 border-t border-stone-200/60 dark:border-stone-800/70 text-[11px]">
                         <span className="font-mono text-stone-500 dark:text-stone-400">
-                          {yearsAgo > 0 ? `${yearsAgo} years ago` : "This year"}
+                          {selectedYear === currentYear
+                            ? yearsAgo > 0
+                              ? `${yearsAgo} years ago`
+                              : "This year"
+                            : `${yearsAgo}th in ${selectedYear}`}
                         </span>
                         <span className="inline-flex items-center gap-1 font-semibold text-stone-700 dark:text-stone-200 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a]">
                           Explore Works
