@@ -6,17 +6,163 @@ export type AnnotationType =
   | "dynamic"
   | "breath"
   | "comment"
-  | "slur";
+  | "slur"
+  | "stamp"
+  | "freehand"
+  | "highlighter"
+  | "crescendo"
+  | "decrescendo"
+  | "line"
+  | "arrow"
+  | "text";
+
+export type AnnotationLayer =
+  | "bowing"
+  | "fingering"
+  | "dynamic"
+  | "cue"
+  | "drawing"
+  | "comment";
 
 export interface ScoreAnnotation {
   id: string;
   type: AnnotationType;
-  x: number; // 0..100%
-  y: number; // 0..100%
-  x2?: number; // 0..100% (used for slur)
-  y2?: number; // 0..100% (used for slur)
+  x: number; // 0..100% of canonical score page width
+  y: number; // 0..100% of canonical score page height
+  x2?: number; // 0..100% (slur, hairpin, line, arrow)
+  y2?: number; // 0..100% (slur, hairpin, line, arrow)
+  points?: [number, number][]; // 0..100% polyline (freehand, highlighter)
   text: string;
   measure?: number;
+  color?: string;
+  size?: "sm" | "md" | "lg";
+  strokeWidth?: number;
+  flip?: boolean; // invert slur curve direction
+  layer?: AnnotationLayer;
+}
+
+export interface MusicStampDef {
+  id: string;
+  symbol: string;
+  label: string;
+  group: "bowings" | "fingerings" | "dynamics" | "articulations";
+  annotationType: AnnotationType;
+  layer: AnnotationLayer;
+  defaultColor: string;
+  italic?: boolean;
+  mono?: boolean;
+}
+
+export const INK_COLORS = [
+  { id: "graphite", name: "Pencil", hex: "#1c1917" },
+  { id: "crimson", name: "Red", hex: "#b91c1c" },
+  { id: "cobalt", name: "Blue", hex: "#1d4ed8" },
+  { id: "emerald", name: "Green", hex: "#15803d" },
+  { id: "amber", name: "Gold", hex: "#b45309" },
+  { id: "violet", name: "Purple", hex: "#7e22ce" },
+] as const;
+
+export const HIGHLIGHTER_COLORS = [
+  { id: "yellow", name: "Yellow", hex: "#facc15" },
+  { id: "rose", name: "Pink", hex: "#fb7185" },
+  { id: "mint", name: "Mint", hex: "#4ade80" },
+  { id: "sky", name: "Sky", hex: "#38bdf8" },
+  { id: "orange", name: "Amber", hex: "#fb923c" },
+] as const;
+
+export const MUSIC_STAMPS: MusicStampDef[] = [
+  // Bowings & String Technique
+  { id: "down-bow", symbol: "⊓", label: "Down-bow", group: "bowings", annotationType: "down_bow", layer: "bowing", defaultColor: "#b91c1c" },
+  { id: "up-bow", symbol: "∨", label: "Up-bow", group: "bowings", annotationType: "up_bow", layer: "bowing", defaultColor: "#1d4ed8" },
+  { id: "hooked-down", symbol: "⊓·⊓", label: "Hooked Down", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#b91c1c" },
+  { id: "hooked-up", symbol: "∨·∨", label: "Hooked Up", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1d4ed8" },
+  { id: "wb", symbol: "WB", label: "Whole Bow", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", mono: true },
+  { id: "uh", symbol: "UH", label: "Upper Half", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", mono: true },
+  { id: "lh", symbol: "LH", label: "Lower Half", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", mono: true },
+  { id: "mid", symbol: "Mid", label: "Middle", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", mono: true },
+  { id: "frog", symbol: "Frog", label: "At the Frog", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "tip", symbol: "Tip", label: "At the Tip", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "pizz", symbol: "pizz.", label: "Pizzicato", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "arco", symbol: "arco", label: "Arco", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "spicc", symbol: "spicc.", label: "Spiccato", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "sultasto", symbol: "sul tasto", label: "Sul tasto", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "sulpont", symbol: "sul pont.", label: "Sul ponticello", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "harmonic", symbol: "○", label: "Harmonic / Open", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1d4ed8" },
+
+  // Fingerings & Positions
+  { id: "f0", symbol: "0", label: "Open (0)", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "f1", symbol: "1", label: "1st Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "f2", symbol: "2", label: "2nd Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "f3", symbol: "3", label: "3rd Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "f4", symbol: "4", label: "4th Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "thumb", symbol: "ϙ", label: "Thumb Pos.", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "ext", symbol: "x4", label: "Extension", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "halfpos", symbol: "½ pos", label: "Half Position", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "str-I", symbol: "I", label: "String I", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "str-II", symbol: "II", label: "String II", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "str-III", symbol: "III", label: "String III", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "str-IV", symbol: "IV", label: "String IV", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "sul-A", symbol: "sul A", label: "On A String", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "sul-D", symbol: "sul D", label: "On D String", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "sul-G", symbol: "sul G", label: "On G String", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "sul-C", symbol: "sul C", label: "On C String", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+
+  // Dynamics & Expression
+  { id: "ppp", symbol: "ppp", label: "Pianississimo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "pp", symbol: "pp", label: "Pianissimo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "p", symbol: "p", label: "Piano", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "mp", symbol: "mp", label: "Mezzo-piano", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "mf", symbol: "mf", label: "Mezzo-forte", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "f", symbol: "f", label: "Forte", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "ff", symbol: "ff", label: "Fortissimo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "fp", symbol: "fp", label: "Forte-piano", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "sfz", symbol: "sfz", label: "Sforzando", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "subp", symbol: "sub. p", label: "Subito piano", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "cresc", symbol: "cresc.", label: "Crescendo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "dim", symbol: "dim.", label: "Diminuendo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b91c1c", italic: true },
+  { id: "dolce", symbol: "dolce", label: "Dolce", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b45309", italic: true },
+  { id: "espr", symbol: "espr.", label: "Espressivo", group: "dynamics", annotationType: "dynamic", layer: "dynamic", defaultColor: "#b45309", italic: true },
+
+  // Articulations, Accidentals & Conductor Cues
+  { id: "accent", symbol: ">", label: "Accent", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c" },
+  { id: "marcato", symbol: "^", label: "Marcato", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c" },
+  { id: "tenuto", symbol: "—", label: "Tenuto", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#1c1917" },
+  { id: "staccato", symbol: "•", label: "Staccato", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#1c1917" },
+  { id: "fermata", symbol: "𝄐", label: "Fermata", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c" },
+  { id: "breath", symbol: "ʼ", label: "Breath Mark", group: "articulations", annotationType: "breath", layer: "cue", defaultColor: "#15803d" },
+  { id: "caesura", symbol: "//", label: "Caesura", group: "articulations", annotationType: "breath", layer: "cue", defaultColor: "#15803d" },
+  { id: "sharp", symbol: "♯", label: "Courtesy Sharp", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c" },
+  { id: "flat", symbol: "♭", label: "Courtesy Flat", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#1d4ed8" },
+  { id: "natural", symbol: "♮", label: "Courtesy Natural", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b45309" },
+  { id: "pitch-up", symbol: "↑", label: "Intonation Higher", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c" },
+  { id: "pitch-down", symbol: "↓", label: "Intonation Lower", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#1d4ed8" },
+  { id: "glasses", symbol: "⊙⊙", label: "Watch Conductor", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b45309" },
+  { id: "vs", symbol: "V.S.", label: "Volti Subito", group: "articulations", annotationType: "stamp", layer: "cue", defaultColor: "#b91c1c", italic: true },
+];
+
+export function getAnnotationLayer(ann: ScoreAnnotation): AnnotationLayer {
+  if (ann.layer) return ann.layer;
+  if (ann.type === "down_bow" || ann.type === "up_bow" || ann.type === "slur") {
+    return "bowing";
+  }
+  if (ann.type === "fingering" || ann.type === "string") return "fingering";
+  if (
+    ann.type === "dynamic" ||
+    ann.type === "crescendo" ||
+    ann.type === "decrescendo"
+  ) {
+    return "dynamic";
+  }
+  if (ann.type === "comment") return "comment";
+  if (
+    ann.type === "freehand" ||
+    ann.type === "highlighter" ||
+    ann.type === "line" ||
+    ann.type === "arrow"
+  ) {
+    return "drawing";
+  }
+  return "cue";
 }
 
 export interface ExcerptYoutubeClip {

@@ -747,8 +747,9 @@ export function ExcerptStudioClient({
           canEdit={canEditActiveEdition}
           onChangeAnnotations={(next) => {
             setDraftAnnotations(next);
-            setDirty(true);
+            if (canEditActiveEdition) setDirty(true);
           }}
+          onRequestFork={handleForkEdition}
         />
 
         {/* Contextual Music Terms Study Strip */}
