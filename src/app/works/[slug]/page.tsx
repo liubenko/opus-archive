@@ -113,6 +113,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     liveEventsRes,
     instrumentationRes,
     recordingsRes,
+    excerptsRes,
   ] = await Promise.all([
     supabase
       .from("work_movements")
@@ -156,7 +157,22 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       .eq("work_id", work.id)
       .order("is_reference", { ascending: false })
       .order("recording_year", { ascending: false }),
+    supabase
+      .from("orchestral_excerpts")
+      .select("id, slug, title, movement_label, measure_range, difficulty_level, instruments(name)")
+      .eq("work_id", work.id)
+      .order("created_at", { ascending: true }),
   ]);
+
+  const workExcerpts = (excerptsRes.data ?? []) as unknown as {
+    id: number;
+    slug: string;
+    title: string;
+    movement_label: string | null;
+    measure_range: string | null;
+    difficulty_level: string | null;
+    instruments: { name: string } | null;
+  }[];
 
   const movements = (movementsRes.data ?? []) as WorkMovement[];
   const structuredInstrumentation = (instrumentationRes.data ??
@@ -536,6 +552,57 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         recordingNotes={work.recording_notes}
         initialRecordings={recordings}
       />
+
+      {/* Orchestral Excerpts & Audition Study */}
+      {workExcerpts.length > 0 && (
+        <section className="bg-white dark:bg-[#191714] rounded-2xl border border-amber-200/80 dark:border-amber-900/60 p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
+              <FileMusic className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
+              Orchestral Excerpts &amp; Audition Study ({workExcerpts.length})
+            </h2>
+            <Link
+              href="/excerpts"
+              className="text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline shrink-0"
+            >
+              All Excerpts →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {workExcerpts.map((ex) => (
+              <Link
+                key={ex.id}
+                href={`/excerpts/${ex.slug}`}
+                className="group p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-all flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ex.instruments?.name && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]">
+                        {ex.instruments.name}
+                      </span>
+                    )}
+                    {ex.measure_range && (
+                      <span className="font-mono text-[10px] text-[#9a7432] dark:text-[#d4af6a] font-semibold">
+                        {ex.measure_range}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-serif text-sm font-bold text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors">
+                    {ex.title}
+                  </p>
+                  {ex.movement_label && (
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
+                      {ex.movement_label}
+                    </p>
+                  )}
+                </div>
+                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] shrink-0 mt-1" />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* IMSLP Sheet Music Editions */}
       {work.imslp_url && (

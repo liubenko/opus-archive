@@ -13,17 +13,21 @@ import {
   Globe2,
   Shield,
   Calendar,
+  FileMusic,
+  BookOpen,
 } from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
 import { supabase } from "@/lib/supabase";
 
 const NAV_ITEMS = [
   { href: "/", label: "Composers", icon: Users },
-  { href: "/works", label: "Works Index", icon: Library },
+  { href: "/works", label: "Works", icon: Library },
+  { href: "/excerpts", label: "Excerpts", icon: FileMusic },
+  { href: "/dictionary", label: "Dictionary", icon: BookOpen },
   { href: "/calendar", label: "Calendar", icon: Calendar },
-  { href: "/stage", label: "World Stage", icon: Globe2 },
-  { href: "/explore", label: "Graph & Analytics", icon: Network },
-  { href: "/studio", label: "My Studio", icon: Bookmark },
+  { href: "/stage", label: "Stage", icon: Globe2 },
+  { href: "/explore", label: "Graph", icon: Network },
+  { href: "/studio", label: "Studio", icon: Bookmark },
 ];
 
 export function Navbar() {

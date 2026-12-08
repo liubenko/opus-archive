@@ -1310,6 +1310,253 @@ export type Database = {
           },
         ];
       };
+      music_terms: {
+        Row: {
+          category: string;
+          created_at: string;
+          full_description: string;
+          id: number;
+          language: string;
+          pronunciation: string | null;
+          related_slugs: string[];
+          short_definition: string;
+          slug: string;
+          synonyms: string[];
+          technique_tip: string | null;
+          term: string;
+          updated_at: string;
+        };
+        Insert: {
+          category: string;
+          created_at?: string;
+          full_description: string;
+          id?: never;
+          language?: string;
+          pronunciation?: string | null;
+          related_slugs?: string[];
+          short_definition: string;
+          slug: string;
+          synonyms?: string[];
+          technique_tip?: string | null;
+          term: string;
+          updated_at?: string;
+        };
+        Update: {
+          category?: string;
+          created_at?: string;
+          full_description?: string;
+          id?: never;
+          language?: string;
+          pronunciation?: string | null;
+          related_slugs?: string[];
+          short_definition?: string;
+          slug?: string;
+          synonyms?: string[];
+          technique_tip?: string | null;
+          term?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      orchestral_excerpts: {
+        Row: {
+          audition_frequency: string | null;
+          audition_tips: string | null;
+          created_at: string;
+          difficulty_level: string | null;
+          form_analysis: string | null;
+          id: number;
+          instrument_id: number | null;
+          is_featured: boolean;
+          measure_range: string | null;
+          movement_id: number | null;
+          movement_label: string | null;
+          musical_context: string | null;
+          musicxml_content: string | null;
+          score_image_url: string | null;
+          slug: string;
+          title: string;
+          updated_at: string;
+          work_id: number;
+          youtube_clips: Json;
+        };
+        Insert: {
+          audition_frequency?: string | null;
+          audition_tips?: string | null;
+          created_at?: string;
+          difficulty_level?: string | null;
+          form_analysis?: string | null;
+          id?: never;
+          instrument_id?: number | null;
+          is_featured?: boolean;
+          measure_range?: string | null;
+          movement_id?: number | null;
+          movement_label?: string | null;
+          musical_context?: string | null;
+          musicxml_content?: string | null;
+          score_image_url?: string | null;
+          slug: string;
+          title: string;
+          updated_at?: string;
+          work_id: number;
+          youtube_clips?: Json;
+        };
+        Update: {
+          audition_frequency?: string | null;
+          audition_tips?: string | null;
+          created_at?: string;
+          difficulty_level?: string | null;
+          form_analysis?: string | null;
+          id?: never;
+          instrument_id?: number | null;
+          is_featured?: boolean;
+          measure_range?: string | null;
+          movement_id?: number | null;
+          movement_label?: string | null;
+          musical_context?: string | null;
+          musicxml_content?: string | null;
+          score_image_url?: string | null;
+          slug?: string;
+          title?: string;
+          updated_at?: string;
+          work_id?: number;
+          youtube_clips?: Json;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "orchestral_excerpts_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "orchestral_excerpts_instrument_id_fkey";
+            columns: ["instrument_id"];
+            isOneToOne: false;
+            referencedRelation: "instruments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "orchestral_excerpts_movement_id_fkey";
+            columns: ["movement_id"];
+            isOneToOne: false;
+            referencedRelation: "work_movements";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      excerpt_editions: {
+        Row: {
+          annotations: Json;
+          created_at: string;
+          custom_musicxml: string | null;
+          custom_score_image_url: string | null;
+          edition_type: string;
+          editor_name: string;
+          excerpt_id: number;
+          id: number;
+          notes: string | null;
+          title: string;
+          updated_at: string;
+          user_id: string | null;
+          visibility: string;
+        };
+        Insert: {
+          annotations?: Json;
+          created_at?: string;
+          custom_musicxml?: string | null;
+          custom_score_image_url?: string | null;
+          edition_type?: string;
+          editor_name?: string;
+          excerpt_id: number;
+          id?: never;
+          notes?: string | null;
+          title: string;
+          updated_at?: string;
+          user_id?: string | null;
+          visibility?: string;
+        };
+        Update: {
+          annotations?: Json;
+          created_at?: string;
+          custom_musicxml?: string | null;
+          custom_score_image_url?: string | null;
+          edition_type?: string;
+          editor_name?: string;
+          excerpt_id?: number;
+          id?: never;
+          notes?: string | null;
+          title?: string;
+          updated_at?: string;
+          user_id?: string | null;
+          visibility?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "excerpt_editions_excerpt_id_fkey";
+            columns: ["excerpt_id"];
+            isOneToOne: false;
+            referencedRelation: "orchestral_excerpts";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      work_term_occurrences: {
+        Row: {
+          context_note: string | null;
+          created_at: string;
+          excerpt_id: number | null;
+          id: number;
+          measure_ref: string | null;
+          movement_id: number | null;
+          term_id: number;
+          work_id: number;
+        };
+        Insert: {
+          context_note?: string | null;
+          created_at?: string;
+          excerpt_id?: number | null;
+          id?: never;
+          measure_ref?: string | null;
+          movement_id?: number | null;
+          term_id: number;
+          work_id: number;
+        };
+        Update: {
+          context_note?: string | null;
+          created_at?: string;
+          excerpt_id?: number | null;
+          id?: never;
+          measure_ref?: string | null;
+          movement_id?: number | null;
+          term_id?: number;
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_term_occurrences_term_id_fkey";
+            columns: ["term_id"];
+            isOneToOne: false;
+            referencedRelation: "music_terms";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "work_term_occurrences_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "work_term_occurrences_excerpt_id_fkey";
+            columns: ["excerpt_id"];
+            isOneToOne: false;
+            referencedRelation: "orchestral_excerpts";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1369,6 +1616,13 @@ export type WorkInstrumentationWithInstrument = WorkInstrumentation & {
 };
 export type WorkRecording =
   Database["public"]["Tables"]["work_recordings"]["Row"];
+export type MusicTerm = Database["public"]["Tables"]["music_terms"]["Row"];
+export type OrchestralExcerpt =
+  Database["public"]["Tables"]["orchestral_excerpts"]["Row"];
+export type ExcerptEdition =
+  Database["public"]["Tables"]["excerpt_editions"]["Row"];
+export type WorkTermOccurrence =
+  Database["public"]["Tables"]["work_term_occurrences"]["Row"];
 export type ComposerRelation =
   Database["public"]["Tables"]["composer_relations"]["Row"];
 export type SiteSettings =
