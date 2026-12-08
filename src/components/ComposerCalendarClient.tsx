@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
+import { SelectMenu } from "@/components/SelectMenu";
 import { ERA_ORDER, getEraStyle } from "@/lib/constants";
 import type { CalendarComposerEntry } from "./TodayInClassicalCard";
 
@@ -293,60 +294,34 @@ export function ComposerCalendarClient({
             ))}
           </div>
 
-          <div className="inline-flex items-center rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setAnniversariesOnly((v) => !v)}
-              title={`Show only ${selectedYear} round milestone anniversaries (multiples of 25 years)`}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                anniversariesOnly
-                  ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200"
-                  : "text-stone-700 dark:text-stone-200 hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>
-                {selectedYear} Anniversaries
-                <span className="ml-1 font-mono opacity-75">
-                  ({totalAnniversariesCount})
-                </span>
-              </span>
-            </button>
-            <select
-              value={selectedYear}
-              onChange={(e) => {
-                setSelectedYear(Number(e.target.value));
-                setAnniversariesOnly(true);
-              }}
-              aria-label="Select anniversary year"
-              title="Browse upcoming anniversary years"
-              className="px-2 py-2 border-l border-stone-200 dark:border-stone-800 bg-transparent text-xs font-mono font-semibold text-stone-700 dark:text-stone-200 focus:outline-none cursor-pointer"
-            >
-              {yearOptions.map((yr) => (
-                <option
-                  key={yr}
-                  value={yr}
-                  className="bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                >
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <select
-            value={eraFilter}
-            onChange={(e) => setEraFilter(e.target.value)}
-            aria-label="Filter by era"
-            className="px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer"
+          <button
+            type="button"
+            onClick={() => setAnniversariesOnly((v) => !v)}
+            title={`Show only ${selectedYear} round milestone anniversaries (multiples of 25 years)`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              anniversariesOnly
+                ? "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200"
+                : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+            }`}
           >
-            <option value="All">All Eras</option>
-            {ERA_ORDER.map((era) => (
-              <option key={era} value={era}>
-                {era}
-              </option>
-            ))}
-          </select>
+            <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              Anniversaries
+              <span className="ml-1 font-mono opacity-75">
+                ({totalAnniversariesCount})
+              </span>
+            </span>
+          </button>
+
+          <SelectMenu
+            value={eraFilter}
+            onChange={setEraFilter}
+            ariaLabel="Filter by era"
+            options={[
+              { value: "All", label: "All Eras" },
+              ...ERA_ORDER.map((era) => ({ value: era, label: era })),
+            ]}
+          />
 
           <button
             type="button"
@@ -454,7 +429,7 @@ export function ComposerCalendarClient({
         /* Main Interactive Calendar + Sticky Day Inspector */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* LEFT: Visual Calendar Card (8 cols) */}
-          <div className="lg:col-span-8 bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden shadow-xs">
+          <div className="lg:col-span-8 bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 shadow-xs">
             {/* Month Header & Quick Navigation */}
             <div className="p-4 sm:p-5 border-b border-stone-200/80 dark:border-stone-800/80 space-y-3.5">
               <div className="flex items-center justify-between gap-3">
@@ -469,7 +444,7 @@ export function ComposerCalendarClient({
                   </button>
                   <div className="px-1">
                     <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] leading-tight">
-                      {monthObj.long} {selectedYear}
+                      {monthObj.long}
                     </h2>
                     <p className="text-[11px] text-stone-500 dark:text-stone-400">
                       {monthTotalCount} composer{" "}
@@ -487,16 +462,28 @@ export function ComposerCalendarClient({
                   </button>
                 </div>
 
-                {!isViewingToday && (
-                  <button
-                    type="button"
-                    onClick={jumpToToday}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300/80 dark:border-amber-800/70 text-xs font-semibold text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100/80 cursor-pointer transition-colors"
-                  >
-                    <CalendarIcon className="w-3.5 h-3.5" />
-                    Today
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  <SelectMenu
+                    value={String(selectedYear)}
+                    onChange={(val) => setSelectedYear(Number(val))}
+                    ariaLabel="Select calendar year"
+                    options={yearOptions.map((yr) => ({
+                      value: String(yr),
+                      label: String(yr),
+                    }))}
+                  />
+
+                  {!isViewingToday && (
+                    <button
+                      type="button"
+                      onClick={jumpToToday}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300/80 dark:border-amber-800/70 text-xs font-semibold text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100/80 cursor-pointer transition-colors"
+                    >
+                      <CalendarIcon className="w-3.5 h-3.5" />
+                      Today
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Clean Compact Month Scrubber */}
