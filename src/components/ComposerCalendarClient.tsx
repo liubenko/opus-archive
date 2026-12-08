@@ -316,6 +316,7 @@ export function ComposerCalendarClient({
           <SelectMenu
             value={eraFilter}
             onChange={setEraFilter}
+            align="right"
             ariaLabel="Filter by era"
             options={[
               { value: "All", label: "All Eras" },
@@ -466,6 +467,7 @@ export function ComposerCalendarClient({
                   <SelectMenu
                     value={String(selectedYear)}
                     onChange={(val) => setSelectedYear(Number(val))}
+                    align="right"
                     ariaLabel="Select calendar year"
                     options={yearOptions.map((yr) => ({
                       value: String(yr),
