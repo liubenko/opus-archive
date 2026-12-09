@@ -268,6 +268,8 @@ export default async function ExcerptDetailPage({
         allTerms={allTerms}
         excerptTermRefs={excerptTermRefs}
         occurrencesByTermId={occurrencesByTermId}
+        instrumentFamily={instrument?.family ?? null}
+        instrumentSlug={instrument?.slug ?? null}
       />
     </div>
   );

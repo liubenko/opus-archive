@@ -24,20 +24,45 @@ export type AnnotationLayer =
   | "drawing"
   | "comment";
 
+/**
+ * Semantic position anchored to an engraved MusicXML measure's note span and staff lines.
+ * Survives responsive line breaks and zoom changes with zero visual drift!
+ */
+export interface ScoreAnchor {
+  /** 0-based index into OSMD GraphicSheet.MeasureList */
+  measureIndex: number;
+  /** 0..1 across the measure's note content width (noteStartX -> noteEndX) */
+  relX: number;
+  /** Vertical offset in staff-spaces from top staff line (0 = top line, 4 = bottom line, negative = above staff) */
+  staffSpacesY: number;
+}
+
 export interface ScoreAnnotation {
   id: string;
   type: AnnotationType;
-  x: number; // 0..100% of canonical score page width
-  y: number; // 0..100% of canonical score page height
-  x2?: number; // 0..100% (slur, hairpin, line, arrow)
-  y2?: number; // 0..100% (slur, hairpin, line, arrow)
-  points?: [number, number][]; // 0..100% polyline (freehand, highlighter)
+  /** Fallback percentage coordinates (0..100) for image/PDF scans or legacy records */
+  x: number;
+  y: number;
+  x2?: number;
+  y2?: number;
+  /** MusicXML semantic measure-relative anchors (tracks line breaks & zoom) */
+  anchor?: ScoreAnchor;
+  anchor2?: ScoreAnchor;
+  /** Freehand/highlighter stroke points in % (fallback) */
+  points?: [number, number][];
+  /** Freehand/highlighter stroke points relative to anchor measure [dRelX, dStaffSpacesY] */
+  relPoints?: [number, number][];
   text: string;
   measure?: number;
   color?: string;
   size?: "sm" | "md" | "lg";
+  /** Optional fine-grained per-mark size multiplier (0.6..2.0) */
+  fontScale?: number;
   strokeWidth?: number;
-  flip?: boolean; // invert slur curve direction
+  /** Slur arch curvature in staff-spaces (negative = curves above ⌒, positive = curves below ∪) */
+  curveHeight?: number;
+  /** Legacy flip boolean kept for backward compatibility */
+  flip?: boolean;
   layer?: AnnotationLayer;
 }
 
@@ -71,7 +96,7 @@ export const HIGHLIGHTER_COLORS = [
 ] as const;
 
 export const MUSIC_STAMPS: MusicStampDef[] = [
-  // Bowings & String Technique
+  // Bowings, Keyboard Pedal & Technique
   { id: "down-bow", symbol: "⊓", label: "Down-bow", group: "bowings", annotationType: "down_bow", layer: "bowing", defaultColor: "#b91c1c" },
   { id: "up-bow", symbol: "∨", label: "Up-bow", group: "bowings", annotationType: "up_bow", layer: "bowing", defaultColor: "#1d4ed8" },
   { id: "hooked-down", symbol: "⊓·⊓", label: "Hooked Down", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#b91c1c" },
@@ -88,16 +113,22 @@ export const MUSIC_STAMPS: MusicStampDef[] = [
   { id: "sultasto", symbol: "sul tasto", label: "Sul tasto", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
   { id: "sulpont", symbol: "sul pont.", label: "Sul ponticello", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
   { id: "harmonic", symbol: "○", label: "Harmonic / Open", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1d4ed8" },
+  { id: "ped", symbol: "Ped.", label: "Sustain Pedal (Piano)", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
+  { id: "ped-up", symbol: "✳", label: "Pedal Release (Piano)", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917" },
+  { id: "una-corda", symbol: "una corda", label: "Una Corda (Piano)", group: "bowings", annotationType: "stamp", layer: "bowing", defaultColor: "#1c1917", italic: true },
 
-  // Fingerings & Positions
+  // Fingerings & Positions (Strings 0-4 + Thumb + Piano 1-5)
   { id: "f0", symbol: "0", label: "Open (0)", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "f1", symbol: "1", label: "1st Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "f2", symbol: "2", label: "2nd Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "f3", symbol: "3", label: "3rd Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "f4", symbol: "4", label: "4th Finger", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
-  { id: "thumb", symbol: "ϙ", label: "Thumb Pos.", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "f5", symbol: "5", label: "5th Finger (Piano)", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "thumb", symbol: "ϙ", label: "Thumb Pos. (Cello)", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "ext", symbol: "x4", label: "Extension", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
   { id: "halfpos", symbol: "½ pos", label: "Half Position", group: "fingerings", annotationType: "fingering", layer: "fingering", defaultColor: "#1d4ed8", mono: true },
+  { id: "rh", symbol: "R.H.", label: "Right Hand", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
+  { id: "lh-hand", symbol: "L.H.", label: "Left Hand", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
   { id: "str-I", symbol: "I", label: "String I", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
   { id: "str-II", symbol: "II", label: "String II", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },
   { id: "str-III", symbol: "III", label: "String III", group: "fingerings", annotationType: "string", layer: "fingering", defaultColor: "#7e22ce", italic: true },

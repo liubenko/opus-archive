@@ -53,6 +53,8 @@ interface ExcerptStudioClientProps {
     contextNote: string | null;
   }[];
   occurrencesByTermId: Record<number, TermOccurrenceWithWork[]>;
+  instrumentFamily?: string | null;
+  instrumentSlug?: string | null;
 }
 
 const VISIBILITY_META: Record<
@@ -91,6 +93,8 @@ export function ExcerptStudioClient({
   allTerms,
   excerptTermRefs,
   occurrencesByTermId,
+  instrumentFamily,
+  instrumentSlug,
 }: ExcerptStudioClientProps) {
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -750,6 +754,13 @@ export function ExcerptStudioClient({
             if (canEditActiveEdition) setDirty(true);
           }}
           onRequestFork={handleForkEdition}
+          allTerms={allTerms}
+          occurrencesByTermId={occurrencesByTermId}
+          workId={excerpt.work_id}
+          excerptSlug={excerpt.slug}
+          instrumentFamily={instrumentFamily}
+          instrumentSlug={instrumentSlug}
+          onOpenFullTermPopup={(term) => setPopupTerm(term)}
         />
 
         {/* Contextual Music Terms Study Strip */}
