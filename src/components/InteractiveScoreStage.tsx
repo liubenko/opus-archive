@@ -3644,12 +3644,9 @@ export function InteractiveScoreStage({
                   const gx = note.svgX;
                   const gy = note.staffTop + laneSpaces * note.staffSpace;
                   const isHov = hoveredGhostNoteId === sug.noteId;
-                  const label = sug.showStringHint
-                    ? `${sug.finger}·${sug.stringName}`
-                    : sug.finger;
-                  const fontSize = Math.max(11, 13.5 * markScale);
-                  const pillW = Math.max(18, label.length * fontSize * 0.68 + 8);
-                  const pillH = Math.max(16, fontSize + 5);
+                  const fontSize = Math.max(10, 11.5 * markScale);
+                  const pillW = Math.max(14, fontSize + 4);
+                  const pillH = Math.max(14, fontSize + 4);
 
                   return (
                     <g
@@ -3672,15 +3669,15 @@ export function InteractiveScoreStage({
                         y={-pillH / 2}
                         width={pillW}
                         height={pillH}
-                        rx={5}
+                        rx={4}
                         fill={
                           isHov
-                            ? "rgba(16, 185, 129, 0.28)"
-                            : "rgba(16, 185, 129, 0.12)"
+                            ? "rgba(16, 185, 129, 0.30)"
+                            : "rgba(255, 253, 249, 0.88)"
                         }
                         stroke="#059669"
-                        strokeWidth={isHov ? 1.5 : 1}
-                        strokeDasharray={isHov ? undefined : "2.5 2"}
+                        strokeWidth={isHov ? 1.4 : 0.9}
+                        strokeDasharray={isHov ? undefined : "2 1.8"}
                       />
                       <text
                         textAnchor="middle"
@@ -3690,8 +3687,25 @@ export function InteractiveScoreStage({
                         fontWeight={700}
                         fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                       >
-                        {label}
+                        {sug.finger}
                       </text>
+                      {sug.showStringHint && (
+                        <text
+                          y={-pillH / 2 - 4.5}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill="#059669"
+                          stroke="#fffdf9"
+                          strokeWidth={2.4}
+                          paintOrder="stroke"
+                          fontSize={Math.max(7.5, 8 * markScale)}
+                          fontWeight={800}
+                          fontFamily="Georgia, serif"
+                          fontStyle="italic"
+                        >
+                          {sug.stringName}
+                        </text>
+                      )}
                     </g>
                   );
                 })}
