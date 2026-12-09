@@ -38,7 +38,8 @@ import {
   Play,
   SlidersHorizontal,
 } from "lucide-react";
-import type { MusicTerm } from "@/types/database";
+import type { Json, MusicTerm } from "@/types/database";
+import { supabase } from "@/lib/supabase";
 import {
   CATEGORY_LABELS,
   HIGHLIGHTER_COLORS,
@@ -54,6 +55,19 @@ import {
   type TermOccurrenceWithWork,
 } from "@/lib/excerpts";
 import {
+  CELLO_STYLE_PRESETS,
+  DEFAULT_CELLO_WEIGHTS,
+  extractPinnedConstraints,
+  learnCelloProfileFromAnnotations,
+  midiToPitchName,
+  parseCelloWeights,
+  solveCelloFingerings,
+  type CelloFingeringSuggestion,
+  type CelloFingeringWeights,
+  type CelloStylePresetId,
+  type ExtractedScoreNote,
+} from "@/lib/cello-fingering";
+import {
   getTempoSuggestion,
   isTempoMarkingText,
   type TempoSuggestion,
@@ -62,6 +76,7 @@ import {
   PracticeMetronomeBar,
   type ScoreVisualPulse,
 } from "./PracticeMetronomeBar";
+import { CelloFingeringPanel } from "./CelloFingeringPanel";
 
 type EditorTool =
   | "gesture"
@@ -110,6 +125,7 @@ interface GestureDragState {
   curClientY: number;
   svgX: number;
   svgY: number;
+  snappedNote: ExtractedScoreNote | null;
 }
 
 interface InteractiveScoreStageProps {
@@ -125,6 +141,8 @@ interface InteractiveScoreStageProps {
   excerptSlug?: string;
   instrumentFamily?: string | null;
   instrumentSlug?: string | null;
+  userId?: string | null;
+  onExtractedNotesChange?: (notes: ExtractedScoreNote[]) => void;
   onOpenFullTermPopup?: (term: MusicTerm) => void;
 }
 
@@ -326,6 +344,8 @@ export function InteractiveScoreStage({
   excerptSlug,
   instrumentFamily,
   instrumentSlug,
+  userId,
+  onExtractedNotesChange,
   onOpenFullTermPopup,
 }: InteractiveScoreStageProps) {
   const paperWrapRef = useRef<HTMLDivElement | null>(null);
@@ -364,7 +384,27 @@ export function InteractiveScoreStage({
   }>({ pxW: 900, pxH: 460, vbW: 900, vbH: 460 });
 
   const [measureLayouts, setMeasureLayouts] = useState<MeasureLayout[]>([]);
+  const [extractedNotes, setExtractedNotes] = useState<ExtractedScoreNote[]>([]);
+  const [hoveredSnapNote, setHoveredSnapNote] =
+    useState<ExtractedScoreNote | null>(null);
   const [scoreHotspots, setScoreHotspots] = useState<ScoreTextHotspot[]>([]);
+
+  // Cello Algorithmic Fingering Suggestions & Personalization state
+  const [showFingerSuggestions, setShowFingerSuggestions] =
+    useState<boolean>(false);
+  const [celloPreset, setCelloPreset] =
+    useState<CelloStylePresetId>("orchestral");
+  const [celloWeights, setCelloWeights] = useState<CelloFingeringWeights>({
+    ...DEFAULT_CELLO_WEIGHTS,
+  });
+  const [learnedWeights, setLearnedWeights] = useState<CelloFingeringWeights>({
+    ...DEFAULT_CELLO_WEIGHTS,
+  });
+  const [learnedSamplesCount, setLearnedSamplesCount] = useState<number>(0);
+  const [learningFeedback, setLearningFeedback] = useState<string | null>(null);
+  const [hoveredGhostNoteId, setHoveredGhostNoteId] = useState<string | null>(
+    null
+  );
 
   // Hover-in-score dictionary & tempo popup state
   const [hoveredHotspot, setHoveredHotspot] = useState<ScoreTextHotspot | null>(
@@ -444,6 +484,78 @@ export function InteractiveScoreStage({
   useEffect(() => {
     setGestureProfile(isPianoInstrument ? "piano" : "strings");
   }, [isPianoInstrument]);
+
+  // Load personalized Cello fingering profile (localStorage + Supabase when logged in)
+  useEffect(() => {
+    let active = true;
+    const localKey = "opus_cello_fingering_profile_v1";
+    try {
+      const saved = window.localStorage.getItem(localKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as {
+          weights?: unknown;
+          samplesCount?: number;
+        };
+        const w = parseCelloWeights(parsed.weights);
+        setLearnedWeights(w);
+        if (typeof parsed.samplesCount === "number" && parsed.samplesCount > 0) {
+          setLearnedSamplesCount(parsed.samplesCount);
+          setCelloWeights(w);
+          setCelloPreset("learned");
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (userId) {
+      supabase
+        .from("user_fingering_profiles")
+        .select("weights, samples_count")
+        .eq("user_id", userId)
+        .eq("instrument_slug", "cello")
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!active || !data) return;
+          const w = parseCelloWeights(data.weights);
+          setLearnedWeights(w);
+          setLearnedSamplesCount(data.samples_count ?? 0);
+          if ((data.samples_count ?? 0) > 0) {
+            setCelloWeights(w);
+            setCelloPreset("learned");
+          }
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const persistLearnedProfile = useCallback(
+    async (weights: CelloFingeringWeights, samplesCount: number) => {
+      try {
+        window.localStorage.setItem(
+          "opus_cello_fingering_profile_v1",
+          JSON.stringify({ weights, samplesCount })
+        );
+      } catch {
+        // ignore
+      }
+      if (userId) {
+        await supabase.from("user_fingering_profiles").upsert(
+          {
+            user_id: userId,
+            instrument_slug: "cello",
+            weights: weights as unknown as Json,
+            samples_count: samplesCount,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,instrument_slug" }
+        );
+      }
+    },
+    [userId]
+  );
 
   // Restore saved performer mark scale preference
   useEffect(() => {
@@ -738,6 +850,125 @@ export function InteractiveScoreStage({
           // Graceful fallback if OSMD internal layout unavailable
         }
 
+        // 1B. Extract every sounded notehead with exact SVG bbox, MIDI pitch, rhythm, and slur context
+        const notesExtracted: ExtractedScoreNote[] = [];
+        try {
+          const curSvgRect = svg.getBoundingClientRect();
+          const sx = curSvgRect.width > 0 ? vbW / curSvgRect.width : 1;
+          const sy = curSvgRect.height > 0 ? vbH / curSvgRect.height : 1;
+          const measureList = osmd.GraphicSheet?.MeasureList ?? [];
+
+          for (let idx = 0; idx < measureList.length; idx++) {
+            const layout = layouts.find((l) => l.measureIndex === idx);
+            if (!layout) continue;
+            const gm = measureList[idx]?.[0] as unknown as {
+              MeasureNumber?: number;
+              staffEntries?: {
+                graphicalVoiceEntries?: {
+                  parentVoiceEntry?: {
+                    Slurs?: { StartNote?: unknown }[];
+                  };
+                  notes?: {
+                    sourceNote?: {
+                      halfTone?: number;
+                      pitch?: unknown;
+                      isRest?: () => boolean;
+                      Length?: { RealValue?: number };
+                      NoteSlurs?: { StartNote?: unknown }[];
+                      NoteTie?: { StartNote?: unknown };
+                    };
+                    getSVGId?: () => string;
+                    PositionAndShape?: {
+                      AbsolutePosition?: { x: number; y: number };
+                    };
+                  }[];
+                }[];
+              }[];
+            };
+            if (!gm?.staffEntries) continue;
+
+            let noteIdx = 0;
+            for (const se of gm.staffEntries) {
+              for (const gve of se.graphicalVoiceEntries ?? []) {
+                for (const gn of gve.notes ?? []) {
+                  const sn = gn.sourceNote;
+                  if (!sn || sn.isRest?.() || !sn.pitch) continue;
+                  if (typeof sn.halfTone !== "number") continue;
+
+                  const midi = sn.halfTone + 12;
+                  const durationBeats = (sn.Length?.RealValue ?? 0.25) * 4;
+                  const noteSlurs = sn.NoteSlurs ?? gve.parentVoiceEntry?.Slurs ?? [];
+                  const slurredFromPrev =
+                    Array.isArray(noteSlurs) &&
+                    noteSlurs.some((sl) => Boolean(sl && sl.StartNote !== sn));
+                  const tiedFromPrev = Boolean(
+                    sn.NoteTie && sn.NoteTie.StartNote !== sn
+                  );
+
+                  let noteX =
+                    (gn.PositionAndShape?.AbsolutePosition?.x ?? 0) *
+                    10 *
+                    staveScale;
+                  let noteY =
+                    (gn.PositionAndShape?.AbsolutePosition?.y ?? 0) *
+                    10 *
+                    staveScale;
+                  let noteTopY = noteY - layout.staffSpace * 0.6;
+                  let noteBottomY = noteY + layout.staffSpace * 0.6;
+
+                  const svgId =
+                    typeof gn.getSVGId === "function" ? gn.getSVGId() : null;
+                  if (svgId && curSvgRect.width > 0) {
+                    const vfEl =
+                      svg.querySelector(`#vf-${svgId}`) ||
+                      svg.querySelector(`[id="${svgId}"]`);
+                    if (vfEl) {
+                      const fullRect = vfEl.getBoundingClientRect();
+                      const headEl = vfEl.querySelector(".vf-notehead");
+                      const headRect = headEl
+                        ? headEl.getBoundingClientRect()
+                        : fullRect;
+                      if (headRect.width > 0 && headRect.height > 0) {
+                        noteX =
+                          (headRect.left + headRect.width / 2 - curSvgRect.left) *
+                          sx;
+                        noteY =
+                          (headRect.top + headRect.height / 2 - curSvgRect.top) *
+                          sy;
+                      }
+                      if (fullRect.height > 0) {
+                        noteTopY = (fullRect.top - curSvgRect.top) * sy;
+                        noteBottomY = (fullRect.bottom - curSvgRect.top) * sy;
+                      }
+                    }
+                  }
+
+                  notesExtracted.push({
+                    noteId: `m${idx}-n${noteIdx}`,
+                    measureIndex: idx,
+                    measureNumber: layout.measureNumber,
+                    noteIndex: noteIdx,
+                    midi,
+                    pitchName: midiToPitchName(midi),
+                    durationBeats,
+                    slurredFromPrev,
+                    tiedFromPrev,
+                    svgX: noteX,
+                    svgY: noteY,
+                    noteTopY,
+                    noteBottomY,
+                    staffTop: layout.staffTop,
+                    staffSpace: layout.staffSpace,
+                  });
+                  noteIdx += 1;
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+
         // 2. Scan rendered SVG <text> nodes to create interactive Dictionary & Tempo hover hotspots!
         const hotspots: ScoreTextHotspot[] = [];
         try {
@@ -825,6 +1056,8 @@ export function InteractiveScoreStage({
         if (!cancelled) {
           setSvgMetrics({ pxW, pxH, vbW, vbH });
           setMeasureLayouts(layouts);
+          setExtractedNotes(notesExtracted);
+          onExtractedNotesChange?.(notesExtracted);
           setScoreHotspots(hotspots);
           // Sync metronome default tempo if a tempo marking was detected on score
           const firstTempo = hotspots.find((h) => h.tempo)?.tempo;
@@ -859,6 +1092,45 @@ export function InteractiveScoreStage({
     const sum = measureLayouts.reduce((acc, m) => acc + m.staffSpace, 0);
     return sum / measureLayouts.length;
   }, [measureLayouts]);
+
+  const notesByKey = useMemo(() => {
+    const map = new Map<string, ExtractedScoreNote>();
+    for (const n of extractedNotes) {
+      map.set(`${n.measureIndex}:${n.noteIndex}`, n);
+    }
+    return map;
+  }, [extractedNotes]);
+
+  const findNearestNote = useCallback(
+    (svgX: number, svgY: number, maxDist = 34): ExtractedScoreNote | null => {
+      let best: ExtractedScoreNote | null = null;
+      let bestDist = maxDist;
+      for (const n of extractedNotes) {
+        // Slightly generous vertical reach so hovering right above a notehead still snaps smoothly
+        const dx = svgX - n.svgX;
+        const dy = (svgY - n.svgY) * 0.72;
+        const dist = Math.hypot(dx, dy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = n;
+        }
+      }
+      return best;
+    },
+    [extractedNotes]
+  );
+
+  const computeNoteLaneStaffSpaces = useCallback(
+    (note: ExtractedScoreNote, lane: "fingering" | "bowing"): number => {
+      const topY = Math.min(note.staffTop, note.noteTopY);
+      const topSpaces = (topY - note.staffTop) / note.staffSpace;
+      if (lane === "fingering") {
+        return Math.round(Math.min(-1.45, topSpaces - 1.15) * 100) / 100;
+      }
+      return Math.round(Math.min(-2.95, topSpaces - 2.65) * 100) / 100;
+    },
+    []
+  );
 
   const svgPointToAnchor = useCallback(
     (svgX: number, svgY: number): { anchor?: ScoreAnchor; measure?: number } => {
@@ -911,6 +1183,21 @@ export function InteractiveScoreStage({
         const m =
           measureLayouts.find((ml) => ml.measureIndex === anchor.measureIndex) ??
           measureLayouts[Math.min(anchor.measureIndex, measureLayouts.length - 1)];
+
+        // Note-bound anchor: stays dead-center on its exact engraved notehead across any reflow or zoom!
+        if (anchor.noteIndex !== undefined) {
+          const boundNote = notesByKey.get(
+            `${anchor.measureIndex}:${anchor.noteIndex}`
+          );
+          if (boundNote) {
+            return {
+              x: boundNote.svgX,
+              y: boundNote.staffTop + anchor.staffSpacesY * boundNote.staffSpace,
+              measureLayout: m,
+            };
+          }
+        }
+
         if (m) {
           const contentW = Math.max(16, m.noteEndX - m.noteStartX);
           return {
@@ -925,7 +1212,7 @@ export function InteractiveScoreStage({
         y: (fallbackPctY / 100) * svgMetrics.vbH,
       };
     },
-    [measureLayouts, svgMetrics.vbW, svgMetrics.vbH]
+    [measureLayouts, notesByKey, svgMetrics.vbW, svgMetrics.vbH]
   );
 
   const resolveStrokePoints = useCallback(
@@ -1061,6 +1348,23 @@ export function InteractiveScoreStage({
     const pt = clientToSvg(e.clientX, e.clientY);
     if (!pt) return;
 
+    // 1B. Magnetic notehead hover highlight while in Quick Gesture mode
+    if (
+      editorActive &&
+      activeTool === "gesture" &&
+      !draggingAnn &&
+      !draggingSlurHandle &&
+      !activeStrokePoints &&
+      !activeDragShape
+    ) {
+      const snapped = findNearestNote(pt.svgX, pt.svgY, 34);
+      setHoveredSnapNote((prev) =>
+        prev?.noteId === snapped?.noteId ? prev : snapped
+      );
+    } else if (hoveredSnapNote) {
+      setHoveredSnapNote(null);
+    }
+
     if (activeTool === "select") {
       setSelectedId(null);
       setActiveCommentId(null);
@@ -1069,17 +1373,20 @@ export function InteractiveScoreStage({
 
     if (activeTool === "eraser") return;
 
-    // Directional Quick Gesture (Strings: ↓⊓ ↑∨ →1-4 ←ϙ | Piano: →1-5 ←1-5 ↓Ped ↑✳)
+    // Directional Quick Gesture (magnetically snaps to nearest engraved notehead!)
     if (activeTool === "gesture") {
       e.currentTarget.setPointerCapture(e.pointerId);
+      const snapped = findNearestNote(pt.svgX, pt.svgY, 34);
       setGestureDrag({
         startClientX: e.clientX,
         startClientY: e.clientY,
         curClientX: e.clientX,
         curClientY: e.clientY,
-        svgX: pt.svgX,
-        svgY: pt.svgY,
+        svgX: snapped ? snapped.svgX : pt.svgX,
+        svgY: snapped ? snapped.svgY : pt.svgY,
+        snappedNote: snapped,
       });
+      setHoveredSnapNote(snapped);
       return;
     }
 
@@ -1173,6 +1480,23 @@ export function InteractiveScoreStage({
 
     const pt = clientToSvg(e.clientX, e.clientY);
     if (!pt) return;
+
+    // 1B. Magnetic notehead hover highlight while in Quick Gesture mode
+    if (
+      editorActive &&
+      activeTool === "gesture" &&
+      !draggingAnn &&
+      !draggingSlurHandle &&
+      !activeStrokePoints &&
+      !activeDragShape
+    ) {
+      const snapped = findNearestNote(pt.svgX, pt.svgY, 34);
+      setHoveredSnapNote((prev) =>
+        prev?.noteId === snapped?.noteId ? prev : snapped
+      );
+    } else if (hoveredSnapNote) {
+      setHoveredSnapNote(null);
+    }
 
     // 2. Interactive Slur Handle drag (start / end / curve apex!)
     if (draggingSlurHandle && editorActive) {
@@ -1303,21 +1627,54 @@ export function InteractiveScoreStage({
   };
 
   const handleCanvasPointerUp = () => {
-    // Finish Directional Quick Gesture
+    // Finish Directional Quick Gesture (snapped cleanly into Fingering / Bowing engraving lanes!)
     if (gestureDrag) {
       const dx = gestureDrag.curClientX - gestureDrag.startClientX;
       const dy = gestureDrag.curClientY - gestureDrag.startClientY;
       const result = resolveGesturePreview(gestureProfile, dx, dy);
       if (result.active) {
-        const { anchor, measure } = svgPointToAnchor(
-          gestureDrag.svgX,
-          gestureDrag.svgY
-        );
+        const snapped = gestureDrag.snappedNote;
+        let anchor: ScoreAnchor | undefined;
+        let measure: number | undefined;
+        let finalSvgX = gestureDrag.svgX;
+        let finalSvgY = gestureDrag.svgY;
+
+        if (snapped) {
+          const isFingering = result.type === "fingering";
+          const laneSpaces = computeNoteLaneStaffSpaces(
+            snapped,
+            isFingering ? "fingering" : "bowing"
+          );
+          const ml = measureLayouts.find(
+            (m) => m.measureIndex === snapped.measureIndex
+          );
+          const contentW = ml ? Math.max(16, ml.noteEndX - ml.noteStartX) : 100;
+          const relX = ml
+            ? Math.round(((snapped.svgX - ml.noteStartX) / contentW) * 1000) /
+              1000
+            : 0.25;
+
+          anchor = {
+            measureIndex: snapped.measureIndex,
+            relX,
+            staffSpacesY: laneSpaces,
+            noteIndex: snapped.noteIndex,
+            midi: snapped.midi,
+          };
+          measure = snapped.measureNumber;
+          finalSvgX = snapped.svgX;
+          finalSvgY = snapped.staffTop + laneSpaces * snapped.staffSpace;
+        } else {
+          const fallback = svgPointToAnchor(gestureDrag.svgX, gestureDrag.svgY);
+          anchor = fallback.anchor;
+          measure = fallback.measure;
+        }
+
         const item: ScoreAnnotation = {
           id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           type: result.type,
-          x: Math.round((gestureDrag.svgX / svgMetrics.vbW) * 10000) / 100,
-          y: Math.round((gestureDrag.svgY / svgMetrics.vbH) * 10000) / 100,
+          x: Math.round((finalSvgX / svgMetrics.vbW) * 10000) / 100,
+          y: Math.round((finalSvgY / svgMetrics.vbH) * 10000) / 100,
           anchor,
           text: result.symbol,
           color: result.color,
@@ -1325,7 +1682,26 @@ export function InteractiveScoreStage({
           layer: result.layer,
           measure,
         };
-        commitAnnotations([...annotations, item]);
+
+        // If bound to a notehead, cleanly replace any prior fingering (or bowing) on that exact note
+        const nextList = snapped
+          ? annotations.filter((existing) => {
+              const sameNote =
+                existing.anchor?.measureIndex === snapped.measureIndex &&
+                existing.anchor?.noteIndex === snapped.noteIndex;
+              if (!sameNote) return true;
+              const isNewBow =
+                result.type === "down_bow" || result.type === "up_bow";
+              const isExistingBow =
+                existing.type === "down_bow" || existing.type === "up_bow";
+              if (result.type === "fingering" && existing.type === "fingering")
+                return false;
+              if (isNewBow && isExistingBow) return false;
+              return true;
+            })
+          : annotations;
+
+        commitAnnotations([...nextList, item]);
         setSelectedId(item.id);
       }
       setGestureDrag(null);
@@ -1517,6 +1893,154 @@ export function InteractiveScoreStage({
     () => annotations.filter((ann) => visibleLayers[getAnnotationLayer(ann)]),
     [annotations, visibleLayers]
   );
+
+  // --- Cello Algorithmic Fingering Solver (Pin & Re-solve in real time!) ---
+  const pinnedConstraints = useMemo(
+    () => extractPinnedConstraints(annotations, extractedNotes),
+    [annotations, extractedNotes]
+  );
+
+  const celloSuggestions = useMemo(() => {
+    if (!showFingerSuggestions || isPianoInstrument || extractedNotes.length === 0) {
+      return [] as CelloFingeringSuggestion[];
+    }
+    return solveCelloFingerings(extractedNotes, pinnedConstraints, celloWeights);
+  }, [
+    showFingerSuggestions,
+    isPianoInstrument,
+    extractedNotes,
+    pinnedConstraints,
+    celloWeights,
+  ]);
+
+  const unpinnedGhosts = useMemo(
+    () => celloSuggestions.filter((s) => !s.isPinned),
+    [celloSuggestions]
+  );
+
+  const pinnedCount = useMemo(
+    () => celloSuggestions.filter((s) => s.isPinned).length,
+    [celloSuggestions]
+  );
+
+  const buildAnnotationFromGhost = useCallback(
+    (sug: CelloFingeringSuggestion): ScoreAnnotation | null => {
+      const note = notesByKey.get(`${sug.measureIndex}:${sug.noteIndex}`);
+      if (!note) return null;
+      const laneSpaces = computeNoteLaneStaffSpaces(note, "fingering");
+      const ml = measureLayouts.find(
+        (m) => m.measureIndex === note.measureIndex
+      );
+      const contentW = ml ? Math.max(16, ml.noteEndX - ml.noteStartX) : 100;
+      const relX = ml
+        ? Math.round(((note.svgX - ml.noteStartX) / contentW) * 1000) / 1000
+        : 0.25;
+      const finalY = note.staffTop + laneSpaces * note.staffSpace;
+      const labelText = sug.showStringHint
+        ? `${sug.finger} (${sug.stringName})`
+        : sug.finger;
+
+      return {
+        id: `ann-${Date.now()}-${sug.measureIndex}-${sug.noteIndex}-${Math.random().toString(36).slice(2, 5)}`,
+        type: "fingering",
+        x: Math.round((note.svgX / svgMetrics.vbW) * 10000) / 100,
+        y: Math.round((finalY / svgMetrics.vbH) * 10000) / 100,
+        anchor: {
+          measureIndex: note.measureIndex,
+          relX,
+          staffSpacesY: laneSpaces,
+          noteIndex: note.noteIndex,
+          midi: note.midi,
+        },
+        text: labelText,
+        color: "#1d4ed8",
+        size: "sm",
+        layer: "fingering",
+        measure: note.measureNumber,
+      };
+    },
+    [
+      notesByKey,
+      computeNoteLaneStaffSpaces,
+      measureLayouts,
+      svgMetrics.vbW,
+      svgMetrics.vbH,
+    ]
+  );
+
+  const handleAcceptSingleGhost = useCallback(
+    (sug: CelloFingeringSuggestion) => {
+      const item = buildAnnotationFromGhost(sug);
+      if (!item) return;
+      const cleaned = annotations.filter(
+        (existing) =>
+          !(
+            existing.type === "fingering" &&
+            existing.anchor?.measureIndex === sug.measureIndex &&
+            existing.anchor?.noteIndex === sug.noteIndex
+          )
+      );
+      commitAnnotations([...cleaned, item]);
+      setHoveredGhostNoteId(null);
+    },
+    [annotations, buildAnnotationFromGhost, commitAnnotations]
+  );
+
+  const handleAcceptAllGhosts = useCallback(() => {
+    if (unpinnedGhosts.length === 0) return;
+    const newItems: ScoreAnnotation[] = [];
+    for (const g of unpinnedGhosts) {
+      const built = buildAnnotationFromGhost(g);
+      if (built) newItems.push(built);
+    }
+    if (newItems.length > 0) {
+      commitAnnotations([...annotations, ...newItems]);
+      setHoveredGhostNoteId(null);
+    }
+  }, [annotations, unpinnedGhosts, buildAnnotationFromGhost, commitAnnotations]);
+
+  const handleSelectCelloPreset = (preset: CelloStylePresetId) => {
+    setCelloPreset(preset);
+    if (preset === "learned") {
+      setCelloWeights({ ...learnedWeights });
+    } else {
+      setCelloWeights({ ...CELLO_STYLE_PRESETS[preset].weights });
+    }
+  };
+
+  const handleLearnNow = useCallback(async () => {
+    const res = learnCelloProfileFromAnnotations(
+      extractedNotes,
+      annotations,
+      learnedWeights,
+      learnedSamplesCount
+    );
+    if (res.learnedNotesDelta === 0) {
+      setLearningFeedback(
+        "Pin at least one note-bound fingering (via Quick Gesture or clicking a ghost) first."
+      );
+      return;
+    }
+    setLearnedWeights(res.weights);
+    setLearnedSamplesCount(res.samplesCount);
+    setCelloWeights(res.weights);
+    setCelloPreset("learned");
+    await persistLearnedProfile(res.weights, res.samplesCount);
+    const details =
+      res.summary.length > 0 ? ` — ${res.summary.join("; ")}` : "";
+    setLearningFeedback(
+      `Adapted your profile from ${res.learnedNotesDelta} fingered ${
+        res.learnedNotesDelta === 1 ? "note" : "notes"
+      }${details}.`
+    );
+    window.setTimeout(() => setLearningFeedback(null), 5000);
+  }, [
+    extractedNotes,
+    annotations,
+    learnedWeights,
+    learnedSamplesCount,
+    persistLearnedProfile,
+  ]);
 
   const commentAnnotations = useMemo(
     () => visibleAnnotations.filter((a) => a.type === "comment"),
@@ -1852,6 +2376,23 @@ export function InteractiveScoreStage({
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
             )}
           </button>
+
+          {/* Cello Algorithmic Fingering Suggestions Toggle */}
+          {!isPianoInstrument && viewMode === "xml" && extractedNotes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowFingerSuggestions((s) => !s)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                showFingerSuggestions
+                  ? "bg-emerald-600 dark:bg-emerald-400 text-white dark:text-[#11100e] border-transparent"
+                  : "border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 hover:border-emerald-500"
+              }`}
+              title="Show algorithmic Cello fingering suggestions (tuned in fifths with extensions & thumb position)"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Suggest Fingerings
+            </button>
+          )}
         </div>
 
         {/* Right Controls: Live Markings Size Tuner (Practice + Edit!) & True Reflow Score Zoom */}
@@ -1969,6 +2510,25 @@ export function InteractiveScoreStage({
           setEdgePulse(null);
           setMetronomeOpen(false);
         }}
+      />
+
+      {/* Cello Algorithmic Fingering & Adaptive Learning Panel */}
+      <CelloFingeringPanel
+        isOpen={showFingerSuggestions && !isPianoInstrument}
+        activePreset={celloPreset}
+        weights={celloWeights}
+        learnedSamplesCount={learnedSamplesCount}
+        pinnedCount={pinnedCount}
+        ghostCount={unpinnedGhosts.length}
+        learningFeedback={learningFeedback}
+        onSelectPreset={handleSelectCelloPreset}
+        onChangeWeights={(nextW) => {
+          setCelloWeights(nextW);
+          setCelloPreset("learned");
+        }}
+        onAcceptAllGhosts={handleAcceptAllGhosts}
+        onLearnNow={handleLearnNow}
+        onClose={() => setShowFingerSuggestions(false)}
       />
 
       {/* Read-only Sandbox Banner (only shown when Edit Mode opened on read-only edition) */}
@@ -3069,6 +3629,114 @@ export function InteractiveScoreStage({
                   );
                 })}
 
+              {/* Pass 5: Interactive Ghost Cello Fingering Suggestions (click any ghost to pin & re-solve!) */}
+              {showFingerSuggestions &&
+                !isPianoInstrument &&
+                unpinnedGhosts.map((sug) => {
+                  const note = notesByKey.get(
+                    `${sug.measureIndex}:${sug.noteIndex}`
+                  );
+                  if (!note) return null;
+                  const laneSpaces = computeNoteLaneStaffSpaces(
+                    note,
+                    "fingering"
+                  );
+                  const gx = note.svgX;
+                  const gy = note.staffTop + laneSpaces * note.staffSpace;
+                  const isHov = hoveredGhostNoteId === sug.noteId;
+                  const label = sug.showStringHint
+                    ? `${sug.finger}·${sug.stringName}`
+                    : sug.finger;
+                  const fontSize = Math.max(11, 13.5 * markScale);
+                  const pillW = Math.max(18, label.length * fontSize * 0.68 + 8);
+                  const pillH = Math.max(16, fontSize + 5);
+
+                  return (
+                    <g
+                      key={`ghost-${sug.noteId}`}
+                      transform={`translate(${gx}, ${gy})`}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredGhostNoteId(sug.noteId)}
+                      onMouseLeave={() =>
+                        setHoveredGhostNoteId((prev) =>
+                          prev === sug.noteId ? null : prev
+                        )
+                      }
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        handleAcceptSingleGhost(sug);
+                      }}
+                    >
+                      <rect
+                        x={-pillW / 2}
+                        y={-pillH / 2}
+                        width={pillW}
+                        height={pillH}
+                        rx={5}
+                        fill={
+                          isHov
+                            ? "rgba(16, 185, 129, 0.28)"
+                            : "rgba(16, 185, 129, 0.12)"
+                        }
+                        stroke="#059669"
+                        strokeWidth={isHov ? 1.5 : 1}
+                        strokeDasharray={isHov ? undefined : "2.5 2"}
+                      />
+                      <text
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={isHov ? "#065f46" : "#047857"}
+                        fontSize={fontSize}
+                        fontWeight={700}
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                      >
+                        {label}
+                      </text>
+                    </g>
+                  );
+                })}
+
+              {/* Pass 6: Magnetic Notehead Target Ring while hovering in Quick Gesture mode */}
+              {editorActive &&
+                activeTool === "gesture" &&
+                !gestureDrag &&
+                hoveredSnapNote && (
+                  <g
+                    transform={`translate(${hoveredSnapNote.svgX}, ${hoveredSnapNote.svgY})`}
+                    className="pointer-events-none"
+                  >
+                    <circle
+                      r={13}
+                      fill="rgba(212, 175, 106, 0.18)"
+                      stroke="#9a7432"
+                      strokeWidth={1.6}
+                      strokeDasharray="3 2"
+                    />
+                    <g transform="translate(0, 22)">
+                      <rect
+                        x={-30}
+                        y={-9}
+                        width={60}
+                        height={17}
+                        rx={5}
+                        fill="#1a1816"
+                        fillOpacity={0.9}
+                      />
+                      <text
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill="#d4af6a"
+                        fontSize={9}
+                        fontWeight={700}
+                        fontFamily="ui-monospace, monospace"
+                      >
+                        {hoveredSnapNote.pitchName} · m.
+                        {hoveredSnapNote.measureNumber}
+                      </text>
+                    </g>
+                  </g>
+                )}
+
               {/* Live preview of Freehand / Highlighter stroke */}
               {activeStrokePoints && activeStrokePoints.length > 0 && (
                 <path
@@ -3233,6 +3901,42 @@ export function InteractiveScoreStage({
                 </g>
               )}
             </svg>
+
+            {/* Floating Ghost Fingering Rationale Tooltip */}
+            {showFingerSuggestions &&
+              hoveredGhostNoteId &&
+              (() => {
+                const sug = unpinnedGhosts.find(
+                  (s) => s.noteId === hoveredGhostNoteId
+                );
+                const note = sug
+                  ? notesByKey.get(`${sug.measureIndex}:${sug.noteIndex}`)
+                  : null;
+                if (!sug || !note) return null;
+                const laneSpaces = computeNoteLaneStaffSpaces(
+                  note,
+                  "fingering"
+                );
+                const gy = note.staffTop + laneSpaces * note.staffSpace;
+                return (
+                  <div
+                    style={{
+                      left: `${Math.min(80, Math.max(20, (note.svgX / vbW) * 100))}%`,
+                      top: `${Math.max(4, (gy / vbH) * 100)}%`,
+                    }}
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-[calc(100%+14px)] z-50 px-3 py-2 rounded-xl bg-[#1a1816] text-[#f3efe6] text-[11px] shadow-xl border border-emerald-500/50 whitespace-nowrap"
+                  >
+                    <div className="font-mono font-bold text-emerald-300">
+                      {note.pitchName} → Finger {sug.finger} ({sug.stringName}{" "}
+                      string · {sug.positionLabel})
+                    </div>
+                    <div className="text-stone-300">{sug.rationale}</div>
+                    <div className="text-[10px] text-[#d4af6a] mt-0.5">
+                      Click ghost badge to pin &amp; re-solve surrounding notes
+                    </div>
+                  </div>
+                );
+              })()}
 
             {/* Hover-in-Score Floating Dictionary & Tempo Metronome Pop-up Card! */}
             {!editorActive && hoveredHotspot && (

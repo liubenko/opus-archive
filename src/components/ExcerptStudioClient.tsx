@@ -40,6 +40,12 @@ import {
   type ScoreAnnotation,
   type TermOccurrenceWithWork,
 } from "@/lib/excerpts";
+import {
+  DEFAULT_CELLO_WEIGHTS,
+  learnCelloProfileFromAnnotations,
+  parseCelloWeights,
+  type ExtractedScoreNote,
+} from "@/lib/cello-fingering";
 import { InteractiveScoreStage } from "./InteractiveScoreStage";
 import { MusicTermText, TermPillBar, TermStudyPopup } from "./MusicTermText";
 
@@ -163,6 +169,9 @@ export function ExcerptStudioClient({
 
   // Shared term popup for analysis prose
   const [popupTerm, setPopupTerm] = useState<MusicTerm | null>(null);
+  const [extractedScoreNotes, setExtractedScoreNotes] = useState<
+    ExtractedScoreNote[]
+  >([]);
 
   // Fetch session & also load user's private editions from Supabase
   useEffect(() => {
@@ -290,6 +299,43 @@ export function ExcerptStudioClient({
       }
       setDirty(false);
       setIsEditingMeta(false);
+
+      // Silently adapt user's personal Cello fingering profile from any note-bound fingerings saved
+      if (userId && extractedScoreNotes.length > 0) {
+        try {
+          const { data: prof } = await supabase
+            .from("user_fingering_profiles")
+            .select("weights, samples_count")
+            .eq("user_id", userId)
+            .eq("instrument_slug", "cello")
+            .maybeSingle();
+          const curW = prof
+            ? parseCelloWeights(prof.weights)
+            : DEFAULT_CELLO_WEIGHTS;
+          const curSamples = prof?.samples_count ?? 0;
+          const learned = learnCelloProfileFromAnnotations(
+            extractedScoreNotes,
+            draftAnnotations,
+            curW,
+            curSamples
+          );
+          if (learned.learnedNotesDelta > 0) {
+            await supabase.from("user_fingering_profiles").upsert(
+              {
+                user_id: userId,
+                instrument_slug: "cello",
+                weights: learned.weights as unknown as Json,
+                samples_count: learned.samplesCount,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id,instrument_slug" }
+            );
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
       setStatusMessage("Edition saved.");
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err) {
@@ -760,6 +806,8 @@ export function ExcerptStudioClient({
           excerptSlug={excerpt.slug}
           instrumentFamily={instrumentFamily}
           instrumentSlug={instrumentSlug}
+          userId={userId}
+          onExtractedNotesChange={setExtractedScoreNotes}
           onOpenFullTermPopup={(term) => setPopupTerm(term)}
         />
 

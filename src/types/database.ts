@@ -1557,6 +1557,33 @@ export type Database = {
           },
         ];
       };
+      user_fingering_profiles: {
+        Row: {
+          id: number;
+          instrument_slug: string;
+          samples_count: number;
+          updated_at: string;
+          user_id: string;
+          weights: Json;
+        };
+        Insert: {
+          id?: never;
+          instrument_slug?: string;
+          samples_count?: number;
+          updated_at?: string;
+          user_id: string;
+          weights?: Json;
+        };
+        Update: {
+          id?: never;
+          instrument_slug?: string;
+          samples_count?: number;
+          updated_at?: string;
+          user_id?: string;
+          weights?: Json;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1623,6 +1650,8 @@ export type ExcerptEdition =
   Database["public"]["Tables"]["excerpt_editions"]["Row"];
 export type WorkTermOccurrence =
   Database["public"]["Tables"]["work_term_occurrences"]["Row"];
+export type UserFingeringProfile =
+  Database["public"]["Tables"]["user_fingering_profiles"]["Row"];
 export type ComposerRelation =
   Database["public"]["Tables"]["composer_relations"]["Row"];
 export type SiteSettings =

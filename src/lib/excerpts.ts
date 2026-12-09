@@ -35,6 +35,10 @@ export interface ScoreAnchor {
   relX: number;
   /** Vertical offset in staff-spaces from top staff line (0 = top line, 4 = bottom line, negative = above staff) */
   staffSpacesY: number;
+  /** Optional 0-based index of the specific sounded note inside this measure (for note-bound gestures & fingering solver!) */
+  noteIndex?: number;
+  /** Optional MIDI pitch of the bound note (e.g. 60 = C4) */
+  midi?: number;
 }
 
 export interface ScoreAnnotation {
