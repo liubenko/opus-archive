@@ -1175,14 +1175,24 @@ export function InteractiveScoreStage({
           anchor2,
         };
       } else {
-        // Apex handle: compute perpendicular/vertical curveHeight directly in staff-spaces!
+        // Apex handle: full 2D control — drag vertically for curve radius and horizontally to shift peak center!
+        const midX = (p1.x + p2.x) / 2;
         const midY = (p1.y + p2.y) / 2;
+        const dxSpan = p2.x - p1.x;
+        const dySpan = p2.y - p1.y;
         const ss = p1.measureLayout?.staffSpace ?? averageStaffSpace;
-        const rawCurve = (pt.svgY - midY) / ss;
+        const rawShift = Math.abs(dxSpan) > 12 ? (pt.svgX - midX) / dxSpan : 0;
+        const clampedShift = Math.max(
+          -0.45,
+          Math.min(0.45, Math.round(rawShift * 100) / 100)
+        );
+        const chordYAtShift = midY + clampedShift * dySpan;
+        const rawCurve = (pt.svgY - chordYAtShift) / ss;
         const clamped = Math.max(-7, Math.min(7, Math.round(rawCurve * 20) / 20));
         updated = {
           ...orig,
           curveHeight: clamped,
+          curveShift: clampedShift,
           flip: clamped > 0,
         };
       }
@@ -1516,24 +1526,29 @@ export function InteractiveScoreStage({
   );
   const { vbW, vbH } = svgMetrics;
 
-  // Compute slur geometry (including true peak point for interactive Apex Handle!)
+  // Compute slur geometry (including true 2D peak point for interactive Apex Handle!)
   const computeSlurMetrics = (
     x1: number,
     y1: number,
     x2: number,
     y2: number,
     curveSpaces: number,
-    ss: number
+    ss: number,
+    curveShift = 0
   ) => {
     const midX = (x1 + x2) / 2;
     const midY = (y1 + y2) / 2;
+    const dxSpan = x2 - x1;
+    const dySpan = y2 - y1;
+    const baseApexX = midX + curveShift * dxSpan;
+    const baseApexY = midY + curveShift * dySpan;
     const peakOffset = curveSpaces * ss;
-    // Quadratic Bézier control point is 2x peak offset so curve apex at t=0.5 passes directly through (midX, midY + peakOffset)!
-    const ctrlX = midX;
-    const ctrlY = midY + peakOffset * 2;
-    const apexX = midX;
-    const apexY = midY + peakOffset;
-    return { ctrlX, ctrlY, apexX, apexY };
+    const apexX = baseApexX;
+    const apexY = baseApexY + peakOffset;
+    // Quadratic Bézier control point C = Mid + 2*(Apex - Mid) so B(0.5) passes directly through (apexX, apexY)
+    const ctrlX = midX + 2 * (apexX - midX);
+    const ctrlY = midY + 2 * (apexY - midY);
+    return { ctrlX, ctrlY, apexX, apexY, baseApexX, baseApexY };
   };
 
   const renderShapeSvg = (
@@ -1543,7 +1558,8 @@ export function InteractiveScoreStage({
     color: string,
     sw: number,
     curveHeight?: number,
-    flip?: boolean
+    flip?: boolean,
+    curveShift = 0
   ) => {
     const ss = p1.measureLayout?.staffSpace ?? averageStaffSpace;
     const effSw = Math.max(1.8, sw * Math.sqrt(markScale));
@@ -1561,8 +1577,8 @@ export function InteractiveScoreStage({
       if (!sameSystem && p1.measureLayout && p2.measureLayout) {
         const endSys1X = p1.measureLayout.staveRight;
         const startSys2X = p2.measureLayout.noteStartX - ss;
-        const m1 = computeSlurMetrics(p1.x, p1.y, endSys1X, p1.y, curve * 0.7, ss);
-        const m2 = computeSlurMetrics(startSys2X, p2.y, p2.x, p2.y, curve * 0.7, ss);
+        const m1 = computeSlurMetrics(p1.x, p1.y, endSys1X, p1.y, curve * 0.7, ss, 0);
+        const m2 = computeSlurMetrics(startSys2X, p2.y, p2.x, p2.y, curve * 0.7, ss, 0);
         return (
           <g fill="none" stroke={color} strokeWidth={effSw} strokeLinecap="round">
             <path d={`M ${p1.x} ${p1.y} Q ${m1.ctrlX} ${m1.ctrlY} ${endSys1X} ${p1.y}`} />
@@ -1571,7 +1587,15 @@ export function InteractiveScoreStage({
         );
       }
 
-      const { ctrlX, ctrlY } = computeSlurMetrics(p1.x, p1.y, p2.x, p2.y, curve, ss);
+      const { ctrlX, ctrlY } = computeSlurMetrics(
+        p1.x,
+        p1.y,
+        p2.x,
+        p2.y,
+        curve,
+        ss,
+        curveShift
+      );
       return (
         <path
           d={`M ${p1.x} ${p1.y} Q ${ctrlX} ${ctrlY} ${p2.x} ${p2.y}`}
@@ -2390,7 +2414,7 @@ export function InteractiveScoreStage({
 
               {selectedAnnotation.type === "slur" && (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-stone-700 dark:text-stone-200">
-                  <span>Curve Radius:</span>
+                  <span>Curve:</span>
                   <input
                     type="range"
                     min={-6.5}
@@ -2404,9 +2428,9 @@ export function InteractiveScoreStage({
                       const val = Number(e.target.value);
                       updateSelected({ curveHeight: val, flip: val > 0 });
                     }}
-                    className="w-28 accent-[#9a7432] dark:accent-[#d4af6a] cursor-pointer"
+                    className="w-24 accent-[#9a7432] dark:accent-[#d4af6a] cursor-pointer"
                   />
-                  <span className="font-mono text-[11px] w-14">
+                  <span className="font-mono text-[11px] w-12">
                     {(selectedAnnotation.curveHeight ??
                       (selectedAnnotation.flip ? 2.2 : -2.2)) <= 0
                       ? `⌒ ${Math.abs(
@@ -2418,8 +2442,29 @@ export function InteractiveScoreStage({
                           (selectedAnnotation.flip ? 2.2 : -2.2)
                         ).toFixed(1)}`}
                   </span>
+                  <span>Center:</span>
+                  <input
+                    type="range"
+                    min={-0.45}
+                    max={0.45}
+                    step={0.02}
+                    value={selectedAnnotation.curveShift ?? 0}
+                    onChange={(e) =>
+                      updateSelected({ curveShift: Number(e.target.value) })
+                    }
+                    className="w-20 accent-[#9a7432] dark:accent-[#d4af6a] cursor-pointer"
+                  />
+                  {(selectedAnnotation.curveShift ?? 0) !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => updateSelected({ curveShift: 0 })}
+                      className="px-1.5 py-0.5 rounded bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-[10px] font-medium cursor-pointer"
+                    >
+                      Center
+                    </button>
+                  )}
                   <span className="text-[11px] text-stone-500 dark:text-stone-400">
-                    (or drag the gold diamond on the score)
+                    (drag gold diamond in any direction)
                   </span>
                 </div>
               )}
@@ -2697,7 +2742,15 @@ export function InteractiveScoreStage({
                         : -2.2;
                   const slurMetrics =
                     ann.type === "slur"
-                      ? computeSlurMetrics(p1.x, p1.y, p2.x, p2.y, curve, ss)
+                      ? computeSlurMetrics(
+                          p1.x,
+                          p1.y,
+                          p2.x,
+                          p2.y,
+                          curve,
+                          ss,
+                          ann.curveShift ?? 0
+                        )
                       : null;
 
                   return (
@@ -2731,19 +2784,20 @@ export function InteractiveScoreStage({
                           defaultColorForAnnotation(ann),
                           ann.strokeWidth ?? 2.4,
                           ann.curveHeight,
-                          ann.flip
+                          ann.flip,
+                          ann.curveShift ?? 0
                         )}
                       </g>
 
-                      {/* Interactive 3-Point Slur Handles (Start, End, Gold Apex Curve Tuner!) */}
+                      {/* Interactive 3-Point Slur Handles (Start, End, Gold 2D Apex Curve Tuner!) */}
                       {editorActive &&
                         isSel &&
                         ann.type === "slur" &&
                         slurMetrics && (
                           <g>
                             <line
-                              x1={(p1.x + p2.x) / 2}
-                              y1={(p1.y + p2.y) / 2}
+                              x1={slurMetrics.baseApexX}
+                              y1={slurMetrics.baseApexY}
                               x2={slurMetrics.apexX}
                               y2={slurMetrics.apexY}
                               stroke="#d97706"
@@ -2788,10 +2842,10 @@ export function InteractiveScoreStage({
                                 });
                               }}
                             />
-                            {/* Gold Apex Curve Radius Diamond */}
+                            {/* Gold Apex Curve Radius & Center Shift Diamond */}
                             <g
                               transform={`translate(${slurMetrics.apexX}, ${slurMetrics.apexY})`}
-                              className="cursor-ns-resize"
+                              className="cursor-move"
                               onPointerDown={(e) => {
                                 e.stopPropagation();
                                 setDraggingSlurHandle({

@@ -61,6 +61,8 @@ export interface ScoreAnnotation {
   strokeWidth?: number;
   /** Slur arch curvature in staff-spaces (negative = curves above ⌒, positive = curves below ∪) */
   curveHeight?: number;
+  /** Horizontal shift of the slur peak along the span (-0.45..+0.45, 0 = centered) */
+  curveShift?: number;
   /** Legacy flip boolean kept for backward compatibility */
   flip?: boolean;
   layer?: AnnotationLayer;
