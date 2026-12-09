@@ -58,7 +58,10 @@ import {
   isTempoMarkingText,
   type TempoSuggestion,
 } from "@/lib/metronome";
-import { PracticeMetronomeBar } from "./PracticeMetronomeBar";
+import {
+  PracticeMetronomeBar,
+  type ScoreVisualPulse,
+} from "./PracticeMetronomeBar";
 
 type EditorTool =
   | "gesture"
@@ -383,6 +386,31 @@ export function InteractiveScoreStage({
   );
   const [activeTempoSuggestion, setActiveTempoSuggestion] =
     useState<TempoSuggestion | null>(defaultExcerptTempo);
+  const [edgeFlashEnabled, setEdgeFlashEnabled] = useState<boolean>(true);
+  const [edgeFlashIntensity, setEdgeFlashIntensity] = useState<
+    "subtle" | "vivid"
+  >("subtle");
+  const [edgePulse, setEdgePulse] = useState<ScoreVisualPulse | null>(null);
+  const edgePulseTimerRef = useRef<number | null>(null);
+
+  const handleVisualPulse = useCallback((pulse: ScoreVisualPulse) => {
+    setEdgePulse(pulse);
+    if (edgePulseTimerRef.current !== null) {
+      window.clearTimeout(edgePulseTimerRef.current);
+    }
+    edgePulseTimerRef.current = window.setTimeout(() => {
+      setEdgePulse(null);
+      edgePulseTimerRef.current = null;
+    }, 175);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (edgePulseTimerRef.current !== null) {
+        window.clearTimeout(edgePulseTimerRef.current);
+      }
+    };
+  }, []);
 
   // Layer visibility toggles
   const [visibleLayers, setVisibleLayers] = useState<
@@ -1921,18 +1949,24 @@ export function InteractiveScoreStage({
         </div>
       )}
 
-      {/* Docked Practice Metronome Strip */}
+      {/* Docked Practice Metronome, Drills & Tuner/Drone Strip */}
       <PracticeMetronomeBar
         isOpen={metronomeOpen}
         bpm={metronomeBpm}
         beatsPerBar={metronomeBeats}
         isPlaying={metronomePlaying}
         suggestion={activeTempoSuggestion}
+        edgeFlashEnabled={edgeFlashEnabled}
+        edgeFlashIntensity={edgeFlashIntensity}
         onChangeBpm={setMetronomeBpm}
         onChangeBeatsPerBar={setMetronomeBeats}
         onTogglePlay={() => setMetronomePlaying((p) => !p)}
+        onToggleEdgeFlash={() => setEdgeFlashEnabled((e) => !e)}
+        onChangeEdgeFlashIntensity={setEdgeFlashIntensity}
+        onVisualPulse={handleVisualPulse}
         onClose={() => {
           setMetronomePlaying(false);
+          setEdgePulse(null);
           setMetronomeOpen(false);
         }}
       />
@@ -2503,11 +2537,38 @@ export function InteractiveScoreStage({
         </div>
       )}
 
-      {/* Responsive Reflow Score Paper Surface */}
+      {/* Responsive Reflow Score Paper Surface (with forScore-style Blinking Edges!) */}
       <div
         ref={paperWrapRef}
-        className="rounded-2xl border border-stone-200 dark:border-stone-700/80 bg-[#fffdf9] shadow-sm p-3 sm:p-5 overflow-visible"
+        className="relative rounded-2xl border border-stone-200 dark:border-stone-700/80 bg-[#fffdf9] shadow-sm p-3 sm:p-5 overflow-visible"
       >
+        {/* Blinking Score Edges Visual Metronome Overlay (zero layout shift, works in silent mode!) */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 rounded-2xl z-30 transition-opacity ${
+            edgePulse ? "opacity-100 duration-75" : "opacity-0 duration-200"
+          }`}
+          style={
+            edgePulse
+              ? (() => {
+                  const vivid = edgePulse.intensity === "vivid";
+                  const rgb = edgePulse.isSilentBar
+                    ? "56, 189, 248" // sky blue on silent bar visual pulse
+                    : edgePulse.isDownbeat
+                      ? "212, 175, 106" // warm conservatory gold on Beat 1
+                      : "52, 211, 153"; // crisp emerald on beats 2..N
+                  const borderPx = vivid ? 6 : 3.5;
+                  const insetBlur = vivid ? 34 : 20;
+                  const outerBlur = vivid ? 30 : 16;
+                  const innerAlpha = vivid ? 0.52 : 0.28;
+                  const outerAlpha = vivid ? 0.62 : 0.34;
+                  return {
+                    boxShadow: `inset 0 0 0 ${borderPx}px rgba(${rgb}, 0.92), inset 0 0 ${insetBlur}px rgba(${rgb}, ${innerAlpha}), 0 0 ${outerBlur}px rgba(${rgb}, ${outerAlpha})`,
+                  };
+                })()
+              : undefined
+          }
+        />
         {!hasXml && !hasImage ? (
           <div className="p-12 text-center space-y-2 text-stone-600">
             <FileMusic className="w-10 h-10 mx-auto text-stone-400" />
