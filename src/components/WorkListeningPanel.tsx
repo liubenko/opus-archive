@@ -191,6 +191,10 @@ export function WorkListeningPanel({
   const ytHref =
     youtubeUrl ||
     `https://www.youtube.com/results?search_query=${encodedQuery}`;
+  const workYtId = extractYouTubeId(youtubeUrl);
+  const ytMusicHref = workYtId
+    ? `https://music.youtube.com/watch?v=${workYtId}`
+    : `https://music.youtube.com/search?q=${encodedQuery}`;
   const spotifyHref =
     spotifyUrl || `https://open.spotify.com/search/${encodedQuery}`;
   const appleHref =
@@ -632,8 +636,8 @@ export function WorkListeningPanel({
       ) : null}
 
       {/* Quick Platform Buttons (play inline if curated embed exists, or search externally) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        {extractYouTubeId(youtubeUrl) ? (
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        {workYtId ? (
           <button
             type="button"
             onClick={() => openWorkDefaultInPlayer("youtube")}
@@ -659,6 +663,19 @@ export function WorkListeningPanel({
             <ExternalLink className="w-3.5 h-3.5 opacity-60" />
           </a>
         )}
+
+        <a
+          href={ytMusicHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-rose-500/60 dark:hover:border-rose-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-rose-600" />
+            {workYtId ? "Open YT Music" : "Search YT Music"}
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 opacity-60" />
+        </a>
 
         {toSpotifyEmbedUrl(spotifyUrl) ? (
           <button
@@ -726,7 +743,8 @@ export function WorkListeningPanel({
             {recordings.map((rec) => {
               const dur = formatRecordingDuration(rec.duration_seconds);
               const isCurrent = activePlayer?.id === `rec-${rec.id}`;
-              const hasYt = Boolean(extractYouTubeId(rec.youtube_url));
+              const recYtId = extractYouTubeId(rec.youtube_url);
+              const hasYt = Boolean(recYtId);
               const hasApple = Boolean(toAppleMusicEmbedUrl(rec.apple_music_url));
               const hasSpotify = Boolean(toSpotifyEmbedUrl(rec.spotify_url));
               const canPlayInline = hasYt || hasApple || hasSpotify;
@@ -820,6 +838,19 @@ export function WorkListeningPanel({
                         <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
                         YouTube
                       </button>
+                    )}
+                    {recYtId && (
+                      <a
+                        href={`https://music.youtube.com/watch?v=${recYtId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open this recording in YouTube Music"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-rose-500 transition-colors"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                        YT Music
+                        <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                      </a>
                     )}
                     {hasApple && (
                       <button
