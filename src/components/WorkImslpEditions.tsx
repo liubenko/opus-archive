@@ -19,9 +19,11 @@ import {
   Lock,
   Sparkles,
   ThumbsUp,
+  Eye,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { ScoreFile, ScoreLayer } from "@/types/database";
+import { ScorePdfPreviewModal } from "@/components/ScorePdfPreviewModal";
 
 interface ParsedImslpFile {
   blockIndex: number;
@@ -188,10 +190,12 @@ export function WorkImslpEditions({
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [indexingParts, setIndexingParts] = useState(false);
 
-  // Client-side local PDF matcher (never uploads the PDF)
+  // Client-side local PDF matcher & live overlay preview modal
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [matchingPdf, setMatchingPdf] = useState(false);
   const [localMatch, setLocalMatch] = useState<LocalMatchSummary | null>(null);
+  const [selectedLocalPdf, setSelectedLocalPdf] = useState<File | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   // Quick "Create Layer" inline form
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -384,6 +388,7 @@ export function WorkImslpEditions({
     if (!file) return;
     setMatchingPdf(true);
     setLocalMatch(null);
+    setSelectedLocalPdf(file);
     try {
       const sha256 = await computeFileSha256Hex(file);
       const imslpMatch = file.name.match(/IMSLP\d{4,}/i);
@@ -562,6 +567,15 @@ export function WorkImslpEditions({
           />
           <button
             type="button"
+            onClick={() => setPreviewOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] hover:bg-[#826026] text-xs font-medium text-white transition-colors cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Preview on Local PDF
+          </button>
+
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={matchingPdf}
             title="Hashes your local PDF in-browser (zero upload) to find matching bowing/fingering overlays"
@@ -681,13 +695,23 @@ export function WorkImslpEditions({
             <span className="font-semibold text-stone-900 dark:text-stone-100">
               Local PDF Fingerprint Check: <span className="font-mono text-[11px]">{localMatch.fileName}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => setLocalMatch(null)}
-              className="text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
-            >
-              Close
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-medium cursor-pointer"
+              >
+                <Eye className="w-3 h-3" />
+                Open Live Overlay Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocalMatch(null)}
+                className="text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
           {localMatch.matched && localMatch.matchedFile ? (
             <p className="text-emerald-800 dark:text-emerald-300">
@@ -1278,6 +1302,19 @@ export function WorkImslpEditions({
           </ul>
         </div>
       )}
+      <ScorePdfPreviewModal
+        isOpen={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        workId={workId}
+        initialFile={selectedLocalPdf}
+        layers={layers}
+        scoreFiles={scoreFiles}
+        userId={userId}
+        accessToken={accessToken}
+        onLayersUpdated={() => {
+          refreshBackboneData(accessToken);
+        }}
+      />
     </section>
   );
 }
