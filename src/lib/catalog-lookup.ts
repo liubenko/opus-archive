@@ -5,6 +5,10 @@ import {
   mapWorkGenre,
   transliterateCyrillic,
 } from "../../scripts/lib/dedup.mjs";
+import {
+  doesWikiArticleMatchWork,
+  trimToCompleteSentence,
+} from "./program-note-validator";
 
 const UA =
   "OpusArchive/2.0 (https://github.com/liubenko/opus-archive; classical catalog enrichment)";
@@ -1610,12 +1614,15 @@ export async function lookupWorkCandidates(
   const matchedWikiWork = wikiSummaries.find(
     (s) =>
       s.extract &&
-      /concerto|symphony|sonata|quartet|opera|composed|premiered|music|suite|piece|opus|orchestra|концерт|симфоні|соната|квартет|опера|сюїта|твір|композитор/i.test(
-        s.extract
-      )
+      doesWikiArticleMatchWork({
+        articleTitle: s.title,
+        extract: s.extract,
+        workTitle: workQuery,
+        composerName: composerQuery,
+      })
   );
   if (matchedWikiWork?.extract) {
-    wikiDesc = matchedWikiWork.extract.slice(0, 650);
+    wikiDesc = trimToCompleteSentence(matchedWikiWork.extract, 620);
     wikiPageUrl = matchedWikiWork.content_urls?.desktop?.page || null;
     wikiBadge = wikiSourceBadge(matchedWikiWork.wikiLang);
     const ym = matchedWikiWork.extract.match(
@@ -2650,7 +2657,7 @@ export async function lookupVenueCandidates(
       website_url: website,
       calendar_url: calendarUrl || website,
       photo_url: sum.thumbnail?.source || wd?.commonsImg || null,
-      short_bio: sum.extract.slice(0, 420),
+      short_bio: trimToCompleteSentence(sum.extract, 420),
       wikidata_qid: sum.wikibase_item || null,
       source_url: sum.content_urls?.desktop?.page || website || null,
       sources,

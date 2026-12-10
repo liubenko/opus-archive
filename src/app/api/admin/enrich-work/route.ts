@@ -9,6 +9,10 @@ import {
   lookupWorkCandidates,
   normalizeAndOrderMovements,
 } from "@/lib/catalog-lookup";
+import {
+  isComposerBioOrOverview,
+  trimToCompleteSentence,
+} from "@/lib/program-note-validator";
 import { extractCatalog, extractKey } from "../../../../../scripts/lib/dedup.mjs";
 
 export const dynamic = "force-dynamic";
@@ -161,10 +165,21 @@ export async function POST(request: Request) {
   }
 
   if (!workRow.description) {
-    const desc = top?.description || null;
-    if (desc) {
-      patch.description = desc;
-      updatedFields.push("Program Note");
+    const rawDesc = top?.description || null;
+    if (rawDesc && !isComposerBioOrOverview(rawDesc, null, composerName)) {
+      const cleanDesc = trimToCompleteSentence(rawDesc, 620);
+      // Guard: never write a description already used on another work by the same composer
+      const { data: dupCheck } = await client
+        .from("works")
+        .select("id")
+        .eq("composer_id", workRow.composer_id)
+        .neq("id", workRow.id)
+        .eq("description", cleanDesc)
+        .limit(1);
+      if (!dupCheck || dupCheck.length === 0) {
+        patch.description = cleanDesc;
+        updatedFields.push("Program Note");
+      }
     }
   }
 

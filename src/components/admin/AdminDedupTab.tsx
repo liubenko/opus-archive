@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   FileMusic,
   Clock,
+  BookOpen,
+  Trash2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { DuplicateGroup } from "@/lib/work-dedup";
@@ -25,8 +27,45 @@ interface ScanResponse {
   borderline: DuplicateGroup[];
 }
 
+interface NoteAuditResponse {
+  totalWithNotes: number;
+  duplicateGroups: Array<{
+    key: string;
+    composerId: number;
+    composerName: string;
+    description: string;
+    works: Array<{
+      id: number;
+      slug: string | null;
+      title: string;
+      catalog_display: string | null;
+    }>;
+  }>;
+  bioLeaks: Array<{
+    id: number;
+    slug: string | null;
+    composer_name: string;
+    title: string;
+    catalog_display: string | null;
+    description: string;
+  }>;
+  truncated: Array<{
+    id: number;
+    slug: string | null;
+    composer_name: string;
+    title: string;
+    catalog_display: string | null;
+    description: string;
+    suggestedTrim: string;
+  }>;
+}
+
 export function AdminDedupTab() {
+  const [section, setSection] = useState<"duplicates" | "notes">("duplicates");
   const [scan, setScan] = useState<ScanResponse | null>(null);
+  const [noteAudit, setNoteAudit] = useState<NoteAuditResponse | null>(null);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [noteActionBusy, setNoteActionBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [tierView, setTierView] = useState<"high" | "borderline">("high");
   const [mergingKey, setMergingKey] = useState<string | null>(null);
@@ -66,9 +105,64 @@ export function AdminDedupTab() {
     }
   }, []);
 
+  const runNoteAudit = useCallback(async () => {
+    setNotesLoading(true);
+    setErrorMsg(null);
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess.session?.access_token;
+      if (!token) return;
+      const res = await fetch("/api/admin/audit-notes", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = (await res.json()) as NoteAuditResponse & { error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || "Failed to audit program notes.");
+        return;
+      }
+      setNoteAudit(json);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     runScan();
-  }, [runScan]);
+    runNoteAudit();
+  }, [runScan, runNoteAudit]);
+
+  async function handleNoteAction(
+    key: string,
+    action: "clear" | "trim",
+    workIds: number[],
+    label: string
+  ) {
+    setNoteActionBusy(key);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess.session?.access_token;
+      if (!token) return;
+      const res = await fetch("/api/admin/audit-notes", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action, workIds }),
+      });
+      const json = (await res.json()) as { updated?: number; error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || "Action failed.");
+        return;
+      }
+      setStatusMsg(`${label} (${json.updated ?? workIds.length} work(s) updated).`);
+      await runNoteAudit();
+    } finally {
+      setNoteActionBusy(null);
+    }
+  }
 
   async function handleMergeGroup(group: DuplicateGroup) {
     setMergingKey(group.groupKey);
@@ -192,49 +286,41 @@ export function AdminDedupTab() {
     tierView === "high" ? scan?.highConfidence ?? [] : scan?.borderline ?? []
   ).filter((g) => !dismissed.has(g.groupKey));
 
+  const noteIssueCount =
+    (noteAudit?.duplicateGroups.length ?? 0) +
+    (noteAudit?.bioLeaks.length ?? 0) +
+    (noteAudit?.truncated.length ?? 0);
+
   return (
     <div className="space-y-5">
-      {/* Header Bar */}
-      <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
-            <GitMerge className="w-5 h-5 text-[#9a7432] dark:text-[#d4af6a]" />
-            Catalog Duplicate Cleaner
-          </h2>
-          <p className="text-xs text-stone-500 dark:text-stone-400">
-            Safely merges duplicate works while preserving IMSLP links,
-            durations, movements, recordings, orchestral excerpts, and user
-            repertoire/program references. Protects multi-piece opus sets (No. 1
-            vs No. 2) and arrangements.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {scan && scan.highConfidence.length > 0 && (
-            <button
-              type="button"
-              disabled={batchBusy || loading}
-              onClick={handleBatchMergeHigh}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
-            >
-              {batchBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              Merge All High-Confidence ({scan.highConfidence.length})
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={loading}
-            onClick={runScan}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Rescan Catalog
-          </button>
-        </div>
+      {/* Sub-mode Toggle: Work Duplicates vs Program Notes Audit */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setSection("duplicates")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+            section === "duplicates"
+              ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+              : "bg-white dark:bg-[#191714] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300"
+          }`}
+        >
+          <GitMerge className="w-3.5 h-3.5" />
+          Work Duplicates
+          {scan ? ` (${scan.highConfidenceCount + scan.borderlineCount})` : ""}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection("notes")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+            section === "notes"
+              ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+              : "bg-white dark:bg-[#191714] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300"
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          Program Notes Audit
+          {noteAudit ? ` (${noteIssueCount})` : ""}
+        </button>
       </div>
 
       {/* Status & Error Banners */}
@@ -250,6 +336,285 @@ export function AdminDedupTab() {
           {errorMsg}
         </div>
       )}
+
+      {section === "notes" ? (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
+                <BookOpen className="w-5 h-5 text-[#9a7432] dark:text-[#d4af6a]" />
+                Program Notes Audit
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Flags duplicated descriptions across works, composer bios
+                leaked into work notes, and mid-word truncated notes (
+                {noteAudit
+                  ? `${noteAudit.totalWithNotes.toLocaleString()} works with notes`
+                  : "scanning..."}
+                ).
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={notesLoading}
+              onClick={runNoteAudit}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${notesLoading ? "animate-spin" : ""}`}
+              />
+              Re-audit Notes
+            </button>
+          </div>
+
+          {notesLoading && !noteAudit ? (
+            <div className="py-12 text-center text-xs text-stone-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-[#9a7432]" />
+              Auditing program notes...
+            </div>
+          ) : noteAudit && noteIssueCount === 0 ? (
+            <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-10 text-center space-y-2">
+              <Check className="w-7 h-7 text-emerald-600 mx-auto" />
+              <p className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                All program notes look clean!
+              </p>
+            </div>
+          ) : (
+            noteAudit && (
+              <div className="space-y-5">
+                {/* Bio / Overview Leaks */}
+                {noteAudit.bioLeaks.length > 0 && (
+                  <div className="bg-white dark:bg-[#191714] rounded-2xl border border-red-200/80 dark:border-red-900/60 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                        Composer Bio / Overview Leaks ({noteAudit.bioLeaks.length})
+                      </h3>
+                      <button
+                        type="button"
+                        disabled={noteActionBusy === "clear-bios"}
+                        onClick={() =>
+                          handleNoteAction(
+                            "clear-bios",
+                            "clear",
+                            noteAudit.bioLeaks.map((b) => b.id),
+                            "Cleared leaked bio notes"
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Clear All ({noteAudit.bioLeaks.length})
+                      </button>
+                    </div>
+                    <div className="divide-y divide-stone-100 dark:divide-stone-800 text-xs">
+                      {noteAudit.bioLeaks.map((b) => (
+                        <div key={b.id} className="py-2 flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-stone-900 dark:text-stone-100">
+                              {b.composer_name} — {b.title}
+                            </p>
+                            <p className="text-stone-500 dark:text-stone-400 line-clamp-2">
+                              {b.description}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleNoteAction(
+                                `bio-${b.id}`,
+                                "clear",
+                                [b.id],
+                                `Cleared bio note on "${b.title}"`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 shrink-0 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Truncated Notes */}
+                {noteAudit.truncated.length > 0 && (
+                  <div className="bg-white dark:bg-[#191714] rounded-2xl border border-amber-200/80 dark:border-amber-900/60 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                        Truncated Descriptions ({noteAudit.truncated.length})
+                      </h3>
+                      <button
+                        type="button"
+                        disabled={noteActionBusy === "trim-all"}
+                        onClick={() =>
+                          handleNoteAction(
+                            "trim-all",
+                            "trim",
+                            noteAudit.truncated.map((t) => t.id),
+                            "Trimmed truncated descriptions"
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Auto-Trim All
+                      </button>
+                    </div>
+                    <div className="divide-y divide-stone-100 dark:divide-stone-800 text-xs">
+                      {noteAudit.truncated.map((t) => (
+                        <div key={t.id} className="py-2.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-stone-900 dark:text-stone-100">
+                              {t.composer_name} — {t.title}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleNoteAction(
+                                  `trim-${t.id}`,
+                                  "trim",
+                                  [t.id],
+                                  `Trimmed note on "${t.title}"`
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 cursor-pointer"
+                            >
+                              Trim cleanly
+                            </button>
+                          </div>
+                          <p className="text-stone-500 dark:text-stone-400">
+                            {t.description}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Duplicate Description Groups */}
+                {noteAudit.duplicateGroups.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                      Duplicated Notes Across Works (
+                      {noteAudit.duplicateGroups.length} groups)
+                    </h3>
+                    {noteAudit.duplicateGroups.map((grp) => (
+                      <div
+                        key={grp.key}
+                        className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <span className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6]">
+                            {grp.composerName}{" "}
+                            <span className="font-mono text-xs font-normal text-stone-400">
+                              ({grp.works.length} works share this note)
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={noteActionBusy === `keep1-${grp.key}`}
+                              onClick={() =>
+                                handleNoteAction(
+                                  `keep1-${grp.key}`,
+                                  "clear",
+                                  grp.works.slice(1).map((w) => w.id),
+                                  `Kept note on "${grp.works[0].title}" and cleared duplicates`
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer"
+                            >
+                              Keep on 1st, Clear Others
+                            </button>
+                            <button
+                              type="button"
+                              disabled={noteActionBusy === `clr-${grp.key}`}
+                              onClick={() =>
+                                handleNoteAction(
+                                  `clr-${grp.key}`,
+                                  "clear",
+                                  grp.works.map((w) => w.id),
+                                  `Cleared duplicate note on ${grp.works.length} works`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Clear All ({grp.works.length})
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="p-2.5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800 text-stone-600 dark:text-stone-300 leading-relaxed">
+                          {grp.description}
+                        </p>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {grp.works.map((w) => (
+                            <Link
+                              key={w.id}
+                              href={`/works/${w.slug || w.id}`}
+                              target="_blank"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+                            >
+                              {w.title}
+                              <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Header Bar */}
+          <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
+                <GitMerge className="w-5 h-5 text-[#9a7432] dark:text-[#d4af6a]" />
+                Catalog Duplicate Cleaner
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Safely merges duplicate works while preserving IMSLP links,
+                durations, movements, recordings, orchestral excerpts, and user
+                repertoire/program references. Protects multi-piece opus sets (No. 1
+                vs No. 2) and arrangements.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {scan && scan.highConfidence.length > 0 && (
+                <button
+                  type="button"
+                  disabled={batchBusy || loading}
+                  onClick={handleBatchMergeHigh}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-50"
+                >
+                  {batchBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Merge All High-Confidence ({scan.highConfidence.length})
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loading}
+                onClick={runScan}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                Rescan Catalog
+              </button>
+            </div>
+          </div>
 
       {/* Tier Switcher */}
       {scan && (
@@ -462,6 +827,8 @@ export function AdminDedupTab() {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );
