@@ -752,84 +752,101 @@ export function WorkListeningPanel({
               return (
                 <div
                   key={rec.id}
-                  className={`p-3.5 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  className={`p-4 rounded-xl border transition-all flex flex-col gap-3 ${
                     isCurrent
                       ? "bg-amber-50/70 dark:bg-amber-950/30 border-[#9a7432] dark:border-[#d4af6a]"
                       : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800/80"
                   }`}
                 >
-                  <div className="flex items-start gap-3 min-w-0">
-                    {canPlayInline && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openRecordingInPlayer(rec, undefined, {
-                            toggleIfActive: true,
-                          })
-                        }
-                        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer ${
-                          isCurrent
-                            ? "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
-                            : "bg-[#1a1816] dark:bg-stone-800 text-[#d4af6a] hover:bg-[#9a7432] hover:text-white"
-                        }`}
-                        title={
-                          isCurrent && isPlaying
-                            ? "Pause playback"
-                            : isCurrent
-                              ? "Resume playback"
-                              : "Play inline"
-                        }
-                        aria-label={
-                          isCurrent && isPlaying
-                            ? "Pause playback"
-                            : isCurrent
-                              ? "Resume playback"
-                              : "Play inline"
-                        }
-                      >
-                        {isCurrent && isPlaying ? (
-                          <Pause className="w-4 h-4 fill-current" />
-                        ) : (
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
-                        )}
-                      </button>
-                    )}
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
-                          {rec.performers_text}
-                        </span>
-                        {rec.is_reference && (
-                          <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/70">
-                            Reference
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      {canPlayInline && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openRecordingInPlayer(rec, undefined, {
+                              toggleIfActive: true,
+                            })
+                          }
+                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
+                              : "bg-[#1a1816] dark:bg-stone-800 text-[#d4af6a] hover:bg-[#9a7432] hover:text-white"
+                          }`}
+                          title={
+                            isCurrent && isPlaying
+                              ? "Pause playback"
+                              : isCurrent
+                                ? "Resume playback"
+                                : "Play inline"
+                          }
+                          aria-label={
+                            isCurrent && isPlaying
+                              ? "Pause playback"
+                              : isCurrent
+                                ? "Resume playback"
+                                : "Play inline"
+                          }
+                        >
+                          {isCurrent && isPlaying ? (
+                            <Pause className="w-4 h-4 fill-current" />
+                          ) : (
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          )}
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
+                            {rec.performers_text}
                           </span>
+                          {rec.is_reference && (
+                            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/70">
+                              Reference
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-stone-500 dark:text-stone-400">
+                          {[
+                            rec.conductor ? `cond. ${rec.conductor}` : null,
+                            rec.orchestra_or_ensemble,
+                            rec.label,
+                            rec.recording_year ? String(rec.recording_year) : null,
+                            dur,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                        {rec.notes && (
+                          <p className="text-xs text-stone-600 dark:text-stone-300 italic">
+                            {rec.notes}
+                          </p>
                         )}
                       </div>
-                      <p className="text-xs text-stone-500 dark:text-stone-400">
-                        {[
-                          rec.conductor ? `cond. ${rec.conductor}` : null,
-                          rec.orchestra_or_ensemble,
-                          rec.label,
-                          rec.recording_year ? String(rec.recording_year) : null,
-                          dur,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                      {rec.notes && (
-                        <p className="text-xs text-stone-600 dark:text-stone-300 italic">
-                          {rec.notes}
-                        </p>
-                      )}
                     </div>
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRecording(rec.id)}
+                        title="Remove recording"
+                        className="p-1.5 rounded-lg text-stone-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <div
+                    className={`flex flex-wrap items-center gap-1.5 ${
+                      canPlayInline ? "sm:pl-12" : ""
+                    }`}
+                  >
                     {hasYt && (
                       <button
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "youtube")}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
                           isCurrent && activePlayer?.platform === "youtube"
                             ? "bg-red-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-red-400"
@@ -845,7 +862,7 @@ export function WorkListeningPanel({
                         target="_blank"
                         rel="noopener noreferrer"
                         title="Open this recording in YouTube Music"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-rose-500 transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-rose-500 transition-colors"
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
                         YT Music
@@ -856,7 +873,7 @@ export function WorkListeningPanel({
                       <button
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "apple")}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
                           isCurrent && activePlayer?.platform === "apple"
                             ? "bg-pink-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-pink-400"
@@ -870,7 +887,7 @@ export function WorkListeningPanel({
                       <button
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "spotify")}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
                           isCurrent && activePlayer?.platform === "spotify"
                             ? "bg-emerald-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-emerald-400"
@@ -878,16 +895,6 @@ export function WorkListeningPanel({
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         Spotify
-                      </button>
-                    )}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteRecording(rec.id)}
-                        title="Remove recording"
-                        className="p-1.5 rounded-lg text-stone-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>
