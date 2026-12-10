@@ -22,6 +22,8 @@ import {
   Sparkles,
   Type,
   GitFork,
+  Hand,
+  Magnet,
 } from "lucide-react";
 import type { ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
 import type {
@@ -35,6 +37,13 @@ import {
   computeCanvasPageFingerprint,
   computePdfSha256,
 } from "@/lib/pdf-fingerprint";
+import {
+  analyzePdfPageNotation,
+  findNearestPdfNote,
+  findNearestPdfStaff,
+  type DetectedPdfNote,
+  type PageNotationMap,
+} from "@/lib/pdf-note-snap";
 
 // Minimal pdfjs-dist runtime types to avoid importing browser-only pdfjs-dist at SSR time
 interface PdfViewport {
@@ -85,6 +94,7 @@ interface ScorePdfPreviewModalProps {
 
 type ToolMode =
   | "select"
+  | "gesture"
   | "down_bow"
   | "up_bow"
   | "fingering"
@@ -94,6 +104,142 @@ type ToolMode =
   | "highlighter"
   | "eraser";
 
+type GestureProfile = "strings" | "piano";
+
+interface GestureResolution {
+  active: boolean;
+  direction: "idle" | "down" | "up" | "right" | "left";
+  symbol: string;
+  label: string;
+  markType: OverlayMarkType;
+  color: string;
+  placement: "above_bow" | "above_finger" | "below_staff";
+  fingerIndex?: number;
+  maxFingers?: number;
+}
+
+function resolvePdfGesture(
+  profile: GestureProfile,
+  dx: number,
+  dy: number
+): GestureResolution {
+  const dist = Math.hypot(dx, dy);
+  if (dist < 14) {
+    return {
+      active: false,
+      direction: "idle",
+      symbol: "",
+      label:
+        profile === "strings"
+          ? "Drag ↓ ⊓  ↑ ∨  → 1–4  ← ϙ"
+          : "Drag → 1–5 (RH)  ← 1–5 (LH)  ↓ Ped.  ↑ ✳",
+      markType: "down_bow",
+      color: "#d4af6a",
+      placement: "above_bow",
+    };
+  }
+
+  const horizontal = Math.abs(dx) > Math.abs(dy);
+
+  if (profile === "strings") {
+    if (!horizontal && dy > 0) {
+      return {
+        active: true,
+        direction: "down",
+        symbol: "⊓",
+        label: "Down-bow",
+        markType: "down_bow",
+        color: "#b91c1c",
+        placement: "above_bow",
+      };
+    }
+    if (!horizontal && dy < 0) {
+      return {
+        active: true,
+        direction: "up",
+        symbol: "∨",
+        label: "Up-bow",
+        markType: "up_bow",
+        color: "#1d4ed8",
+        placement: "above_bow",
+      };
+    }
+    if (horizontal && dx > 0) {
+      const finger = Math.min(4, Math.max(1, Math.floor((dx - 14) / 22) + 1));
+      return {
+        active: true,
+        direction: "right",
+        symbol: String(finger),
+        label: `Finger ${finger}`,
+        markType: "fingering",
+        color: "#1d4ed8",
+        placement: "above_finger",
+        fingerIndex: finger,
+        maxFingers: 4,
+      };
+    }
+    return {
+      active: true,
+      direction: "left",
+      symbol: "ϙ",
+      label: "Thumb Position",
+      markType: "thumb",
+      color: "#1d4ed8",
+      placement: "above_finger",
+    };
+  }
+
+  // Piano profile: R.H. 1–5 (right), L.H. 1–5 (left), Ped. (down), ✳ (up)
+  if (horizontal && dx > 0) {
+    const finger = Math.min(5, Math.max(1, Math.floor((dx - 14) / 20) + 1));
+    return {
+      active: true,
+      direction: "right",
+      symbol: String(finger),
+      label: `R.H. Finger ${finger}`,
+      markType: "fingering",
+      color: "#1d4ed8",
+      placement: "above_finger",
+      fingerIndex: finger,
+      maxFingers: 5,
+    };
+  }
+  if (horizontal && dx < 0) {
+    const finger = Math.min(5, Math.max(1, Math.floor((Math.abs(dx) - 14) / 20) + 1));
+    return {
+      active: true,
+      direction: "left",
+      symbol: String(finger),
+      label: `L.H. Finger ${finger}`,
+      markType: "fingering",
+      color: "#7e22ce",
+      placement: "below_staff",
+      fingerIndex: finger,
+      maxFingers: 5,
+    };
+  }
+  if (dy > 0) {
+    return {
+      active: true,
+      direction: "down",
+      symbol: "Ped.",
+      label: "Sustain Pedal",
+      markType: "text",
+      color: "#1c1917",
+      placement: "below_staff",
+    };
+  }
+  return {
+    active: true,
+    direction: "up",
+    symbol: "✳",
+    label: "Pedal Release",
+    markType: "text",
+    color: "#1c1917",
+    placement: "below_staff",
+  };
+}
+
 const INK_PALETTE = [
   { label: "Crimson", hex: "#b91c1c" },
   { label: "Pencil", hex: "#1c1917" },
@@ -102,7 +248,7 @@ const INK_PALETTE = [
   { label: "Emerald", hex: "#15803d" },
 ];
 
-const FINGERING_CHOICES = ["0", "1", "2", "3", "4", "☥"];
+const FINGERING_CHOICES = ["0", "1", "2", "3", "4", "ϙ"];
 
 const LAYER_COLORS: Record<string, string> = {
   bowings: "#b91c1c",
@@ -189,7 +335,9 @@ export function ScorePdfPreviewModal({
   const [showSidebar, setShowSidebar] = useState(true);
 
   // Interactive marking & scratch layer
-  const [tool, setTool] = useState<ToolMode>("select");
+  const [tool, setTool] = useState<ToolMode>("gesture");
+  const [gestureProfile, setGestureProfile] = useState<GestureProfile>("strings");
+  const [snapToNote, setSnapToNote] = useState(true);
   const [inkColor, setInkColor] = useState("#b91c1c");
   const [fingeringChoice, setFingeringChoice] = useState("1");
   const [textStamp, setTextStamp] = useState("sub. p");
@@ -198,6 +346,26 @@ export function ScorePdfPreviewModal({
   const [dirtyPages, setDirtyPages] = useState<Set<string>>(new Set());
   const [savingPage, setSavingPage] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+
+  // Per-page detected staves & noteheads for magnetic note snap
+  const [notationByPage, setNotationByPage] = useState<Record<number, PageNotationMap>>({});
+  const [hoveredSnapNote, setHoveredSnapNote] = useState<DetectedPdfNote | null>(null);
+
+  // Active Quick Gesture drag state
+  const [gestureDrag, setGestureDrag] = useState<{
+    startClientX: number;
+    startClientY: number;
+    curClientX: number;
+    curClientY: number;
+    nx: number;
+    ny: number;
+    snappedNote: DetectedPdfNote | null;
+  } | null>(null);
+
+  // Selected mark (for slur apex curve reshaping & mark nudging in Preview/Select mode)
+  const [selectedMarkId, setSelectedMarkId] = useState<string | null>(null);
+  const [draggingSlurId, setDraggingSlurId] = useState<string | null>(null);
+  const [draggingMarkId, setDraggingMarkId] = useState<string | null>(null);
 
   // Dragging state for Slur & Freehand Pen/Highlighter
   const [draftSlur, setDraftSlur] = useState<{
@@ -226,7 +394,14 @@ export function ScorePdfPreviewModal({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (selectedMarkId) {
+          setSelectedMarkId(null);
+          return;
+        }
+        onClose();
+        return;
+      }
       if (
         document.activeElement?.tagName === "INPUT" ||
         document.activeElement?.tagName === "TEXTAREA" ||
@@ -234,10 +409,25 @@ export function ScorePdfPreviewModal({
       ) {
         return;
       }
+      const k = e.key.toLowerCase();
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         setCurrentPage((p) => (numPages > 0 ? Math.min(numPages, p + 1) : p));
       } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         setCurrentPage((p) => Math.max(1, p - 1));
+      } else if (k === "g") {
+        setTool("gesture");
+      } else if (k === "v") {
+        setTool("select");
+      } else if (k === "s") {
+        setTool("slur");
+      } else if (k === "p") {
+        setTool("pen");
+      } else if (k === "h") {
+        setTool("highlighter");
+      } else if (k === "e") {
+        setTool("eraser");
+      } else if (k === "n") {
+        setSnapToNote((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -245,7 +435,7 @@ export function ScorePdfPreviewModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [isOpen, onClose, numPages]);
+  }, [isOpen, onClose, numPages, selectedMarkId]);
 
   // Fetch all pages for all available layers when modal opens
   useEffect(() => {
@@ -306,6 +496,9 @@ export function ScorePdfPreviewModal({
       setPdfFile(file);
       setMatchStatus(null);
       setComputedFingerprints([]);
+      setNotationByPage({});
+      setHoveredSnapNote(null);
+      setSelectedMarkId(null);
 
       try {
         // Destroy previous PDF document if open
@@ -484,6 +677,14 @@ export function ScorePdfPreviewModal({
         });
         renderTaskRef.current = task;
         await task.promise;
+        if (cancelled) return;
+
+        // Run fast client-side staff & notehead detection once per page for magnetic snapping
+        setNotationByPage((prev) => {
+          if (prev[currentPage]) return prev;
+          const map = analyzePdfPageNotation(canvas);
+          return { ...prev, [currentPage]: map };
+        });
       } catch (err) {
         // Ignore expected cancellations during rapid zoom/page turns
         const msg = err instanceof Error ? err.message : "";
@@ -556,17 +757,118 @@ export function ScorePdfPreviewModal({
     }
   }
 
+  const currentNotation = notationByPage[currentPage] ?? null;
+  const pageAspect = canvasDims.w / Math.max(1, canvasDims.h);
+
+  const activeEditableBucket = useMemo((): PageDataBucket => {
+    if (activeEditLayerId === "scratch") {
+      return scratchPages[canonicalPage] ?? { marks: [], strokes: [], page_revision: 0 };
+    }
+    return (
+      layerPagesById[activeEditLayerId]?.[canonicalPage] ?? {
+        marks: [],
+        strokes: [],
+        page_revision: 0,
+      }
+    );
+  }, [activeEditLayerId, scratchPages, layerPagesById, canonicalPage]);
+
+  /**
+   * Computes clean musical placement coordinates for a snapped notehead (or free click),
+   * positioning bowings & fingerings cleanly above the staff (or below for piano L.H./Pedal)
+   * and auto-stacking when another mark already sits on the same notehead!
+   */
+  const computeSnappedPlacement = useCallback(
+    (
+      nx: number,
+      ny: number,
+      snapped: DetectedPdfNote | null,
+      placement: "above_bow" | "above_finger" | "below_staff"
+    ): { x: number; y: number } => {
+      let fx = snapped ? snapped.x : nx;
+      let fy = ny;
+
+      if (snapped) {
+        const sp = Math.max(0.006, snapped.staffSpace);
+        if (placement === "above_bow") {
+          fy = Math.min(snapped.staffTopY - sp * 1.9, snapped.y - sp * 2.1);
+        } else if (placement === "above_finger") {
+          fy = Math.min(snapped.staffTopY - sp * 0.95, snapped.y - sp * 1.35);
+        } else {
+          fy = Math.max(snapped.staffBottomY + sp * 1.35, snapped.y + sp * 1.5);
+        }
+      } else if (snapToNote) {
+        const st = findNearestPdfStaff(currentNotation, ny);
+        if (st) {
+          const sp = Math.max(0.006, st.staffSpace);
+          if (placement === "above_bow") {
+            fy = Math.min(ny, st.topY - sp * 1.7);
+          } else if (placement === "above_finger") {
+            fy = Math.min(ny, st.topY - sp * 0.9);
+          } else {
+            fy = Math.max(ny, st.bottomY + sp * 1.3);
+          }
+        }
+      }
+
+      // Collision-free vertical stacking if a mark already sits on this same note X
+      const existingOnNote = activeEditableBucket.marks.filter(
+        (m) => m.type !== "slur" && Math.abs(m.x - fx) < 0.016
+      );
+      const stepY = snapped ? Math.max(0.015, snapped.staffSpace * 1.35) : 0.018;
+      let tries = 0;
+      while (
+        tries < 4 &&
+        existingOnNote.some((m) => Math.abs(m.y - fy) < stepY * 0.72)
+      ) {
+        fy = placement === "below_staff" ? fy + stepY : fy - stepY;
+        tries++;
+      }
+
+      fx = Number(Math.max(0.01, Math.min(0.99, fx)).toFixed(4));
+      fy = Number(Math.max(0.01, Math.min(0.99, fy)).toFixed(4));
+      return { x: fx, y: fy };
+    },
+    [snapToNote, currentNotation, activeEditableBucket.marks]
+  );
+
   function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
-    if (tool === "select") return;
-    e.preventDefault();
     const [nx, ny] = getNormalizedCoords(e);
 
+    if (tool === "select") {
+      // Clicking empty canvas clears selection
+      if (e.target === svgRef.current) {
+        setSelectedMarkId(null);
+      }
+      return;
+    }
+
+    e.preventDefault();
+    const snapped = snapToNote
+      ? findNearestPdfNote(currentNotation, nx, ny, pageAspect)
+      : null;
+
+    if (tool === "gesture") {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setGestureDrag({
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        curClientX: e.clientX,
+        curClientY: e.clientY,
+        nx: snapped ? snapped.x : nx,
+        ny: snapped ? snapped.y : ny,
+        snappedNote: snapped,
+      });
+      return;
+    }
+
     if (tool === "down_bow" || tool === "up_bow") {
+      const pos = computeSnappedPlacement(nx, ny, snapped, "above_bow");
       const mark: OverlayMark = {
         id: uid("m"),
         type: tool,
-        x: nx,
-        y: ny,
+        x: pos.x,
+        y: pos.y,
         color: inkColor,
         scale: 1,
       };
@@ -575,11 +877,12 @@ export function ScorePdfPreviewModal({
     }
 
     if (tool === "fingering") {
+      const pos = computeSnappedPlacement(nx, ny, snapped, "above_finger");
       const mark: OverlayMark = {
         id: uid("f"),
-        type: fingeringChoice === "☥" ? "thumb" : "fingering",
-        x: nx,
-        y: ny,
+        type: fingeringChoice === "ϙ" ? "thumb" : "fingering",
+        x: pos.x,
+        y: pos.y,
         text: fingeringChoice,
         color: inkColor,
         scale: 1,
@@ -608,7 +911,11 @@ export function ScorePdfPreviewModal({
 
     if (tool === "slur") {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setDraftSlur({ x: nx, y: ny, x2: nx, y2: ny });
+      const sx = snapped ? snapped.x : nx;
+      const sy = snapped
+        ? Math.max(0.01, snapped.y - snapped.staffSpace * 1.05)
+        : ny;
+      setDraftSlur({ x: sx, y: sy, x2: sx, y2: sy });
       return;
     }
 
@@ -627,36 +934,151 @@ export function ScorePdfPreviewModal({
   }
 
   function handleOverlayPointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    const [nx, ny] = getNormalizedCoords(e);
+
+    // 1. Reshaping a selected Slur's apex control handle
+    if (draggingSlurId) {
+      mutateActivePage((b) => ({
+        ...b,
+        marks: b.marks.map((m) => {
+          if (m.id !== draggingSlurId || typeof m.x2 !== "number" || typeof m.y2 !== "number") {
+            return m;
+          }
+          const spanX = m.x2 - m.x;
+          const midX = (m.x + m.x2) / 2;
+          const midY = (m.y + m.y2) / 2;
+          // Quadratic Bezier midpoint at t=0.5 is 0.5*mid + 0.5*ctrl -> ctrlOffset = 2*(cursor - mid)
+          const curveHeight = Math.max(-0.12, Math.min(0.12, (ny - midY) * 2));
+          const curveShift =
+            Math.abs(spanX) > 0.01
+              ? Math.max(-0.45, Math.min(0.45, ((nx - midX) * 2) / spanX))
+              : 0;
+          return {
+            ...m,
+            curveHeight: Number(curveHeight.toFixed(4)),
+            curveShift: Number(curveShift.toFixed(3)),
+          };
+        }),
+      }));
+      return;
+    }
+
+    // 2. Nudging a selected mark in Preview/Select mode
+    if (draggingMarkId) {
+      mutateActivePage((b) => ({
+        ...b,
+        marks: b.marks.map((m) =>
+          m.id === draggingMarkId ? { ...m, x: nx, y: ny } : m
+        ),
+      }));
+      return;
+    }
+
+    // 3. Active Quick Gesture drag
+    if (gestureDrag) {
+      setGestureDrag((prev) =>
+        prev ? { ...prev, curClientX: e.clientX, curClientY: e.clientY } : null
+      );
+      return;
+    }
+
+    // 4. Active Slur drag (snap endpoint to notehead!)
     if (draftSlur) {
-      const [nx, ny] = getNormalizedCoords(e);
-      setDraftSlur((prev) => (prev ? { ...prev, x2: nx, y2: ny } : null));
-    } else if (draftStroke) {
-      const [nx, ny] = getNormalizedCoords(e);
+      const snappedEnd = snapToNote
+        ? findNearestPdfNote(currentNotation, nx, ny, pageAspect)
+        : null;
+      setHoveredSnapNote(snappedEnd);
+      const ex = snappedEnd ? snappedEnd.x : nx;
+      const ey = snappedEnd
+        ? Math.max(0.01, snappedEnd.y - snappedEnd.staffSpace * 1.05)
+        : ny;
+      setDraftSlur((prev) => (prev ? { ...prev, x2: ex, y2: ey } : null));
+      return;
+    }
+
+    // 5. Active Freehand / Highlighter stroke
+    if (draftStroke) {
       setDraftStroke((prev) => {
         if (!prev) return null;
         const last = prev.points[prev.points.length - 1];
         if (last && Math.hypot(nx - last[0], ny - last[1]) < 0.0025) return prev;
         return { ...prev, points: [...prev.points, [nx, ny]] };
       });
+      return;
+    }
+
+    // 6. Magnetic hover reticle for note-snappable tools
+    if (
+      snapToNote &&
+      (tool === "gesture" ||
+        tool === "down_bow" ||
+        tool === "up_bow" ||
+        tool === "fingering" ||
+        tool === "slur")
+    ) {
+      const near = findNearestPdfNote(currentNotation, nx, ny, pageAspect);
+      setHoveredSnapNote((prev) => (prev?.id === near?.id ? prev : near));
+    } else if (hoveredSnapNote) {
+      setHoveredSnapNote(null);
     }
   }
 
   function handleOverlayPointerUp() {
+    if (draggingSlurId) {
+      setDraggingSlurId(null);
+      return;
+    }
+    if (draggingMarkId) {
+      setDraggingMarkId(null);
+      return;
+    }
+
+    if (gestureDrag) {
+      const dx = gestureDrag.curClientX - gestureDrag.startClientX;
+      const dy = gestureDrag.curClientY - gestureDrag.startClientY;
+      const res = resolvePdfGesture(gestureProfile, dx, dy);
+      if (res.active) {
+        const pos = computeSnappedPlacement(
+          gestureDrag.nx,
+          gestureDrag.ny,
+          gestureDrag.snappedNote,
+          res.placement
+        );
+        const mark: OverlayMark = {
+          id: uid("g"),
+          type: res.markType,
+          x: pos.x,
+          y: pos.y,
+          text:
+            res.markType === "down_bow" || res.markType === "up_bow"
+              ? undefined
+              : res.symbol,
+          color: res.color,
+          scale: 1,
+        };
+        mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
+      }
+      setGestureDrag(null);
+      return;
+    }
+
     if (draftSlur) {
       const dist = Math.hypot(draftSlur.x2 - draftSlur.x, draftSlur.y2 - draftSlur.y);
       if (dist > 0.015) {
+        const newId = uid("sl");
         const mark: OverlayMark = {
-          id: uid("sl"),
+          id: newId,
           type: "slur",
           x: draftSlur.x,
           y: draftSlur.y,
           x2: draftSlur.x2,
           y2: draftSlur.y2,
-          curveHeight: -Math.min(0.032, Math.max(0.012, dist * 0.22)),
+          curveHeight: -Math.min(0.036, Math.max(0.014, dist * 0.24)),
           curveShift: 0,
           color: inkColor,
         };
         mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
+        setSelectedMarkId(newId);
       }
       setDraftSlur(null);
     }
@@ -835,11 +1257,38 @@ export function ScorePdfPreviewModal({
     const py = my * H;
     const s = (mark.scale ?? 1) * markScale;
     const color = mark.color || fallbackColor;
-    const isErasable = tool === "eraser" && layerKey === activeEditLayerId;
+    const isEditableLayer = layerKey === activeEditLayerId;
+    const isErasable = tool === "eraser" && isEditableLayer;
+    const isSelectable = (tool === "select" || tool === "slur") && isEditableLayer;
+    const isSelected = selectedMarkId === mark.id && isEditableLayer;
     const commonProps = {
       key: `${layerKey}-${mark.id}`,
-      onClick: isErasable ? () => eraseItem(layerKey, "mark", mark.id) : undefined,
-      style: { cursor: isErasable ? "pointer" : undefined },
+      onClick: isErasable
+        ? (ev: React.MouseEvent) => {
+            ev.stopPropagation();
+            eraseItem(layerKey, "mark", mark.id);
+          }
+        : isSelectable
+          ? (ev: React.MouseEvent) => {
+              ev.stopPropagation();
+              setSelectedMarkId(mark.id);
+            }
+          : undefined,
+      onPointerDown:
+        tool === "select" && isEditableLayer && mark.type !== "slur"
+          ? (ev: React.PointerEvent) => {
+              ev.stopPropagation();
+              setSelectedMarkId(mark.id);
+              setDraggingMarkId(mark.id);
+            }
+          : undefined,
+      style: {
+        cursor: isErasable
+          ? "pointer"
+          : tool === "select" && isEditableLayer
+            ? "grab"
+            : undefined,
+      },
     };
 
     if (mark.type === "down_bow") {
@@ -892,15 +1341,56 @@ export function ScorePdfPreviewModal({
       const midX = (px + x2) / 2 + (x2 - px) * shift;
       const ch = (mark.curveHeight ?? -0.018) * H;
       const midY = (py + y2) / 2 + ch;
+      // Actual apex point on the quadratic curve at t=0.5: 0.25*P0 + 0.5*C + 0.25*P1
+      const apexX = 0.25 * px + 0.5 * midX + 0.25 * x2;
+      const apexY = 0.25 * py + 0.5 * midY + 0.25 * y2;
       return (
-        <path
-          {...commonProps}
-          d={`M ${px} ${py} Q ${midX} ${midY} ${x2} ${y2}`}
-          fill="none"
-          stroke={color}
-          strokeWidth={2.3 * s}
-          strokeLinecap="round"
-        />
+        <g key={`${layerKey}-${mark.id}`}>
+          {/* Wider invisible hit target for easy click/erase/selection */}
+          <path
+            d={`M ${px} ${py} Q ${midX} ${midY} ${x2} ${y2}`}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={14}
+            onClick={commonProps.onClick}
+            style={commonProps.style}
+          />
+          <path
+            d={`M ${px} ${py} Q ${midX} ${midY} ${x2} ${y2}`}
+            fill="none"
+            stroke={isSelected ? "#d4af6a" : color}
+            strokeWidth={(isSelected ? 3.0 : 2.3) * s}
+            strokeLinecap="round"
+            className="pointer-events-none"
+          />
+          {isSelected && (
+            <g>
+              <line
+                x1={(px + x2) / 2}
+                y1={(py + y2) / 2}
+                x2={apexX}
+                y2={apexY}
+                stroke="#d4af6a"
+                strokeWidth={1}
+                strokeDasharray="3 2"
+                className="pointer-events-none"
+              />
+              <circle
+                cx={apexX}
+                cy={apexY}
+                r={7}
+                fill="#d4af6a"
+                stroke="#1a1816"
+                strokeWidth={2}
+                style={{ cursor: "move" }}
+                onPointerDown={(ev) => {
+                  ev.stopPropagation();
+                  setDraggingSlurId(mark.id);
+                }}
+              />
+            </g>
+          )}
+        </g>
       );
     }
 
@@ -924,7 +1414,7 @@ export function ScorePdfPreviewModal({
             strokeLinejoin: "round",
           }}
         >
-          {mark.text || (mark.type === "thumb" ? "☥" : "1")}
+          {mark.text || (mark.type === "thumb" ? "ϙ" : "1")}
         </text>
       );
     }
@@ -1199,11 +1689,12 @@ export function ScorePdfPreviewModal({
           <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                { id: "select", label: "Preview", icon: MousePointer2 },
-                { id: "down_bow", label: "⊓ Down", icon: null },
-                { id: "up_bow", label: "∨ Up", icon: null },
-                { id: "fingering", label: `Finger (${fingeringChoice})`, icon: null },
+                { id: "gesture", label: "Quick Gesture", icon: Hand },
+                { id: "select", label: "Select", icon: MousePointer2 },
                 { id: "slur", label: "⌒ Slur", icon: null },
+                { id: "down_bow", label: "⊓", icon: null },
+                { id: "up_bow", label: "∨", icon: null },
+                { id: "fingering", label: `Finger (${fingeringChoice})`, icon: null },
                 { id: "text", label: "Text/Dyn", icon: Type },
                 { id: "pen", label: "Pen", icon: PenTool },
                 { id: "highlighter", label: "Highlight", icon: Highlighter },
@@ -1227,6 +1718,58 @@ export function ScorePdfPreviewModal({
                 </button>
               );
             })}
+
+            {/* Magnetic Notehead Snap Toggle */}
+            <button
+              type="button"
+              onClick={() => setSnapToNote((v) => !v)}
+              title="Snap gestures, bowings, fingerings & slurs magnetically to detected noteheads (N)"
+              className={`ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                snapToNote
+                  ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
+                  : "bg-stone-900 border-stone-700 text-stone-400 hover:text-stone-200"
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+              Snap {snapToNote ? "ON" : "OFF"}
+              {snapToNote && currentNotation && (
+                <span className="font-mono text-[10px] opacity-80">
+                  ({currentNotation.notes.length})
+                </span>
+              )}
+            </button>
+
+            {tool === "gesture" && (
+              <div className="inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-stone-700">
+                <button
+                  type="button"
+                  onClick={() => setGestureProfile("strings")}
+                  className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    gestureProfile === "strings"
+                      ? "bg-stone-200 text-stone-950"
+                      : "bg-stone-800 text-stone-400 hover:text-stone-200"
+                  }`}
+                >
+                  Strings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGestureProfile("piano")}
+                  className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    gestureProfile === "piano"
+                      ? "bg-stone-200 text-stone-950"
+                      : "bg-stone-800 text-stone-400 hover:text-stone-200"
+                  }`}
+                >
+                  Piano
+                </button>
+                <span className="hidden xl:inline text-[10px] font-mono text-stone-400 ml-1.5">
+                  {gestureProfile === "strings"
+                    ? "↓⊓ ↑∨ →1–4 ←ϙ"
+                    : "→1–5(RH) ←1–5(LH) ↓Ped ↑✳"}
+                </span>
+              </div>
+            )}
 
             {tool === "fingering" && (
               <div className="inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-stone-700">
@@ -1631,6 +2174,11 @@ export function ScorePdfPreviewModal({
                   onPointerDown={handleOverlayPointerDown}
                   onPointerMove={handleOverlayPointerMove}
                   onPointerUp={handleOverlayPointerUp}
+                  onPointerLeave={() => {
+                    if (!gestureDrag && !draftSlur && !draftStroke) {
+                      setHoveredSnapNote(null);
+                    }
+                  }}
                   className="absolute inset-0 touch-none"
                   style={{
                     opacity: overlayOpacity,
@@ -1668,6 +2216,23 @@ export function ScorePdfPreviewModal({
                     </g>
                   )}
 
+                  {/* Magnetic Notehead Hover Reticle */}
+                  {hoveredSnapNote && !gestureDrag && (
+                    <g
+                      transform={`translate(${hoveredSnapNote.x * canvasDims.w}, ${hoveredSnapNote.y * canvasDims.h})`}
+                      className="pointer-events-none"
+                    >
+                      <circle
+                        r={12}
+                        fill="rgba(212, 175, 106, 0.22)"
+                        stroke="#9a7432"
+                        strokeWidth={1.8}
+                        strokeDasharray="3 2"
+                      />
+                      <circle r={2.5} fill="#9a7432" />
+                    </g>
+                  )}
+
                   {/* Active in-progress Slur preview */}
                   {draftSlur &&
                     renderMarkSvg(
@@ -1678,7 +2243,7 @@ export function ScorePdfPreviewModal({
                         y: draftSlur.y,
                         x2: draftSlur.x2,
                         y2: draftSlur.y2,
-                        curveHeight: -0.02,
+                        curveHeight: -0.022,
                         color: inkColor,
                       },
                       inkColor,
@@ -1687,6 +2252,154 @@ export function ScorePdfPreviewModal({
 
                   {/* Active in-progress Freehand Stroke preview */}
                   {draftStroke && renderStrokeSvg(draftStroke, "scratch")}
+
+                  {/* Live Radial HUD for Directional Quick Gesture (Strings & Piano) */}
+                  {gestureDrag && (() => {
+                    const dx = gestureDrag.curClientX - gestureDrag.startClientX;
+                    const dy = gestureDrag.curClientY - gestureDrag.startClientY;
+                    const gp = resolvePdfGesture(gestureProfile, dx, dy);
+                    const gx = gestureDrag.nx * canvasDims.w;
+                    const gy = gestureDrag.ny * canvasDims.h;
+                    const targetPos = gp.active
+                      ? computeSnappedPlacement(
+                          gestureDrag.nx,
+                          gestureDrag.ny,
+                          gestureDrag.snappedNote,
+                          gp.placement
+                        )
+                      : null;
+
+                    return (
+                      <g className="pointer-events-none">
+                        {/* Dashed guide from snapped notehead to clean above/below-staff landing spot */}
+                        {targetPos && (
+                          <>
+                            <line
+                              x1={gx}
+                              y1={gy}
+                              x2={targetPos.x * canvasDims.w}
+                              y2={targetPos.y * canvasDims.h}
+                              stroke="#9a7432"
+                              strokeWidth={1.3}
+                              strokeDasharray="3 3"
+                            />
+                            <circle
+                              cx={targetPos.x * canvasDims.w}
+                              cy={targetPos.y * canvasDims.h}
+                              r={4}
+                              fill={gp.color}
+                              fillOpacity={0.35}
+                              stroke={gp.color}
+                              strokeWidth={1.2}
+                            />
+                          </>
+                        )}
+
+                        <g transform={`translate(${gx}, ${gy})`}>
+                          <circle
+                            r={24}
+                            fill="rgba(26, 24, 22, 0.08)"
+                            stroke="#9a7432"
+                            strokeWidth={1.4}
+                            strokeDasharray="3 3"
+                          />
+
+                          {!gp.active ? (
+                            <g
+                              fontSize={10.5}
+                              fontWeight={700}
+                              fontFamily="ui-monospace, monospace"
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                            >
+                              <text y={-32} fill="#1d4ed8">
+                                {gestureProfile === "strings" ? "↑ ∨" : "↑ ✳"}
+                              </text>
+                              <text y={32} fill="#b91c1c">
+                                {gestureProfile === "strings" ? "↓ ⊓" : "↓ Ped."}
+                              </text>
+                              <text x={38} fill="#1d4ed8">
+                                {gestureProfile === "strings" ? "→ 1–4" : "→ 1–5"}
+                              </text>
+                              <text x={-38} fill="#7e22ce">
+                                {gestureProfile === "strings" ? "← ϙ" : "← 1–5"}
+                              </text>
+                            </g>
+                          ) : (
+                            <>
+                              <text
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fill={gp.color}
+                                stroke="#fffdf9"
+                                strokeWidth={4}
+                                paintOrder="stroke"
+                                fontSize={22 * markScale}
+                                fontWeight={800}
+                                fontFamily={
+                                  gp.markType === "fingering" || gp.markType === "thumb"
+                                    ? "ui-monospace, monospace"
+                                    : "Georgia, serif"
+                                }
+                              >
+                                {gp.symbol}
+                              </text>
+
+                              {/* Tactile Finger Stepper Rail (1–4 Strings / 1–5 Piano) */}
+                              {gp.fingerIndex && gp.maxFingers && (
+                                <g
+                                  transform={`translate(${
+                                    gp.direction === "left" ? -gp.maxFingers * 22 - 22 : 24
+                                  }, -12)`}
+                                >
+                                  <rect
+                                    x={0}
+                                    y={0}
+                                    width={gp.maxFingers * 22 + 8}
+                                    height={24}
+                                    rx={8}
+                                    fill="#1a1816"
+                                    fillOpacity={0.94}
+                                    stroke="#d4af6a"
+                                    strokeWidth={1}
+                                  />
+                                  {Array.from({ length: gp.maxFingers }).map((_, idx) => {
+                                    const num = idx + 1;
+                                    const active = num === gp.fingerIndex;
+                                    return (
+                                      <g
+                                        key={num}
+                                        transform={`translate(${4 + idx * 22}, 2)`}
+                                      >
+                                        <rect
+                                          width={20}
+                                          height={20}
+                                          rx={5}
+                                          fill={active ? "#d4af6a" : "transparent"}
+                                        />
+                                        <text
+                                          x={10}
+                                          y={10.5}
+                                          textAnchor="middle"
+                                          dominantBaseline="central"
+                                          fontSize={11}
+                                          fontWeight={700}
+                                          fontFamily="ui-monospace, monospace"
+                                          fill={active ? "#1a1816" : "#a8a29e"}
+                                        >
+                                          {num}
+                                        </text>
+                                      </g>
+                                    );
+                                  })}
+                                </g>
+                              )}
+                            </>
+                          )}
+                        </g>
+                      </g>
+                    );
+                  })()}
                 </svg>
               </div>
             </div>
