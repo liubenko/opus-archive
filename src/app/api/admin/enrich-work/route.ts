@@ -7,6 +7,7 @@ import {
   fetchMusicBrainzMovementsWithDurations,
   inferEnsembleSizeCategory,
   lookupWorkCandidates,
+  normalizeAndOrderMovements,
 } from "@/lib/catalog-lookup";
 import { extractCatalog, extractKey } from "../../../../../scripts/lib/dedup.mjs";
 
@@ -217,13 +218,15 @@ export async function POST(request: Request) {
       (recordingMovements.length === 0 ||
         imslpMovs.length === recordingMovements.length);
 
-    const chosenMovs = useImslpTitles
-      ? imslpMovs.map((m, idx) => ({
-          ...m,
-          duration_seconds:
-            m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
-        }))
-      : recordingMovements;
+    const chosenMovs = normalizeAndOrderMovements(
+      useImslpTitles
+        ? imslpMovs.map((m, idx) => ({
+            ...m,
+            duration_seconds:
+              m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
+          }))
+        : recordingMovements
+    );
 
     if (chosenMovs.length > 0) {
       const { data: insMovs, error: movInsErr } = await client

@@ -910,6 +910,84 @@ const ROMAN_ORDER_MAP: Record<string, number> = {
 };
 
 /**
+ * Extracts an explicit leading Roman or Arabic movement number from a raw
+ * movement title (e.g. " IV. Allegro" -> { order: 4, label: "IV.", title: "Allegro" }).
+ */
+export function parseMovementPrefix(raw: string): {
+  order: number | null;
+  label: string | null;
+  title: string;
+} {
+  const trimmed = raw.trim();
+  const romanMatch = trimmed.match(/^([IVX]{1,4})(?:\.|(?:\s*[:\-–—\)]))\s+(.+)$/);
+  if (romanMatch && ROMAN_ORDER_MAP[romanMatch[1]]) {
+    const order = ROMAN_ORDER_MAP[romanMatch[1]];
+    return {
+      order,
+      label: `${romanMatch[1]}.`,
+      title: romanMatch[2].trim(),
+    };
+  }
+  const numMatch = trimmed.match(/^(?:No\.?\s*)?(\d{1,2})(?:\.|(?:\s*[:\-–—\)]))\s+(.+)$/i);
+  if (numMatch) {
+    const order = Number(numMatch[1]);
+    if (order >= 1 && order <= 40) {
+      return {
+        order,
+        label: ROMAN_LABELS[order - 1] ?? `${order}.`,
+        title: numMatch[2].trim(),
+      };
+    }
+  }
+  return { order: null, label: null, title: trimmed };
+}
+
+/**
+ * Guarantees movements are sorted in canonical Roman/numeric order whenever
+ * explicit movement numbers exist, strips redundant leading numerals from
+ * titles, and re-indexes `movement_number` sequentially (1..N).
+ */
+export function normalizeAndOrderMovements(
+  movs: ParsedImslpMovement[]
+): ParsedImslpMovement[] {
+  if (movs.length === 0) return [];
+  const enriched = movs.map((m, idx) => {
+    const parsedTitle = parseMovementPrefix(m.title || "");
+    const parsedLabel = m.label ? parseMovementPrefix(`${m.label} x`) : { order: null };
+    const explicitOrder = parsedTitle.order ?? parsedLabel.order;
+    return {
+      mov: {
+        ...m,
+        title: parsedTitle.title || m.title.trim(),
+        tempo_marking:
+          m.tempo_marking &&
+          m.tempo_marking.trim().toLowerCase() === m.title.trim().toLowerCase()
+            ? (parsedTitle.title || m.title.trim()).split(/[—–(]/)[0].trim().slice(0, 60) || null
+            : m.tempo_marking,
+      },
+      explicitOrder,
+      origIdx: idx,
+    };
+  });
+
+  // Sort by explicit Roman/Arabic order if at least half the movements carry one
+  const withExplicit = enriched.filter((e) => e.explicitOrder != null).length;
+  if (withExplicit >= Math.max(2, Math.ceil(enriched.length / 2))) {
+    enriched.sort(
+      (a, b) =>
+        (a.explicitOrder ?? 999) - (b.explicitOrder ?? 999) ||
+        a.origIdx - b.origIdx
+    );
+  }
+
+  return enriched.map((e, idx) => ({
+    ...e.mov,
+    movement_number: idx + 1,
+    label: ROMAN_LABELS[idx] ?? `${idx + 1}.`,
+  }));
+}
+
+/**
  * Fetches ordered movement titles & median durations (in seconds) from the
  * iTunes / Apple Music public classical catalog API. Fast (< 1s), no API key,
  * filters out arrangements, and computes median track lengths across albums.
@@ -1223,28 +1301,43 @@ export async function fetchMusicBrainzMovementsWithDurations(
       }[];
     };
 
-    const parts = (relJson.relations ?? [])
+    const rawParts = (relJson.relations ?? [])
       .filter((r) => r.type === "parts" && r.direction === "forward" && r.work?.id && r.work?.title)
-      .sort((a, b) => (a["ordering-key"] ?? 999) - (b["ordering-key"] ?? 999))
-      .slice(0, 8);
+      .map((r, origIdx) => {
+        const rawTitle = String(r.work?.title || "");
+        const colonIdx = rawTitle.lastIndexOf(":");
+        const afterColon = (colonIdx !== -1 ? rawTitle.slice(colonIdx + 1) : rawTitle).trim();
+        const parsed = parseMovementPrefix(afterColon);
+        return {
+          rel: r,
+          origIdx,
+          orderingKey: typeof r["ordering-key"] === "number" ? r["ordering-key"] : null,
+          parsedOrder: parsed.order,
+          shortTitle: parsed.title,
+        };
+      });
+
+    const parts = rawParts
+      .sort(
+        (a, b) =>
+          (a.orderingKey ?? a.parsedOrder ?? 999) -
+            (b.orderingKey ?? b.parsedOrder ?? 999) ||
+          (a.parsedOrder ?? 999) - (b.parsedOrder ?? 999) ||
+          a.origIdx - b.origIdx
+      )
+      .slice(0, 12);
 
     if (parts.length === 0) return [];
 
     const out: ParsedImslpMovement[] = [];
     for (let idx = 0; idx < parts.length; idx++) {
       const part = parts[idx];
-      const rawTitle = String(part.work?.title || "");
-      const colonIdx = rawTitle.lastIndexOf(":");
-      const shortTitle = (
-        colonIdx !== -1 ? rawTitle.slice(colonIdx + 1) : rawTitle
-      )
-        .replace(/^(?:[IVXLCDM]+\.|\d+\.)\s*/, "")
-        .trim();
+      const shortTitle = part.shortTitle;
 
       let medianSec: number | null = null;
       try {
         const recRes = await mbFetch(
-          `https://musicbrainz.org/ws/2/work/${part.work?.id}?inc=recording-rels&fmt=json`
+          `https://musicbrainz.org/ws/2/work/${part.rel.work?.id}?inc=recording-rels&fmt=json`
         );
         if (recRes?.ok) {
           const recJson = (await recRes.json()) as {
@@ -1275,7 +1368,7 @@ export async function fetchMusicBrainzMovementsWithDurations(
       });
     }
 
-    return out;
+    return normalizeAndOrderMovements(out);
   } catch {
     return [];
   }

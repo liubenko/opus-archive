@@ -622,10 +622,21 @@ export function WorkMovementsSection({
             const label =
               m.label ||
               `${ROMAN_NUMERALS[m.movement_number - 1] ?? m.movement_number}.`;
+            // Strip redundant leading Roman/Arabic prefix if title already repeats the label (e.g. "I. Allegro" under label "I.")
+            const displayTitle = m.title
+              .trim()
+              .replace(
+                new RegExp(
+                  `^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`,
+                  "i"
+                ),
+                ""
+              );
             const dur = formatDuration(m.duration_seconds);
             const showTempo =
               m.tempo_marking &&
-              m.tempo_marking.toLowerCase() !== m.title.toLowerCase();
+              m.tempo_marking.toLowerCase() !== m.title.toLowerCase() &&
+              m.tempo_marking.toLowerCase() !== displayTitle.toLowerCase();
 
               return (
               <li
@@ -638,7 +649,7 @@ export function WorkMovementsSection({
                   </span>
                   <div className="min-w-0">
                     <span className="text-sm font-medium text-stone-900 dark:text-stone-100">
-                      {m.title}
+                      {displayTitle}
                     </span>
                     {showTempo && (
                       <span className="ml-2 text-xs italic text-stone-500 dark:text-stone-400">
