@@ -2162,7 +2162,7 @@ export function MusicianStudio() {
                   type="text"
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder='Search opus, composer, or describe (e.g. "female romantic cello sonata 20-30 min", "fiery encore")...'
+                  placeholder='Search opus, composer, or describe (e.g. "romantic cello sonata 20-30 min", "fiery encore")...'
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100"
                 />
               </div>

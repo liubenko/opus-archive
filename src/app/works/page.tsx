@@ -66,7 +66,7 @@ export default async function WorksIndexPage({
           </strong>{" "}
           cataloged compositions using natural phrases like{" "}
           <em>&ldquo;romantic cello sonata 20-30 min&rdquo;</em> or{" "}
-          <em>&ldquo;female cello pieces&rdquo;</em>, or filter by era, form,
+          <em>&ldquo;fiery violin encore under 8 min&rdquo;</em>, or filter by era, form,
           mood, program role, difficulty, duration, and IMSLP availability.
         </p>
       </div>

@@ -31,7 +31,7 @@ import {
 
 const EXAMPLE_QUERIES = [
   "Romantic cello sonata 20-30 min",
-  "Female cello pieces",
+  "Unaccompanied Baroque cello",
   "Fiery violin encore",
   "BWV 1007",
   "Moonlight",
@@ -155,7 +155,7 @@ export function CatalogSearchBar() {
           onFocus={() => {
             if (query.trim()) setIsOpen(true);
           }}
-          placeholder='Search opus, composer, or describe music (e.g. "romantic cello sonata 20-30 min", "female cello")...'
+          placeholder='Search opus, composer, or describe music (e.g. "romantic cello sonata 20-30 min", "fiery violin encore")...'
           className="w-full pl-12 pr-11 py-3.5 rounded-xl bg-white dark:bg-[#141210] border border-stone-300/90 dark:border-stone-700/80 text-sm sm:text-base text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#9a7432]/30 dark:focus:ring-[#d4af6a]/30 focus:border-[#9a7432] dark:focus:border-[#d4af6a] transition-all"
         />
         {isLoading ? (

@@ -85,8 +85,7 @@ const DURATION_PRESETS = [
 
 const COMPOSER_SPOTLIGHT_OPTIONS = [
   { label: "All Composers", value: "All" },
-  { label: "Women Composers", value: "female" },
-  { label: "Underrepresented", value: "underrepresented" },
+  { label: "Fresh Voices & Overlooked", value: "underrepresented" },
   { label: "Living Composers", value: "living" },
   { label: `${new Date().getFullYear()} Anniversary Year`, value: "anniversary" },
 ];
@@ -123,7 +122,7 @@ const PERIOD_PRESETS = [
 
 const NATURAL_PRESETS = [
   "Romantic cello sonata 20-30 min",
-  "Female cello pieces",
+  "Folk-inspired chamber music",
   "Unaccompanied baroque cello suite",
   "Fiery violin encore under 8 min",
   "Melancholic piano trio",
@@ -460,7 +459,7 @@ export function WorksDirectory({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder='Describe what you need (e.g. "romantic cello sonata 20-30 min", "female cello pieces", "fiery encore")...'
+              placeholder='Describe what you need (e.g. "romantic cello sonata 20-30 min", "fiery encore", "unaccompanied baroque")...'
               className="w-full pl-10 pr-9 py-2.5 text-sm bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 rounded-xl focus:outline-none focus:bg-white dark:focus:bg-[#141210] focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
             />
             {query && (

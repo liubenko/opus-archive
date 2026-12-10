@@ -60,8 +60,7 @@ export const PROGRAM_ROLE_OPTIONS = [
 ] as const;
 
 export const CURATORIAL_TAG_OPTIONS = [
-  { value: "women-composers", label: "Women Composers" },
-  { value: "underrepresented", label: "Underrepresented" },
+  { value: "underrepresented", label: "Fresh Voices & Overlooked" },
   { value: "unaccompanied", label: "Unaccompanied Solo" },
   { value: "folk-inspired", label: "Folk-Inspired" },
   { value: "impressionist", label: "Impressionist" },
@@ -439,7 +438,7 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
     });
   }
 
-  // 3. Composer gender & living status
+  // 3. Composer gender & living status (gender filters silently without a visible badge/chip)
   const femaleCheck = stripMatches(
     working,
     /\b(?:female|women|woman|woman's|women's|lady|ladies)(?:\s+composers?)?\b/gi
@@ -447,23 +446,11 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
   if (femaleCheck.matched) {
     gender = "female";
     working = femaleCheck.next;
-    chips.push({
-      key: "gender-female",
-      label: "Women Composers",
-      category: "gender",
-      value: "female",
-    });
   } else {
     const maleCheck = stripMatches(working, /\b(?:male(?:\s+composers?)?)\b/gi);
     if (maleCheck.matched) {
       gender = "male";
       working = maleCheck.next;
-      chips.push({
-        key: "gender-male",
-        label: "Male Composers",
-        category: "gender",
-        value: "male",
-      });
     }
   }
 
@@ -694,7 +681,8 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
     .map((t) => t.trim())
     .filter(Boolean);
 
-  const hasStructuredFilters = chips.length > 0;
+  const hasStructuredFilters =
+    chips.length > 0 || gender !== null || livingOnly || anniversaryYear !== null;
   const remainingTokens = hasStructuredFilters
     ? cleanedTokens.filter((t) => !FILLER_WORDS.has(t.toLowerCase()))
     : cleanedTokens;
