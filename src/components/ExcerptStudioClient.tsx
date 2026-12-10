@@ -32,7 +32,6 @@ import type {
 } from "@/types/database";
 import type { Json } from "@/types/database";
 import {
-  extractYoutubeId,
   formatTimestamp,
   parseAnnotations,
   parseYoutubeClips,
@@ -40,6 +39,7 @@ import {
   type ScoreAnnotation,
   type TermOccurrenceWithWork,
 } from "@/lib/excerpts";
+import { parseClockTimeToSec } from "@/lib/streaming";
 import {
   DEFAULT_CELLO_WEIGHTS,
   learnCelloProfileFromAnnotations,
@@ -47,6 +47,7 @@ import {
   type ExtractedScoreNote,
 } from "@/lib/cello-fingering";
 import { InteractiveScoreStage } from "./InteractiveScoreStage";
+import { ExcerptPracticePlayer } from "./ExcerptPracticePlayer";
 import { MusicTermText, TermPillBar, TermStudyPopup } from "./MusicTermText";
 
 interface ExcerptStudioClientProps {
@@ -479,8 +480,8 @@ export function ExcerptStudioClient({
         url: clipUrl.trim(),
         performer: clipPerformer.trim() || undefined,
         kind: clipKind,
-        start_sec: clipStartSec ? Number(clipStartSec) : undefined,
-        end_sec: clipEndSec ? Number(clipEndSec) : undefined,
+        start_sec: parseClockTimeToSec(clipStartSec),
+        end_sec: parseClockTimeToSec(clipEndSec),
         notes: clipNotes.trim() || undefined,
       };
       const updated = [...clips, nextClip];
@@ -509,14 +510,6 @@ export function ExcerptStudioClient({
   }
 
   const activeClip = clips[activeClipIndex] ?? null;
-  const activeYoutubeId = activeClip ? extractYoutubeId(activeClip.url) : null;
-  const youtubeEmbedSrc = activeYoutubeId
-    ? `https://www.youtube-nocookie.com/embed/${activeYoutubeId}?rel=0${
-        activeClip?.start_sec ? `&start=${Math.floor(activeClip.start_sec)}` : ""
-      }${
-        activeClip?.end_sec ? `&end=${Math.floor(activeClip.end_sec)}` : ""
-      }${playingClip ? "&autoplay=1" : ""}`
-    : null;
 
   return (
     <div className="space-y-8">
@@ -904,17 +897,17 @@ export function ExcerptStudioClient({
               </select>
               <div className="flex items-center gap-1.5">
                 <input
-                  type="number"
+                  type="text"
                   value={clipStartSec}
                   onChange={(e) => setClipStartSec(e.target.value)}
-                  placeholder="Start (s)"
+                  placeholder="Start (7:32)"
                   className="w-full px-2 py-2 rounded-xl bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-xs font-mono"
                 />
                 <input
-                  type="number"
+                  type="text"
                   value={clipEndSec}
                   onChange={(e) => setClipEndSec(e.target.value)}
-                  placeholder="End (s)"
+                  placeholder="End (8:30)"
                   className="w-full px-2 py-2 rounded-xl bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-xs font-mono"
                 />
               </div>
@@ -963,24 +956,15 @@ export function ExcerptStudioClient({
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Embedded Player */}
+            {/* Custom Opus Archive Practice Player (A–B Loop, 0.5x–1.25x Speed & Multi-Platform) */}
             <div className="lg:col-span-7 space-y-2.5">
-              {youtubeEmbedSrc ? (
-                <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-stone-200 dark:border-stone-800 shadow-sm">
-                  <iframe
-                    key={`${activeClipIndex}-${playingClip ? "play" : "idle"}`}
-                    src={youtubeEmbedSrc}
-                    title={activeClip?.title || "Reference performance clip"}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    className="w-full h-full border-0"
-                  />
-                </div>
-              ) : (
-                <div className="aspect-video rounded-2xl bg-stone-100 dark:bg-stone-900 flex items-center justify-center text-xs text-stone-500">
-                  Unable to parse YouTube video URL.
-                </div>
-              )}
+              {activeClip ? (
+                <ExcerptPracticePlayer
+                  key={`${activeClipIndex}-${activeClip.url}`}
+                  clip={activeClip}
+                  autoPlayOnLoad={playingClip}
+                />
+              ) : null}
 
               {activeClip?.notes && (
                 <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 text-xs sm:text-sm text-amber-950/90 dark:text-amber-100/90 leading-relaxed">
