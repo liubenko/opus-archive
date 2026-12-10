@@ -789,46 +789,71 @@ export function ScorePdfPreviewModal({
       let fx = snapped ? snapped.x : nx;
       let fy = ny;
 
-      // Minimum visual clearance in normalized height units so a mark's bounding box
-      // never overlaps the notehead, ledger line, or staff line even on compact orchestral parts
-      const minFingerGap = (16 * markScale) / Math.max(400, canvasDims.h);
-      const minBowGap = (23 * markScale) / Math.max(400, canvasDims.h);
-      const minBelowGap = (18 * markScale) / Math.max(400, canvasDims.h);
+      // Visual clearance tuned for engraving:
+      // - Notes inside the staff sit right above the top staff line (cleanly BELOW tempo markings!)
+      // - Notes on/above the top staff line (ledger notes) sit cleanly above the notehead + slur
+      const minStaffFingerGap = (10 * markScale) / Math.max(400, canvasDims.h);
+      const minNoteFingerGap = (15 * markScale) / Math.max(400, canvasDims.h);
+      const minStaffBowGap = (17 * markScale) / Math.max(400, canvasDims.h);
+      const minNoteBowGap = (21 * markScale) / Math.max(400, canvasDims.h);
+      const minBelowGap = (15 * markScale) / Math.max(400, canvasDims.h);
 
       if (snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
+        const isAboveStaff = snapped.y <= snapped.staffTopY + sp * 0.35;
+
         if (placement === "above_bow") {
-          fy = Math.min(
-            snapped.staffTopY - Math.max(sp * 2.6, minBowGap),
-            snapped.y - Math.max(sp * 2.8, minBowGap)
+          const staffIdeal = snapped.staffTopY - Math.max(sp * 2.05, minStaffBowGap);
+          const noteIdeal = snapped.y - Math.max(sp * 2.5, minNoteBowGap);
+          fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
+          const closer = isAboveStaff
+            ? undefined
+            : snapped.staffTopY - Math.max(sp * 1.4, minStaffFingerGap);
+          fy = avoidCanvasInk(
+            canvasRef.current,
+            fx,
+            fy,
+            "up",
+            Math.max(sp * 0.6, 0.0065),
+            2,
+            closer
           );
-          fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 5);
         } else if (placement === "above_finger") {
-          fy = Math.min(
-            snapped.staffTopY - Math.max(sp * 1.65, minFingerGap),
-            snapped.y - Math.max(sp * 2.1, minFingerGap)
+          const staffIdeal = snapped.staffTopY - Math.max(sp * 1.15, minStaffFingerGap);
+          const noteIdeal = snapped.y - Math.max(sp * 1.9, minNoteFingerGap);
+          fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
+          const closer = isAboveStaff
+            ? undefined
+            : snapped.staffTopY - Math.max(sp * 0.88, (8 * markScale) / Math.max(400, canvasDims.h));
+          fy = avoidCanvasInk(
+            canvasRef.current,
+            fx,
+            fy,
+            "up",
+            Math.max(sp * 0.6, 0.0065),
+            2,
+            closer
           );
-          fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 5);
         } else {
           fy = Math.max(
-            snapped.staffBottomY + Math.max(sp * 1.9, minBelowGap),
-            snapped.y + Math.max(sp * 2.1, minBelowGap)
+            snapped.staffBottomY + Math.max(sp * 1.65, minBelowGap),
+            snapped.y + Math.max(sp * 1.9, minBelowGap)
           );
-          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.7, 0.008), 5);
+          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.6, 0.0065), 2);
         }
       } else if (snapToNote) {
         const st = findNearestPdfStaff(currentNotation, ny);
         if (st) {
           const sp = Math.max(0.006, st.staffSpace);
           if (placement === "above_bow") {
-            fy = Math.min(ny, st.topY - Math.max(sp * 2.4, minBowGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 4);
+            fy = Math.min(ny, st.topY - Math.max(sp * 2.0, minStaffBowGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.6, 0.0065), 2);
           } else if (placement === "above_finger") {
-            fy = Math.min(ny, st.topY - Math.max(sp * 1.55, minFingerGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 4);
+            fy = Math.min(ny, st.topY - Math.max(sp * 1.15, minStaffFingerGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.6, 0.0065), 2);
           } else {
-            fy = Math.max(ny, st.bottomY + Math.max(sp * 1.85, minBelowGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.7, 0.008), 4);
+            fy = Math.max(ny, st.bottomY + Math.max(sp * 1.65, minBelowGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.6, 0.0065), 2);
           }
         }
       }

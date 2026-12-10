@@ -627,8 +627,39 @@ export function findNearestPdfStaff(
 }
 
 /**
- * Steps a proposed normalized Y coordinate cleanly away from any ink on the PDF canvas
- * (upward stems, beams, ledger lines, or slurs) so bowings & fingerings land in clear white space.
+ * Checks whether a small box centered at (nx, ny) on the PDF canvas is clear white paper.
+ */
+function isCanvasSpotClear(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  nx: number,
+  ny: number
+): boolean {
+  const halfBoxW = Math.max(4, Math.round(W * 0.0065));
+  const halfBoxH = Math.max(4, Math.round(H * 0.005));
+  const cx = Math.round(nx * W);
+  const cy = Math.round(ny * H);
+  const x0 = Math.max(0, cx - halfBoxW);
+  const y0 = Math.max(0, cy - halfBoxH);
+  const bw = Math.min(W - x0, halfBoxW * 2);
+  const bh = Math.min(H - y0, halfBoxH * 2);
+  if (bw <= 0 || bh <= 0) return true;
+
+  const data = ctx.getImageData(x0, y0, bw, bh).data;
+  let dark = 0;
+  const total = bw * bh;
+  for (let p = 0; p < data.length; p += 4) {
+    const lum = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+    if (lum < 200) dark++;
+  }
+  return dark / total < 0.08;
+}
+
+/**
+ * Steps a proposed normalized Y coordinate cleanly away from local ink (ledger lines,
+ * stems, beams, or slurs) while staying close to the staff so markings sit BELOW
+ * tempo markings / rehearsal text rather than leaping over them.
  */
 export function avoidCanvasInk(
   canvas: HTMLCanvasElement | null,
@@ -636,7 +667,8 @@ export function avoidCanvasInk(
   startNy: number,
   direction: "up" | "down",
   stepNorm: number,
-  maxSteps = 5
+  maxSteps = 2,
+  closerFallbackNy?: number
 ): number {
   if (!canvas || canvas.width < 40 || canvas.height < 40) return startNy;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -644,31 +676,33 @@ export function avoidCanvasInk(
 
   const W = canvas.width;
   const H = canvas.height;
-  const halfBoxW = Math.max(5, Math.round(W * 0.008));
-  const halfBoxH = Math.max(5, Math.round(H * 0.0065));
 
+  // 1. If the ideal spot is already clear white space, keep it!
+  if (isCanvasSpotClear(ctx, W, H, nx, startNy)) {
+    return startNy;
+  }
+
+  // 2. Before climbing higher (which might leap over a tempo mark!), check if a slightly
+  //    closer slot right above the staff is clean white paper (sits neatly BELOW tempo text!)
+  if (
+    typeof closerFallbackNy === "number" &&
+    isCanvasSpotClear(ctx, W, H, nx, closerFallbackNy)
+  ) {
+    return closerFallbackNy;
+  }
+
+  // 3. Otherwise step gently outward (bounded to maxSteps so we never jump above tempo headers)
   let ny = startNy;
-  for (let i = 0; i < maxSteps; i++) {
-    const cx = Math.round(nx * W);
-    const cy = Math.round(ny * H);
-    const x0 = Math.max(0, cx - halfBoxW);
-    const y0 = Math.max(0, cy - halfBoxH);
-    const bw = Math.min(W - x0, halfBoxW * 2);
-    const bh = Math.min(H - y0, halfBoxH * 2);
-    if (bw <= 0 || bh <= 0) break;
-
-    const data = ctx.getImageData(x0, y0, bw, bh).data;
-    let dark = 0;
-    const total = bw * bh;
-    for (let p = 0; p < data.length; p += 4) {
-      const lum = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
-      if (lum < 200) dark++;
-    }
-    // Clear white paper (< 7% dark pixels) -> stop right here!
-    if (dark / total < 0.07) {
+  for (let i = 1; i <= maxSteps; i++) {
+    ny =
+      direction === "up"
+        ? Math.max(0.015, startNy - stepNorm * i)
+        : Math.min(0.985, startNy + stepNorm * i);
+    if (isCanvasSpotClear(ctx, W, H, nx, ny)) {
       return ny;
     }
-    ny = direction === "up" ? Math.max(0.015, ny - stepNorm) : Math.min(0.985, ny + stepNorm);
   }
-  return ny;
+
+  // If still obstructed (e.g. thick tempo header), prefer the closer-to-staff position
+  return typeof closerFallbackNy === "number" ? closerFallbackNy : startNy;
 }
