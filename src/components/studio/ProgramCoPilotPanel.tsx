@@ -376,11 +376,6 @@ export function ProgramCoPilotPanel({
                                   {c.era}
                                 </span>
                               )}
-                              {c?.gender === "female" && (
-                                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50">
-                                  Woman Composer
-                                </span>
-                              )}
                               {w.key_signature && <span>· {w.key_signature}</span>}
                             </div>
 

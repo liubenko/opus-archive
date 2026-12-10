@@ -900,18 +900,11 @@ export function WorksDirectory({
                             >
                               {composer.name}
                             </Link>
-                            <div className="flex items-center gap-1 mt-1 flex-wrap">
-                              <span
-                                className={`inline-block text-[10px] px-2 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
-                              >
-                                {composer.era}
-                              </span>
-                              {composer.gender === "female" && (
-                                <span className="inline-block text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50">
-                                  Woman
-                                </span>
-                              )}
-                            </div>
+                            <span
+                              className={`inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
+                            >
+                              {composer.era}
+                            </span>
                           </div>
                         ) : (
                           "—"
