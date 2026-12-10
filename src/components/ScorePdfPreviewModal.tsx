@@ -48,7 +48,8 @@ interface PdfRenderTask {
 interface PdfPageProxy {
   getViewport: (opts: { scale: number }) => PdfViewport;
   render: (opts: {
-    canvasContext: CanvasRenderingContext2D;
+    canvas: HTMLCanvasElement;
+    canvasContext?: CanvasRenderingContext2D;
     viewport: PdfViewport;
   }) => PdfRenderTask;
 }
@@ -326,6 +327,7 @@ export function ScorePdfPreviewModal({
         const loadingTask = pdfjs.getDocument({
           data: new Uint8Array(arrayBuf),
           useSystemFonts: true,
+          wasmUrl: "/pdfjs-wasm/",
         });
         const doc = (await loadingTask.promise) as unknown as PdfDocumentProxy;
         pdfDocRef.current = doc;
@@ -349,7 +351,7 @@ export function ScorePdfPreviewModal({
             offscreen.height = Math.max(16, Math.floor(vp.height));
             offCtx.fillStyle = "#ffffff";
             offCtx.fillRect(0, 0, offscreen.width, offscreen.height);
-            await page.render({ canvasContext: offCtx, viewport: vp }).promise;
+            await page.render({ canvas: offscreen, canvasContext: offCtx, viewport: vp }).promise;
             fpPages.push(
               computeCanvasPageFingerprint(offscreen, p, vp1.width, vp1.height)
             );
@@ -432,7 +434,13 @@ export function ScorePdfPreviewModal({
 
   // Render active PDF page onto high-DPI canvas
   useEffect(() => {
-    if (!pdfDoc || !canvasRef.current || currentPage < 1 || currentPage > numPages) {
+    if (
+      loadingPdf ||
+      !pdfDoc ||
+      !canvasRef.current ||
+      currentPage < 1 ||
+      currentPage > numPages
+    ) {
       return;
     }
 
@@ -470,6 +478,7 @@ export function ScorePdfPreviewModal({
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         const task = page.render({
+          canvas,
           canvasContext: ctx,
           viewport: renderViewport,
         });
@@ -479,7 +488,7 @@ export function ScorePdfPreviewModal({
         // Ignore expected cancellations during rapid zoom/page turns
         const msg = err instanceof Error ? err.message : "";
         if (!msg.includes("Rendering cancelled")) {
-          setPdfError("Error rendering PDF page.");
+          setPdfError(`Error rendering PDF page: ${msg || "unknown error"}`);
         }
       }
     }
@@ -493,7 +502,7 @@ export function ScorePdfPreviewModal({
         renderTaskRef.current = null;
       }
     };
-  }, [pdfDoc, currentPage, numPages, zoom]);
+  }, [pdfDoc, currentPage, numPages, zoom, loadingPdf]);
 
   const canonicalPage = Math.max(1, currentPage + pageOffset);
 

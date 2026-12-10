@@ -8,6 +8,7 @@ import {
 import {
   normalizePageFingerprints,
   rankScoreFileMatches,
+  stripImslpFilenamePrefix,
 } from "@/lib/score-backbone";
 import type { ScoreFile } from "@/types/database";
 
@@ -98,9 +99,15 @@ export async function POST(request: Request) {
     );
   }
   if (imslpFilename) {
+    const stripped = stripImslpFilenamePrefix(imslpFilename);
     queries.push(
       client.from("score_files").select("*").ilike("imslp_filename", imslpFilename).limit(10)
     );
+    if (stripped !== imslpFilename.toLowerCase()) {
+      queries.push(
+        client.from("score_files").select("*").ilike("imslp_filename", stripped).limit(10)
+      );
+    }
   }
   if (fileSha256) {
     queries.push(

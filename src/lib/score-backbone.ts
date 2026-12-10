@@ -624,6 +624,10 @@ export interface MatchCandidateInput {
   plate_number?: string | null;
 }
 
+export function stripImslpFilenamePrefix(name: string): string {
+  return name.trim().replace(/^IMSLP\d+-/i, "").toLowerCase();
+}
+
 /**
  * Ranks candidate `score_files` rows against a client PDF's identifiers,
  * SHA-256, per-page perceptual ink hashes, and metadata.
@@ -635,14 +639,23 @@ export function rankScoreFileMatches(
   const results: ScoreMatchResult[] = [];
   const targetImslpId = input.imslp_file_id?.trim().toUpperCase() || null;
   const targetFilename = input.imslp_filename?.trim().toLowerCase() || null;
+  const targetFilenameBase = input.imslp_filename
+    ? stripImslpFilenamePrefix(input.imslp_filename)
+    : null;
   const targetSha = input.file_sha256?.trim().toLowerCase() || null;
   const clientPages = input.page_fingerprints ?? [];
 
   for (const sf of candidates) {
-    // Tier 1a: Exact IMSLP file ID or canonical IMSLP filename
+    const sfFilename = sf.imslp_filename?.toLowerCase() || null;
+    const sfFilenameBase = sf.imslp_filename
+      ? stripImslpFilenamePrefix(sf.imslp_filename)
+      : null;
+
+    // Tier 1a: Exact IMSLP file ID or canonical IMSLP filename (with or without IMSLP#####- prefix)
     if (
       (targetImslpId && sf.imslp_file_id?.toUpperCase() === targetImslpId) ||
-      (targetFilename && sf.imslp_filename?.toLowerCase() === targetFilename)
+      (targetFilename && sfFilename === targetFilename) ||
+      (targetFilenameBase && sfFilenameBase && sfFilenameBase === targetFilenameBase)
     ) {
       results.push({
         score_file: sf,
