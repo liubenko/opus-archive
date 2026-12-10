@@ -232,7 +232,10 @@ export default async function HomePage() {
       )}
 
       {/* Composers Directory */}
-      <ComposerDirectory composers={composers} />
+      <ComposerDirectory
+        composers={composers}
+        initialSeed={Math.floor(Math.random() * 2147483647)}
+      />
     </div>
   );
 }

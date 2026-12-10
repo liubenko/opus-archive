@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Filter, Music, Globe, Search, FileMusic, Sparkles } from "lucide-react";
+import { ArrowRight, Filter, Music, Globe, Search, FileMusic, Sparkles, Shuffle } from "lucide-react";
 import type { ComposerWithWorkCount } from "@/types/database";
 import { ERA_ORDER, formatLifespan, getEraStyle } from "@/lib/constants";
 import { ComposerAvatar } from "./ComposerAvatar";
@@ -12,15 +12,32 @@ import { matchesSearchQuery } from "@/lib/cyrillic-search";
 
 interface ComposerDirectoryProps {
   composers: ComposerWithWorkCount[];
+  initialSeed?: number;
 }
 
-type SortOption = "rank" | "chronological" | "alphabetical" | "most_works";
+type SortOption =
+  | "random"
+  | "chronological"
+  | "rank"
+  | "alphabetical"
+  | "most_works";
 
-export function ComposerDirectory({ composers }: ComposerDirectoryProps) {
+function seededHash(id: number, seed: number): number {
+  let x = (id ^ seed) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0;
+  return (x ^ (x >>> 16)) >>> 0;
+}
+
+export function ComposerDirectory({
+  composers,
+  initialSeed = 42,
+}: ComposerDirectoryProps) {
   const [selectedEra, setSelectedEra] = useState<string>("All");
   const [selectedNationality, setSelectedNationality] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [sortBy, setSortBy] = useState<SortOption>("chronological");
+  const [sortBy, setSortBy] = useState<SortOption>("random");
+  const [shuffleSeed, setShuffleSeed] = useState<number>(initialSeed);
 
   const availableEras = useMemo(() => {
     const present = new Set(composers.map((c) => c.era));
@@ -49,6 +66,9 @@ export function ComposerDirectory({ composers }: ComposerDirectoryProps) {
     });
 
     return [...list].sort((a, b) => {
+      if (sortBy === "random") {
+        return seededHash(a.id, shuffleSeed) - seededHash(b.id, shuffleSeed);
+      }
       if (sortBy === "chronological") {
         return a.birth_year - b.birth_year;
       }
@@ -60,7 +80,7 @@ export function ComposerDirectory({ composers }: ComposerDirectoryProps) {
       }
       return (a.rank_order ?? 999) - (b.rank_order ?? 999);
     });
-  }, [composers, selectedEra, selectedNationality, searchQuery, sortBy]);
+  }, [composers, selectedEra, selectedNationality, searchQuery, sortBy, shuffleSeed]);
 
   return (
     <section className="space-y-6">
@@ -131,17 +151,38 @@ export function ComposerDirectory({ composers }: ComposerDirectoryProps) {
 
           <SelectMenu
             value={sortBy}
-            onChange={(v) => setSortBy(v as SortOption)}
+            onChange={(v) => {
+              const next = v as SortOption;
+              setSortBy(next);
+              if (next === "random") {
+                setShuffleSeed(Math.floor(Math.random() * 2147483647));
+              }
+            }}
             ariaLabel="Sort composers"
             align="right"
             icon={<Filter className="w-3.5 h-3.5" />}
             options={[
+              { value: "random", label: "Random (Discover)" },
               { value: "chronological", label: "Chronological (Birth Year)" },
               { value: "rank", label: "Curated Order" },
               { value: "alphabetical", label: "Alphabetical (Last Name)" },
               { value: "most_works", label: "Most Works" },
             ]}
           />
+
+          {sortBy === "random" && (
+            <button
+              type="button"
+              onClick={() =>
+                setShuffleSeed(Math.floor(Math.random() * 2147483647))
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
+              title="Shuffle composers"
+            >
+              <Shuffle className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+              Shuffle
+            </button>
+          )}
         </div>
       </div>
 
