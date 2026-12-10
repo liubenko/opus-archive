@@ -105,47 +105,45 @@ export default async function HomePage() {
         </div>
 
         {/* Stat Strip + Quick Links */}
-        <div className="mt-8 pt-6 border-t border-stone-200/80 dark:border-stone-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-6 sm:gap-8">
-            <div>
-              <span className="font-serif text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
+        <div className="mt-8 pt-6 border-t border-stone-200/80 dark:border-stone-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="grid grid-cols-3 sm:inline-flex sm:items-center divide-x divide-stone-200 dark:divide-stone-800">
+            <div className="pr-4 sm:pr-7">
+              <span className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] tabular-nums">
                 {composers.length}
               </span>
-              <span className="block text-xs text-stone-500 dark:text-stone-400">
+              <span className="block text-[11px] sm:text-xs text-stone-500 dark:text-stone-400">
                 Composers
               </span>
             </div>
-            <div className="h-8 w-px bg-stone-200 dark:bg-stone-800" />
-            <div>
-              <span className="font-serif text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
+            <div className="px-4 sm:px-7">
+              <span className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] tabular-nums">
                 {totalWorks.toLocaleString()}
               </span>
-              <span className="block text-xs text-stone-500 dark:text-stone-400">
+              <span className="block text-[11px] sm:text-xs text-stone-500 dark:text-stone-400">
                 Cataloged Works
               </span>
             </div>
-            <div className="h-8 w-px bg-stone-200 dark:bg-stone-800" />
-            <div>
-              <span className="font-serif text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
+            <div className="pl-4 sm:pl-7">
+              <span className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] tabular-nums">
                 {totalRelations}
               </span>
-              <span className="block text-xs text-stone-500 dark:text-stone-400">
+              <span className="block text-[11px] sm:text-xs text-stone-500 dark:text-stone-400">
                 Lineage Connections
               </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Link
               href="/works"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-950 dark:hover:text-white transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               <Library className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
               Full Works Index
             </Link>
             <Link
               href="/explore"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-xs font-medium text-white dark:text-[#11100e] hover:opacity-90 transition-opacity"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-xs font-medium text-white dark:text-[#11100e] hover:opacity-90 transition-opacity whitespace-nowrap"
             >
               <Network className="w-3.5 h-3.5 text-[#e8d5b0] dark:text-[#11100e]" />
               Open Influence Map &amp; Timeline
