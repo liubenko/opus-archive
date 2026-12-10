@@ -374,6 +374,9 @@ export function ScorePdfPreviewModal({
     y: number;
     x2: number;
     y2: number;
+    anchorY?: number;
+    anchorY2?: number;
+    anchorOffset?: number;
   } | null>(null);
   const [draftStroke, setDraftStroke] = useState<OverlayStroke | null>(null);
 
@@ -1038,10 +1041,17 @@ export function ScorePdfPreviewModal({
     if (tool === "slur") {
       e.currentTarget.setPointerCapture(e.pointerId);
       const sx = snapped ? snapped.x : nx;
-      const sy = snapped
-        ? Math.max(0.01, snapped.y - snapped.staffSpace * 1.05)
-        : ny;
-      setDraftSlur({ x: sx, y: sy, x2: sx, y2: sy });
+      const offset = snapped ? Math.max(0.008, snapped.staffSpace * 1.05) : undefined;
+      const sy = snapped && offset ? Math.max(0.01, snapped.y - offset) : ny;
+      setDraftSlur({
+        x: sx,
+        y: sy,
+        x2: sx,
+        y2: sy,
+        anchorY: snapped?.y,
+        anchorY2: snapped?.y,
+        anchorOffset: offset,
+      });
       return;
     }
 
@@ -1063,6 +1073,7 @@ export function ScorePdfPreviewModal({
     const [nx, ny] = getNormalizedCoords(e);
 
     // 1. Reshaping a selected Slur's apex control handle
+    //    Automatically flips endpoints between TOP of notehead (arch up) & BOTTOM of notehead (arch down)!
     if (draggingSlurId) {
       mutateActivePage((b) => ({
         ...b,
@@ -1070,17 +1081,55 @@ export function ScorePdfPreviewModal({
           if (m.id !== draggingSlurId || typeof m.x2 !== "number" || typeof m.y2 !== "number") {
             return m;
           }
+
+          // Resolve notehead centers (from stored anchorY or live note detection fallback)
+          let aY = m.anchorY;
+          let aY2 = m.anchorY2;
+          let aOff = m.anchorOffset;
+          if (aY === undefined || aY2 === undefined || aOff === undefined) {
+            const n1 = findNearestPdfNote(currentNotation, m.x, m.y, pageAspect, 0.03);
+            const n2 = findNearestPdfNote(currentNotation, m.x2, m.y2, pageAspect, 0.03);
+            if (n1 || n2) {
+              const sp = n1?.staffSpace ?? n2?.staffSpace ?? 0.01;
+              aOff = Math.max(0.008, sp * 1.05);
+              aY = n1 ? n1.y : m.y + ((m.curveHeight ?? -0.02) < 0 ? aOff : -aOff);
+              aY2 = n2 ? n2.y : m.y2 + ((m.curveHeight ?? -0.02) < 0 ? aOff : -aOff);
+            }
+          }
+
+          const refMidY =
+            aY !== undefined && aY2 !== undefined ? (aY + aY2) / 2 : (m.y + m.y2) / 2;
+          const invertDown = ny > refMidY;
+
+          const nextY =
+            aY !== undefined && aOff !== undefined
+              ? Number(Math.max(0.01, Math.min(0.99, invertDown ? aY + aOff : aY - aOff)).toFixed(4))
+              : m.y;
+          const nextY2 =
+            aY2 !== undefined && aOff !== undefined
+              ? Number(Math.max(0.01, Math.min(0.99, invertDown ? aY2 + aOff : aY2 - aOff)).toFixed(4))
+              : m.y2;
+
           const spanX = m.x2 - m.x;
           const midX = (m.x + m.x2) / 2;
-          const midY = (m.y + m.y2) / 2;
+          const midY = (nextY + nextY2) / 2;
           // Quadratic Bezier midpoint at t=0.5 is 0.5*mid + 0.5*ctrl -> ctrlOffset = 2*(cursor - mid)
-          const curveHeight = Math.max(-0.12, Math.min(0.12, (ny - midY) * 2));
+          let curveHeight = Math.max(-0.12, Math.min(0.12, (ny - midY) * 2));
+          // Keep a clean minimum arch in the chosen direction so it never flattens through the noteheads
+          if (invertDown && curveHeight < 0.01) curveHeight = 0.01;
+          if (!invertDown && curveHeight > -0.01) curveHeight = -0.01;
+
           const curveShift =
             Math.abs(spanX) > 0.01
               ? Math.max(-0.45, Math.min(0.45, ((nx - midX) * 2) / spanX))
               : 0;
           return {
             ...m,
+            y: nextY,
+            y2: nextY2,
+            anchorY: aY,
+            anchorY2: aY2,
+            anchorOffset: aOff,
             curveHeight: Number(curveHeight.toFixed(4)),
             curveShift: Number(curveShift.toFixed(3)),
           };
@@ -1115,10 +1164,22 @@ export function ScorePdfPreviewModal({
         : null;
       setHoveredSnapNote(snappedEnd);
       const ex = snappedEnd ? snappedEnd.x : nx;
-      const ey = snappedEnd
-        ? Math.max(0.01, snappedEnd.y - snappedEnd.staffSpace * 1.05)
-        : ny;
-      setDraftSlur((prev) => (prev ? { ...prev, x2: ex, y2: ey } : null));
+      const endOffset = snappedEnd
+        ? Math.max(0.008, snappedEnd.staffSpace * 1.05)
+        : draftSlur.anchorOffset;
+      const ey =
+        snappedEnd && endOffset ? Math.max(0.01, snappedEnd.y - endOffset) : ny;
+      setDraftSlur((prev) =>
+        prev
+          ? {
+              ...prev,
+              x2: ex,
+              y2: ey,
+              anchorY2: snappedEnd?.y,
+              anchorOffset: prev.anchorOffset ?? endOffset,
+            }
+          : null
+      );
       return;
     }
 
@@ -1199,6 +1260,9 @@ export function ScorePdfPreviewModal({
           y: draftSlur.y,
           x2: draftSlur.x2,
           y2: draftSlur.y2,
+          anchorY: draftSlur.anchorY,
+          anchorY2: draftSlur.anchorY2,
+          anchorOffset: draftSlur.anchorOffset,
           curveHeight: -Math.min(0.036, Math.max(0.014, dist * 0.24)),
           curveShift: 0,
           color: inkColor,

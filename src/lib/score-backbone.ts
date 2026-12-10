@@ -70,6 +70,10 @@ export interface OverlayMark {
   curveHeight?: number;
   /** Slur horizontal apex shift (-0.45..+0.45, 0 = centered) */
   curveShift?: number;
+  /** Optional snapped notehead centers & half-offset so flipping a slur above/below moves endpoints to top/bottom of noteheads */
+  anchorY?: number;
+  anchorY2?: number;
+  anchorOffset?: number;
   /** Optional Opus Archive music_terms slug for interactive definitions */
   termSlug?: string;
 }
