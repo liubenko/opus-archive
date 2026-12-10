@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Headphones,
   Play,
+  Pause,
   ExternalLink,
   Sparkles,
   Heart,
@@ -45,6 +46,7 @@ interface ActivePlayerTarget {
   appleMusicUrl?: string | null;
   spotifyUrl?: string | null;
   platform: StreamingPlatform;
+  autoPlay?: boolean;
 }
 
 interface ItunesCandidate {
@@ -110,6 +112,46 @@ export function WorkListeningPanel({
   const [activePlayer, setActivePlayer] = useState<ActivePlayerTarget | null>(
     null
   );
+  const [isPlaying, setIsPlaying] = useState(false);
+  const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const sendYtCommand = (func: "playVideo" | "pauseVideo") => {
+    const win = ytIframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      JSON.stringify({ event: "command", func, args: [] }),
+      "*"
+    );
+  };
+
+  // Sync Play/Pause button state with YouTube iframe events (e.g. if user clicks inside video)
+  useEffect(() => {
+    function onMessage(e: MessageEvent) {
+      if (
+        typeof e.origin !== "string" ||
+        (!e.origin.includes("youtube.com") &&
+          !e.origin.includes("youtube-nocookie.com"))
+      ) {
+        return;
+      }
+      try {
+        const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (
+          data &&
+          data.event === "infoDelivery" &&
+          typeof data.info?.playerState === "number"
+        ) {
+          const st = data.info.playerState;
+          if (st === 1 || st === 3) setIsPlaying(true);
+          else if (st === 2 || st === 0 || st === -1) setIsPlaying(false);
+        }
+      } catch {
+        // Ignore non-JSON postMessage payloads
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
   const [addingRec, setAddingRec] = useState(false);
   const [savingRec, setSavingRec] = useState(false);
@@ -297,8 +339,10 @@ export function WorkListeningPanel({
 
   const openRecordingInPlayer = (
     rec: WorkRecording,
-    preferredPlatform?: StreamingPlatform
+    preferredPlatform?: StreamingPlatform,
+    options?: { toggleIfActive?: boolean }
   ) => {
+    const targetId = `rec-${rec.id}`;
     const plat =
       preferredPlatform ??
       firstAvailablePlatform(
@@ -307,8 +351,31 @@ export function WorkListeningPanel({
         rec.spotify_url
       );
     if (!plat) return;
+
+    // If this exact recording is already active and the user clicked its Play/Pause button:
+    if (
+      options?.toggleIfActive &&
+      activePlayer?.id === targetId &&
+      (!preferredPlatform || activePlayer.platform === preferredPlatform)
+    ) {
+      if (activePlayer.platform === "youtube") {
+        if (isPlaying) {
+          sendYtCommand("pauseVideo");
+          setIsPlaying(false);
+        } else {
+          sendYtCommand("playVideo");
+          setIsPlaying(true);
+        }
+      } else {
+        // Apple Music / Spotify iframes don't expose cross-origin pause; close player to stop playback
+        setActivePlayer(null);
+        setIsPlaying(false);
+      }
+      return;
+    }
+
     setActivePlayer({
-      id: `rec-${rec.id}`,
+      id: targetId,
       label: rec.performers_text,
       subtitle: [
         rec.conductor ? `cond. ${rec.conductor}` : null,
@@ -321,7 +388,9 @@ export function WorkListeningPanel({
       appleMusicUrl: rec.apple_music_url,
       spotifyUrl: rec.spotify_url,
       platform: plat,
+      autoPlay: true,
     });
+    setIsPlaying(plat === "youtube");
   };
 
   const openWorkDefaultInPlayer = (preferredPlatform?: StreamingPlatform) => {
@@ -335,7 +404,9 @@ export function WorkListeningPanel({
       appleMusicUrl,
       spotifyUrl,
       platform: plat,
+      autoPlay: true,
     });
+    setIsPlaying(plat === "youtube");
   };
 
   // Resolve current embed for the active inline player
@@ -422,11 +493,12 @@ export function WorkListeningPanel({
               {activeYtId && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setActivePlayer((p) =>
-                      p ? { ...p, platform: "youtube" } : null
-                    )
-                  }
+                      p ? { ...p, platform: "youtube", autoPlay: true } : null
+                    );
+                    setIsPlaying(true);
+                  }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
                     activePlayer.platform === "youtube"
                       ? "bg-red-600 text-white"
@@ -439,11 +511,12 @@ export function WorkListeningPanel({
               {activeApple && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setActivePlayer((p) =>
-                      p ? { ...p, platform: "apple" } : null
-                    )
-                  }
+                      p ? { ...p, platform: "apple", autoPlay: false } : null
+                    );
+                    setIsPlaying(false);
+                  }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
                     activePlayer.platform === "apple"
                       ? "bg-pink-600 text-white"
@@ -456,11 +529,12 @@ export function WorkListeningPanel({
               {activeSpotify && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setActivePlayer((p) =>
-                      p ? { ...p, platform: "spotify" } : null
-                    )
-                  }
+                      p ? { ...p, platform: "spotify", autoPlay: false } : null
+                    );
+                    setIsPlaying(false);
+                  }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
                     activePlayer.platform === "spotify"
                       ? "bg-emerald-600 text-white"
@@ -472,7 +546,10 @@ export function WorkListeningPanel({
               )}
               <button
                 type="button"
-                onClick={() => setActivePlayer(null)}
+                onClick={() => {
+                  setActivePlayer(null);
+                  setIsPlaying(false);
+                }}
                 className="p-1 rounded-lg text-stone-400 hover:text-white cursor-pointer ml-1"
                 title="Close player"
               >
@@ -485,8 +562,17 @@ export function WorkListeningPanel({
           {activePlayer.platform === "youtube" && activeYtId && (
             <div className="aspect-video w-full bg-black">
               <iframe
+                ref={ytIframeRef}
                 key={`yt-${activeYtId}`}
-                src={`https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0`}
+                src={`https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0&enablejsapi=1${
+                  activePlayer.autoPlay ? "&autoplay=1" : ""
+                }`}
+                onLoad={() => {
+                  ytIframeRef.current?.contentWindow?.postMessage(
+                    JSON.stringify({ event: "listening" }),
+                    "*"
+                  );
+                }}
                 title={`${activePlayer.label} — YouTube`}
                 className="w-full h-full border-0"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -658,15 +744,36 @@ export function WorkListeningPanel({
                     {canPlayInline && (
                       <button
                         type="button"
-                        onClick={() => openRecordingInPlayer(rec)}
+                        onClick={() =>
+                          openRecordingInPlayer(rec, undefined, {
+                            toggleIfActive: true,
+                          })
+                        }
                         className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer ${
                           isCurrent
                             ? "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
                             : "bg-[#1a1816] dark:bg-stone-800 text-[#d4af6a] hover:bg-[#9a7432] hover:text-white"
                         }`}
-                        title="Play inline"
+                        title={
+                          isCurrent && isPlaying
+                            ? "Pause playback"
+                            : isCurrent
+                              ? "Resume playback"
+                              : "Play inline"
+                        }
+                        aria-label={
+                          isCurrent && isPlaying
+                            ? "Pause playback"
+                            : isCurrent
+                              ? "Resume playback"
+                              : "Play inline"
+                        }
                       >
-                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                        {isCurrent && isPlaying ? (
+                          <Pause className="w-4 h-4 fill-current" />
+                        ) : (
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        )}
                       </button>
                     )}
                     <div className="min-w-0 space-y-1">
