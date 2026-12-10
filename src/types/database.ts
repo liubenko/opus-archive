@@ -1639,6 +1639,14 @@ export type Database = {
         Args: { payload: Json };
         Returns: Json;
       };
+      merge_works: {
+        Args: {
+          p_winner_id: number;
+          p_loser_id: number;
+          p_preferred_title?: string;
+        };
+        Returns: Json;
+      };
       search_catalog: {
         Args: {
           era_filter?: string;

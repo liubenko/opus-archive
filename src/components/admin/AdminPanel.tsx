@@ -23,6 +23,7 @@ import {
   Globe2,
   Building2,
   Mic2,
+  GitMerge,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -35,6 +36,7 @@ import { ERA_ORDER, RELATION_META, formatLifespan } from "@/lib/constants";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { AdminWorldStageTab } from "./AdminWorldStageTab";
 import { AdminStageDirectoryTab } from "./AdminStageDirectoryTab";
+import { AdminDedupTab } from "./AdminDedupTab";
 import { AdminBatchEnrichPanel } from "./AdminBatchEnrichPanel";
 
 const WORK_GENRES = [
@@ -59,6 +61,7 @@ type TabId =
   | "venues"
   | "composers"
   | "works"
+  | "dedup"
   | "relations"
   | "settings";
 
@@ -843,6 +846,7 @@ export function AdminPanel() {
     },
     { id: "composers", label: `Composers (${composers.length})`, icon: Users },
     { id: "works", label: `Works (${stats.works})`, icon: Music },
+    { id: "dedup", label: "Duplicate Cleaner", icon: GitMerge },
     { id: "relations", label: `Connections (${relations.length})`, icon: Network },
     { id: "settings", label: "Site Tweaks", icon: Settings },
   ];
@@ -1822,6 +1826,8 @@ export function AdminPanel() {
       )}
 
       {/* TAB 4: CONNECTIONS */}
+      {activeTab === "dedup" && <AdminDedupTab />}
+
       {activeTab === "relations" && (
         <div className="space-y-6">
           <form
