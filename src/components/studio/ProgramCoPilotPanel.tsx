@@ -20,12 +20,12 @@ import type {
 } from "@/lib/program-curator";
 import { getEraStyle } from "@/lib/constants";
 
-type FocusMode = "balanced" | "thematic" | "women" | "virtuoso" | "encore";
+type FocusMode = "balanced" | "thematic" | "fresh" | "virtuoso" | "encore";
 
 const FOCUS_TABS: Array<{ id: FocusMode; label: string }> = [
   { id: "balanced", label: "Balanced (3 Options)" },
   { id: "thematic", label: "Historical Circle" },
-  { id: "women", label: "Women Composers" },
+  { id: "fresh", label: "Fresh Voices & Gems" },
   { id: "virtuoso", label: "Virtuoso Finale" },
   { id: "encore", label: "Encore" },
 ];

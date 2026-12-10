@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
       targetHalf?: 1 | 2;
       targetMinutes?: number;
       performerHint?: string;
-      focus?: "balanced" | "women" | "thematic" | "virtuoso" | "encore";
+      focus?: "balanced" | "fresh" | "women" | "thematic" | "virtuoso" | "encore";
       instrumentOverride?: string[];
     };
 
@@ -133,20 +133,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Pool C: Women composers & underrepresented voices matching lead instrument
+    // Pool C: Fresh voices, overlooked composers & rarely performed gems matching lead instrument
     poolPromises.push(
       (async () => {
         let q = supabase
           .from("works")
           .select(WORK_CURATOR_SELECT)
-          .contains("curatorial_tags", ["women-composers"]);
+          .or("curatorial_tags.cs.{underrepresented},is_popular.eq.false")
+          .not("duration_minutes", "is", null);
         if (primaryLeadInstrument) {
           q = q.contains("featured_instruments", [primaryLeadInstrument]);
         }
         const { data } = await q
-          .order("is_popular", { ascending: false })
           .order("duration_minutes", { ascending: false, nullsFirst: false })
-          .limit(60);
+          .limit(90);
         return (data ?? []) as unknown as CuratorWork[];
       })()
     );

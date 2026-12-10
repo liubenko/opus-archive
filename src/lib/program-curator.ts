@@ -67,7 +67,7 @@ export interface SuggestedWorkItem {
 
 export interface SuggestedHalfPackage {
   id: string;
-  strategy: "dramaturgy" | "thematic" | "virtuoso" | "women" | "encore";
+  strategy: "dramaturgy" | "thematic" | "virtuoso" | "fresh" | "encore";
   title: string;
   subtitle: string;
   totalMinutes: number;
@@ -297,7 +297,10 @@ function isStageCompatible(
   }
 
   const unaccompaniedSubset =
-    !exact && nonPianoStage.length > 0 && cInst.some((i) => nonPianoStage.includes(i));
+    !exact &&
+    cInst.length === 1 &&
+    nonPianoStage.length > 0 &&
+    nonPianoStage.includes(cInst[0]);
 
   return { compatible: true, exact, unaccompaniedSubset };
 }
@@ -323,7 +326,7 @@ export function buildProgramSuggestions(params: {
   targetHalf: 1 | 2;
   targetMinutes: number;
   performerHint?: string;
-  focus?: "balanced" | "women" | "thematic" | "virtuoso" | "encore";
+  focus?: "balanced" | "fresh" | "women" | "thematic" | "virtuoso" | "encore";
   candidates: CuratorWork[];
   relations: ComposerRelationLink[];
 }): ProgramSuggestionResponse {
@@ -359,10 +362,13 @@ export function buildProgramSuggestions(params: {
   const anchorEras = Array.from(
     new Set(anchorWorks.map((w) => w.composers?.era).filter(Boolean) as string[])
   );
+  const anchorEraRanks = anchorEras.map((e) => ERA_RANK[e] ?? 5);
   const anchorEraAvg =
-    anchorEras.length > 0
-      ? anchorEras.reduce((s, e) => s + (ERA_RANK[e] ?? 5), 0) / anchorEras.length
+    anchorEraRanks.length > 0
+      ? anchorEraRanks.reduce((s, r) => s + r, 0) / anchorEraRanks.length
       : 3;
+  const maxAnchorEraRank =
+    anchorEraRanks.length > 0 ? Math.max(...anchorEraRanks) : 3;
 
   const existingNationalities = Array.from(
     new Set(
@@ -440,7 +446,7 @@ export function buildProgramSuggestions(params: {
   // Helper to score a candidate under a specific curatorial lens
   function scoreCandidate(
     w: CuratorWork,
-    lens: "dramaturgy" | "thematic" | "virtuoso" | "women" | "encore"
+    lens: "dramaturgy" | "thematic" | "virtuoso" | "fresh" | "encore"
   ): SuggestedWorkItem {
     const dur = estimateWorkDuration(w);
     const comp = w.composers;
@@ -455,6 +461,9 @@ export function buildProgramSuggestions(params: {
     } else if (compat.unaccompaniedSubset) {
       score += 16;
       reasons.push("Unaccompanied solo spotlight");
+    } else if (detectedInstruments.length > 0 && (w.featured_instruments?.length ?? 0) > 0) {
+      score += 18;
+      reasons.push(`Fits ${formatInstrumentStageLabel(w.featured_instruments)}`);
     }
 
     // 2. Real duration & catalog quality
@@ -472,9 +481,16 @@ export function buildProgramSuggestions(params: {
     const eraRank = comp?.era ? (ERA_RANK[comp.era] ?? 5) : 5;
     if (anchorEras.length > 0 && comp?.era) {
       if (targetHalf === 2) {
-        if (eraRank > anchorEraAvg && eraRank - anchorEraAvg <= 4) {
+        if (eraRank > maxAnchorEraRank && eraRank - maxAnchorEraRank <= 4) {
           score += lens === "dramaturgy" ? 32 : 14;
-          reasons.push(`Advances ${anchorEras[0]} Half I → ${comp.era}`);
+          reasons.push(
+            anchorEras.length === 1
+              ? `Advances ${anchorEras[0]} Half I → ${comp.era}`
+              : `Advances Half I → ${comp.era}`
+          );
+        } else if (eraRank > anchorEraAvg && !anchorEras.includes(comp.era)) {
+          score += lens === "dramaturgy" ? 20 : 10;
+          reasons.push(`Era contrast (${comp.era})`);
         } else if (eraRank === anchorEraAvg && lens !== "dramaturgy") {
           score += 6;
         } else if (eraRank < anchorEraAvg - 1) {
@@ -576,15 +592,22 @@ export function buildProgramSuggestions(params: {
       }
     }
 
-    if (lens === "women") {
-      if (comp?.gender === "female") {
-        score += 48;
-        reasons.push("Women composer spotlight");
-      } else if (comp?.is_underrepresented || ctags.includes("underrepresented")) {
-        score += 22;
-        reasons.push("Underrepresented voice");
+    if (lens === "fresh") {
+      const isRareGem = !w.is_popular;
+      const isUnderrepresented = Boolean(
+        comp?.is_underrepresented || ctags.includes("underrepresented")
+      );
+      if (isRareGem && isUnderrepresented) {
+        score += 46;
+        reasons.push("Rarely performed hidden gem");
+      } else if (isRareGem) {
+        score += 36;
+        reasons.push("Rarely programmed repertoire");
+      } else if (isUnderrepresented) {
+        score += 34;
+        reasons.push("Fresh curatorial voice");
       } else {
-        score -= 40;
+        score -= 24;
       }
     }
 
@@ -638,7 +661,7 @@ export function buildProgramSuggestions(params: {
 
   // Helper to assemble a realistic 1–2 piece half package that fits remainingMinutes cleanly
   function assemblePackage(
-    lens: "dramaturgy" | "thematic" | "virtuoso" | "women" | "encore",
+    lens: "dramaturgy" | "thematic" | "virtuoso" | "fresh" | "encore",
     id: string,
     title: string,
     subtitle: string,
@@ -732,7 +755,9 @@ export function buildProgramSuggestions(params: {
   const packages: SuggestedHalfPackage[] = [];
   const usedAcrossPackages = new Set<number>();
 
-  if (focus === "encore") {
+  const normalizedFocus = focus === "women" ? "fresh" : focus;
+
+  if (normalizedFocus === "encore") {
     const encorePkg = assemblePackage(
       "encore",
       "encore-picks",
@@ -743,19 +768,19 @@ export function buildProgramSuggestions(params: {
     if (encorePkg) packages.push(encorePkg);
   } else {
     const plan: Array<{
-      lens: "dramaturgy" | "thematic" | "virtuoso" | "women";
+      lens: "dramaturgy" | "thematic" | "virtuoso" | "fresh";
       id: string;
       title: string;
       subtitle: string;
     }> =
-      focus === "women"
+      normalizedFocus === "fresh"
         ? [
             {
-              lens: "women",
-              id: "women-spotlight",
-              title: "Women Composers Spotlight",
+              lens: "fresh",
+              id: "fresh-voices",
+              title: "Fresh Voices & Hidden Gems",
               subtitle:
-                "Celebrates masterworks by women composers matched to your ensemble and half duration.",
+                "Rarely performed masterworks and overlooked repertoire matched to your ensemble and half duration.",
             },
             {
               lens: "dramaturgy",
@@ -772,7 +797,7 @@ export function buildProgramSuggestions(params: {
                 "Connects your program through composer circles, teacher-student lineages, and shared heritage.",
             },
           ]
-        : focus === "thematic"
+        : normalizedFocus === "thematic"
         ? [
             {
               lens: "thematic",
@@ -796,7 +821,7 @@ export function buildProgramSuggestions(params: {
                 "Builds post-intermission excitement with fiery showpieces and vivid rhythmic color.",
             },
           ]
-        : focus === "virtuoso"
+        : normalizedFocus === "virtuoso"
         ? [
             {
               lens: "virtuoso",
@@ -813,11 +838,11 @@ export function buildProgramSuggestions(params: {
                 "Balances Half I with contrasting era, key architecture, and cohesive timing.",
             },
             {
-              lens: "women",
-              id: "women-spotlight",
-              title: "Rediscovered & Women Composers",
+              lens: "fresh",
+              id: "fresh-voices",
+              title: "Fresh Voices & Hidden Gems",
               subtitle:
-                "Brings fresh curatorial depth with compelling repertoire by women composers.",
+                "Brings curatorial depth with rarely heard chamber and solo gems beyond the standard canon.",
             },
           ]
         : [
@@ -836,14 +861,11 @@ export function buildProgramSuggestions(params: {
                 "Weaves a curatorial story through composer relations, stylistic schools, and shared heritage.",
             },
             {
-              lens: hasWomenComposer ? "virtuoso" : "women",
-              id: hasWomenComposer ? "virtuoso-closer" : "women-spotlight",
-              title: hasWomenComposer
-                ? "Option C · Virtuoso & Colorist Finale"
-                : "Option C · Women Composers & Fresh Voices",
-              subtitle: hasWomenComposer
-                ? "Raises the curtain after intermission with fiery showpiece energy and vivid folk color."
-                : "Enriches the recital with acclaimed chamber and solo masterworks by women composers.",
+              lens: "fresh",
+              id: "fresh-voices",
+              title: "Option C · Fresh Voices & Hidden Gems",
+              subtitle:
+                "Enriches the recital with rarely performed works and overlooked voices beyond the standard canon.",
             },
           ];
 
@@ -864,13 +886,13 @@ export function buildProgramSuggestions(params: {
 
   // Also provide top individual swap-in recommendations
   const singleLens =
-    focus === "encore"
+    normalizedFocus === "encore"
       ? "encore"
-      : focus === "women"
-      ? "women"
-      : focus === "virtuoso"
+      : normalizedFocus === "fresh"
+      ? "fresh"
+      : normalizedFocus === "virtuoso"
       ? "virtuoso"
-      : focus === "thematic"
+      : normalizedFocus === "thematic"
       ? "thematic"
       : "dramaturgy";
 
