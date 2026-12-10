@@ -375,6 +375,174 @@ export type Database = {
         };
         Relationships: [];
       };
+      opera_details: {
+        Row: {
+          acts_count: number | null;
+          act_synopses: Json;
+          created_at: string;
+          cycle_name: string | null;
+          full_libretto_url: string | null;
+          librettist: string | null;
+          literary_source: string | null;
+          original_language: string | null;
+          premiere_venue: string | null;
+          setting_place: string | null;
+          setting_time: string | null;
+          updated_at: string;
+          work_id: number;
+        };
+        Insert: {
+          acts_count?: number | null;
+          act_synopses?: Json;
+          created_at?: string;
+          cycle_name?: string | null;
+          full_libretto_url?: string | null;
+          librettist?: string | null;
+          literary_source?: string | null;
+          original_language?: string | null;
+          premiere_venue?: string | null;
+          setting_place?: string | null;
+          setting_time?: string | null;
+          updated_at?: string;
+          work_id: number;
+        };
+        Update: {
+          acts_count?: number | null;
+          act_synopses?: Json;
+          created_at?: string;
+          cycle_name?: string | null;
+          full_libretto_url?: string | null;
+          librettist?: string | null;
+          literary_source?: string | null;
+          original_language?: string | null;
+          premiere_venue?: string | null;
+          setting_place?: string | null;
+          setting_time?: string | null;
+          updated_at?: string;
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "opera_details_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: true;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      opera_numbers: {
+        Row: {
+          act_label: string | null;
+          character_names: string[];
+          created_at: string;
+          dramatic_context: string | null;
+          duration_seconds: number | null;
+          fach: string | null;
+          id: number;
+          key_signature: string | null;
+          libretto_original: string | null;
+          libretto_translation: string | null;
+          linked_movement_id: number | null;
+          number_type: string;
+          sort_order: number;
+          title: string;
+          voice_types: string[];
+          work_id: number;
+        };
+        Insert: {
+          act_label?: string | null;
+          character_names?: string[];
+          created_at?: string;
+          dramatic_context?: string | null;
+          duration_seconds?: number | null;
+          fach?: string | null;
+          id?: never;
+          key_signature?: string | null;
+          libretto_original?: string | null;
+          libretto_translation?: string | null;
+          linked_movement_id?: number | null;
+          number_type?: string;
+          sort_order?: number;
+          title: string;
+          voice_types?: string[];
+          work_id: number;
+        };
+        Update: {
+          act_label?: string | null;
+          character_names?: string[];
+          created_at?: string;
+          dramatic_context?: string | null;
+          duration_seconds?: number | null;
+          fach?: string | null;
+          id?: never;
+          key_signature?: string | null;
+          libretto_original?: string | null;
+          libretto_translation?: string | null;
+          linked_movement_id?: number | null;
+          number_type?: string;
+          sort_order?: number;
+          title?: string;
+          voice_types?: string[];
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "opera_numbers_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      opera_roles: {
+        Row: {
+          created_at: string;
+          description: string | null;
+          fach: string | null;
+          id: number;
+          is_lead: boolean;
+          premiere_singer: string | null;
+          role_name: string;
+          sort_order: number;
+          voice_type: string;
+          work_id: number;
+        };
+        Insert: {
+          created_at?: string;
+          description?: string | null;
+          fach?: string | null;
+          id?: never;
+          is_lead?: boolean;
+          premiere_singer?: string | null;
+          role_name: string;
+          sort_order?: number;
+          voice_type: string;
+          work_id: number;
+        };
+        Update: {
+          created_at?: string;
+          description?: string | null;
+          fach?: string | null;
+          id?: never;
+          is_lead?: boolean;
+          premiere_singer?: string | null;
+          role_name?: string;
+          sort_order?: number;
+          voice_type?: string;
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "opera_roles_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       performers: {
         Row: {
           avatar_url: string | null;
@@ -1745,3 +1913,12 @@ export type StageEntityProposal =
   Database["public"]["Tables"]["stage_entity_proposals"]["Row"];
 export type ConcertEventProposal =
   Database["public"]["Tables"]["concert_event_proposals"]["Row"];
+export type OperaDetails = Database["public"]["Tables"]["opera_details"]["Row"];
+export type OperaRole = Database["public"]["Tables"]["opera_roles"]["Row"];
+export type OperaNumber = Database["public"]["Tables"]["opera_numbers"]["Row"];
+export interface ActSynopsisItem {
+  act_label: string;
+  title?: string;
+  setting?: string;
+  summary: string;
+}

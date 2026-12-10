@@ -128,7 +128,9 @@ export interface ParsedChip {
     | "ensemble"
     | "key"
     | "anniversary"
-    | "arrangement";
+    | "arrangement"
+    | "voice"
+    | "language";
   value: string;
 }
 
@@ -163,6 +165,9 @@ export interface ParsedRepertoireQuery {
   livingOnly: boolean;
   arrangementFilter: ArrangementFilterMode | null;
   arrangerQuery: string | null;
+  voiceType: string | null;
+  fachQuery: string | null;
+  operaLanguage: string | null;
   chips: ParsedChip[];
 }
 
@@ -254,8 +259,53 @@ const FORM_PATTERNS: Array<{ re: RegExp; form: string }> = [
   { re: /\b(?:waltzes?|valses?|mazurkas?|polonaises?|tangos?|dances?)\b/gi, form: "Dance / Waltz" },
   { re: /\b(?:lieder|lied|songs?|mélodies|chansons?)\b/gi, form: "Lied / Song" },
   { re: /\b(?:masses|mass|requiems?|cantatas?|motets?|oratorios?)\b/gi, form: "Choral / Mass" },
-  { re: /\b(?:operas?|ballets?)\b/gi, form: "Opera / Stage" },
+  { re: /\b(?:operas?|ballets?|arias?)\b/gi, form: "Opera / Stage" },
 ];
+
+const OPERA_VOICE_PATTERNS: Array<{
+  re: RegExp;
+  voiceType: string;
+  fachQuery: string | null;
+  label: string;
+  specific: boolean;
+}> = [
+  { re: /\b(?:dramatic[\s-]+coloratura[\s-]+soprano)\b/gi, voiceType: "Soprano", fachQuery: "Coloratura", label: "Dramatic Coloratura Soprano", specific: true },
+  { re: /\b(?:lyric[\s-]+coloratura[\s-]+soprano)\b/gi, voiceType: "Soprano", fachQuery: "Coloratura", label: "Lyric Coloratura Soprano", specific: true },
+  { re: /\b(?:coloratura[\s-]+soprano|coloratura)\b/gi, voiceType: "Soprano", fachQuery: "Coloratura", label: "Coloratura Soprano", specific: true },
+  { re: /\b(?:dramatic[\s-]+soprano)\b/gi, voiceType: "Soprano", fachQuery: "Dramatic", label: "Dramatic Soprano", specific: true },
+  { re: /\b(?:spinto[\s-]+soprano)\b/gi, voiceType: "Soprano", fachQuery: "Spinto", label: "Spinto Soprano", specific: true },
+  { re: /\b(?:lyric[\s-]+soprano)\b/gi, voiceType: "Soprano", fachQuery: "Lyric", label: "Lyric Soprano", specific: true },
+  { re: /\b(?:soubrette)\b/gi, voiceType: "Soprano", fachQuery: "Soubrette", label: "Soubrette", specific: true },
+  { re: /\b(?:dramatic[\s-]+mezzo(?:[\s-]+soprano)?)\b/gi, voiceType: "Mezzo-Soprano", fachQuery: "Dramatic", label: "Dramatic Mezzo-Soprano", specific: true },
+  { re: /\b(?:lyric[\s-]+mezzo(?:[\s-]+soprano)?)\b/gi, voiceType: "Mezzo-Soprano", fachQuery: "Lyric", label: "Lyric Mezzo-Soprano", specific: true },
+  { re: /\b(?:mezzo[\s-]+soprano|mezzo)\b/gi, voiceType: "Mezzo-Soprano", fachQuery: null, label: "Mezzo-Soprano", specific: true },
+  { re: /\b(?:contralto)\b/gi, voiceType: "Contralto", fachQuery: null, label: "Contralto", specific: true },
+  { re: /\b(?:countertenor|contratenor)\b/gi, voiceType: "Countertenor", fachQuery: null, label: "Countertenor", specific: true },
+  { re: /\b(?:heldentenor)\b/gi, voiceType: "Tenor", fachQuery: "Heldentenor", label: "Heldentenor", specific: true },
+  { re: /\b(?:dramatic[\s-]+tenor)\b/gi, voiceType: "Tenor", fachQuery: "Dramatic", label: "Dramatic Tenor", specific: true },
+  { re: /\b(?:spinto[\s-]+tenor)\b/gi, voiceType: "Tenor", fachQuery: "Spinto", label: "Spinto Tenor", specific: true },
+  { re: /\b(?:lyric[\s-]+tenor)\b/gi, voiceType: "Tenor", fachQuery: "Lyric", label: "Lyric Tenor", specific: true },
+  { re: /\b(?:bass[\s-]+baritone|heldenbariton)\b/gi, voiceType: "Bass-Baritone", fachQuery: null, label: "Bass-Baritone", specific: true },
+  { re: /\b(?:verdi[\s-]+baritone)\b/gi, voiceType: "Baritone", fachQuery: "Verdi", label: "Verdi Baritone", specific: true },
+  { re: /\b(?:dramatic[\s-]+baritone)\b/gi, voiceType: "Baritone", fachQuery: "Dramatic", label: "Dramatic Baritone", specific: true },
+  { re: /\b(?:lyric[\s-]+baritone)\b/gi, voiceType: "Baritone", fachQuery: "Lyric", label: "Lyric Baritone", specific: true },
+  { re: /\b(?:basso[\s-]+profondo)\b/gi, voiceType: "Bass", fachQuery: "Profondo", label: "Basso Profondo", specific: true },
+  { re: /\b(?:basso[\s-]+buffo|bass[\s-]+buffo)\b/gi, voiceType: "Bass", fachQuery: "Buffo", label: "Bass Buffo", specific: true },
+  { re: /\b(?:soprano)\b/gi, voiceType: "Soprano", fachQuery: null, label: "Soprano", specific: false },
+  { re: /\b(?:tenor)\b/gi, voiceType: "Tenor", fachQuery: null, label: "Tenor", specific: false },
+  { re: /\b(?:baritone)\b/gi, voiceType: "Baritone", fachQuery: null, label: "Baritone", specific: false },
+  { re: /\b(?:bass)\b/gi, voiceType: "Bass", fachQuery: null, label: "Bass", specific: false },
+];
+
+const OPERA_LANGUAGE_MAP: Record<string, string> = {
+  italian: "Italian",
+  german: "German",
+  french: "French",
+  czech: "Czech",
+  russian: "Russian",
+  english: "English",
+  british: "English",
+};
 
 const MOOD_PATTERNS: Array<{ re: RegExp; mood: string; label: string }> = [
   { re: /\b(?:lyrical|cantabile|singing|melodic|romantic mood|tender|sweet)\b/gi, mood: "lyrical", label: "Lyrical" },
@@ -332,6 +382,13 @@ const FILLER_WORDS = new Set([
   "minute",
   "mins",
   "min",
+  "role",
+  "roles",
+  "aria",
+  "arias",
+  "singer",
+  "singers",
+  "vocal",
 ]);
 
 function stripMatches(text: string, re: RegExp): { next: string; matched: boolean } {
@@ -367,6 +424,36 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
   let livingOnly = false;
   let arrangementFilter: ArrangementFilterMode | null = null;
   let arrangerQuery: string | null = null;
+  let voiceType: string | null = null;
+  let fachQuery: string | null = null;
+  let operaLanguage: string | null = null;
+
+  const hasOperaHint =
+    /\b(?:operas?|arias?|libretto|heldentenor|coloratura|soubrette|basso|fach|opera\s+roles?)\b/i.test(
+      working
+    );
+  const hasDoubleBassHint = /\b(?:double[\s-]+bass|contrabass|upright[\s-]+bass|figured[\s-]+bass)\b/i.test(
+    working
+  );
+
+  // 0. Opera Voice Types & Fach (run before moods/instruments so "dramatic soprano" or "lyric tenor" stay intact)
+  for (const vp of OPERA_VOICE_PATTERNS) {
+    if (!vp.specific && !hasOperaHint) continue;
+    if (vp.voiceType === "Bass" && !vp.fachQuery && hasDoubleBassHint) continue;
+    const res = stripMatches(working, vp.re);
+    if (res.matched) {
+      working = res.next;
+      voiceType = vp.voiceType;
+      fachQuery = vp.fachQuery;
+      chips.push({
+        key: `voice-${vp.label.toLowerCase().replace(/\s+/g, "-")}`,
+        label: vp.label,
+        category: "voice",
+        value: vp.fachQuery ? `${vp.voiceType}:${vp.fachQuery}` : vp.voiceType,
+      });
+      break;
+    }
+  }
 
   // 1. Duration ranges: "20-30 min", "20 to 30 minutes", "under 10 min", "over 25 min", "around 20 min"
   const rangeMatch = working.match(
@@ -695,18 +782,32 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
     }
   }
 
-  // 7. Nationalities
+  // 7. Nationalities (or Opera Language when searching operas/arias/voice types)
   for (const pat of NATIONALITY_PATTERNS) {
     const res = stripMatches(working, pat.re);
     if (res.matched) {
       working = res.next;
-      pat.matchValues.forEach((n) => nationalities.add(n));
-      chips.push({
-        key: `nat-${pat.label}`,
-        label: pat.label,
-        category: "nationality",
-        value: pat.matchValues.join(","),
-      });
+      const langKey = pat.matchValues
+        .map((v) => v.toLowerCase())
+        .find((v) => OPERA_LANGUAGE_MAP[v]);
+      if ((hasOperaHint || voiceType !== null) && langKey && !operaLanguage) {
+        operaLanguage = OPERA_LANGUAGE_MAP[langKey];
+        pat.matchValues.forEach((n) => nationalities.add(n));
+        chips.push({
+          key: `lang-${operaLanguage.toLowerCase()}`,
+          label: `${operaLanguage} Opera`,
+          category: "language",
+          value: operaLanguage,
+        });
+      } else {
+        pat.matchValues.forEach((n) => nationalities.add(n));
+        chips.push({
+          key: `nat-${pat.label}`,
+          label: pat.label,
+          category: "nationality",
+          value: pat.matchValues.join(","),
+        });
+      }
     }
   }
 
@@ -849,6 +950,9 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
     livingOnly,
     arrangementFilter,
     arrangerQuery,
+    voiceType,
+    fachQuery,
+    operaLanguage,
     chips,
   };
 }
@@ -871,7 +975,9 @@ export function isNaturalDiscoveryQuery(parsed: ParsedRepertoireQuery): boolean 
     parsed.anniversaryYear !== null ||
     parsed.livingOnly ||
     parsed.arrangementFilter !== null ||
-    parsed.arrangerQuery !== null
+    parsed.arrangerQuery !== null ||
+    parsed.voiceType !== null ||
+    parsed.operaLanguage !== null
   ) {
     return true;
   }

@@ -1438,6 +1438,452 @@ export async function fetchWikipediaWorkMovements(
   }
 }
 
+export interface ParsedOperaRole {
+  role_name: string;
+  voice_type: string;
+  fach: string | null;
+  description: string | null;
+  premiere_singer: string | null;
+  is_lead: boolean;
+  sort_order: number;
+}
+
+export interface ParsedOperaActSynopsis {
+  act_label: string;
+  title?: string;
+  setting?: string;
+  summary: string;
+}
+
+export interface OperaWikiEnrichment {
+  librettist: string | null;
+  original_language: string | null;
+  literary_source: string | null;
+  setting_place: string | null;
+  setting_time: string | null;
+  premiere_venue: string | null;
+  cycle_name: string | null;
+  acts_count: number | null;
+  full_libretto_url: string | null;
+  act_synopses: ParsedOperaActSynopsis[];
+  roles: ParsedOperaRole[];
+  sources: string[];
+}
+
+function cleanWikitextProse(raw: string): string {
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, "")
+    .replace(/<ref[^/]*\/>/gi, "")
+    .replace(/\[\[(?:File|Image):[^\]]+\]\]/gi, "")
+    .replace(/\{\{(?:lang|lang-[a-z-]+)\|[^|}]+\|([^}|]+)[^}]*\}\}/gi, "$1")
+    .replace(/\{\{(?:ill|interlanguage link)\|([^|}]+)[^}]*\}\}/gi, "$1")
+    .replace(/\{\{nowrap\|([^}]+)\}\}/gi, "$1")
+    .replace(/\{\{[^}]*\}\}/g, "")
+    .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/''+/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeOperaVoiceType(raw: string): {
+  voiceType: string;
+  fach: string | null;
+} | null {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  const lower = cleaned.toLowerCase();
+  if (!lower) return null;
+
+  let voiceType: string | null = null;
+  if (/\bbass[\s-]*baritone\b|\bbaritone[\s-]*bass\b|\bheldenbariton\b/.test(lower)) {
+    voiceType = "Bass-Baritone";
+  } else if (/\bmezzo[\s-]*soprano\b|\bmezzo\b/.test(lower)) {
+    voiceType = "Mezzo-Soprano";
+  } else if (/\bcontralto\b|\balto\b/.test(lower)) {
+    voiceType = "Contralto";
+  } else if (/\bcountertenor\b|\bcontratenor\b|\bcastrato\b/.test(lower)) {
+    voiceType = "Countertenor";
+  } else if (/\bsoprano\b|\bsoubrette\b|\btreble\b/.test(lower)) {
+    voiceType = "Soprano";
+  } else if (/\btenor\b|\bheldentenor\b|\bhaute[\s-]*contre\b/.test(lower)) {
+    voiceType = "Tenor";
+  } else if (/\bbaritone\b/.test(lower)) {
+    voiceType = "Baritone";
+  } else if (/\bbass\b|\bbasso\b/.test(lower)) {
+    voiceType = "Bass";
+  } else if (/\bspoken\b|\bspeaking\b|\bsilent\b|\bmime\b|\bnarrator\b/.test(lower)) {
+    voiceType = "Spoken";
+  }
+
+  if (!voiceType) return null;
+
+  const isMoreSpecific =
+    cleaned.length <= 42 &&
+    cleaned.toLowerCase() !== voiceType.toLowerCase() &&
+    !/^(or|and)\b/i.test(cleaned);
+
+  const fach = isMoreSpecific
+    ? cleaned
+        .split(/\s+/)
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
+        .join(" ")
+    : null;
+
+  return { voiceType, fach };
+}
+
+function parseWikipediaOperaRoles(wt: string): ParsedOperaRole[] {
+  const secMatch = wt.match(
+    /==+\s*(?:Roles|Cast|Characters|Dramatis personae)\s*==+([\s\S]{0,12000}?)(?:\n==[^=]|$)/i
+  );
+  if (!secMatch) return [];
+  const section = secMatch[1];
+  const tableMatch = section.match(/\{\|[\s\S]*?\|\}/);
+  if (!tableMatch) return [];
+
+  const rawRows = tableMatch[0].split(/\n\|-+/);
+  let roleCol = 0;
+  let voiceCol = 1;
+  let singerCol = 2;
+  let headerParsed = false;
+
+  const roles: ParsedOperaRole[] = [];
+
+  for (const rawRow of rawRows) {
+    const lines = rawRow
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("{|") && !l.startsWith("|}") && !l.startsWith("|+"));
+    if (lines.length === 0) continue;
+
+    // Detect header row (lines starting with !)
+    if (!headerParsed && lines.some((l) => l.startsWith("!"))) {
+      const headerCells: string[] = [];
+      for (const line of lines) {
+        if (!line.startsWith("!")) continue;
+        const parts = line.slice(1).split("!!");
+        for (const p of parts) {
+          const cellText = p.includes("|") ? p.split("|").slice(1).join("|") : p;
+          headerCells.push(cleanWikitextProse(cellText).toLowerCase());
+        }
+      }
+      if (headerCells.length >= 2) {
+        const rIdx = headerCells.findIndex((h) => /role|character|name/.test(h));
+        const vIdx = headerCells.findIndex((h) => /voice|type|fach/.test(h));
+        const sIdx = headerCells.findIndex((h) => /premiere|cast|creator|singer|original/.test(h));
+        if (rIdx >= 0) roleCol = rIdx;
+        if (vIdx >= 0) voiceCol = vIdx;
+        if (sIdx >= 0) singerCol = sIdx;
+        headerParsed = true;
+        continue;
+      }
+    }
+
+    const cells: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("!")) continue;
+      if (!line.startsWith("|")) continue;
+      const parts = line.slice(1).split("||");
+      for (const p of parts) {
+        // Strip wikitable cell attributes like `rowspan="2" |`
+        let val = p;
+        const attrPipe = val.match(/^\s*(?:rowspan|colspan|style|align|class|scope)\s*=[^|]*\|(.*)$/i);
+        if (attrPipe) val = attrPipe[1];
+        cells.push(cleanWikitextProse(val));
+      }
+    }
+
+    if (cells.length < 2) continue;
+    const rawRoleCell = cells[roleCol] || "";
+    const rawVoiceCell = cells[voiceCol] || "";
+    const rawSingerCell = cells[singerCol] || "";
+
+    if (!rawRoleCell || !rawVoiceCell) continue;
+    if (/^(chorus|satb|choir|ensemble|soldiers|peasants|villagers|guests|crowd)\b/i.test(rawRoleCell)) {
+      continue;
+    }
+
+    const voice = normalizeOperaVoiceType(rawVoiceCell);
+    if (!voice) continue;
+
+    // Split "Don Giovanni, a young licentious nobleman" into name + short bio
+    let roleName = rawRoleCell;
+    let roleDesc: string | null = null;
+    const commaIdx = rawRoleCell.indexOf(",");
+    if (commaIdx > 2 && commaIdx < 48 && rawRoleCell.length - commaIdx > 8) {
+      roleName = rawRoleCell.slice(0, commaIdx).trim();
+      const rest = rawRoleCell.slice(commaIdx + 1).trim();
+      roleDesc = rest.charAt(0).toUpperCase() + rest.slice(1);
+    }
+
+    if (roleName.length < 2 || roleName.length > 90) continue;
+
+    roles.push({
+      role_name: roleName,
+      voice_type: voice.voiceType,
+      fach: voice.fach,
+      description: roleDesc ? roleDesc.slice(0, 220) : null,
+      premiere_singer:
+        rawSingerCell && rawSingerCell.length >= 3 && rawSingerCell.length <= 90 && !/^—|^-|^\?$/.test(rawSingerCell)
+          ? rawSingerCell
+          : null,
+      is_lead: roles.length < 4,
+      sort_order: roles.length + 1,
+    });
+
+    if (roles.length >= 16) break;
+  }
+
+  return roles;
+}
+
+function parseWikipediaOperaSynopsis(wt: string): {
+  settingPlace: string | null;
+  settingTime: string | null;
+  acts: ParsedOperaActSynopsis[];
+} {
+  const secMatch = wt.match(
+    /==+\s*(?:Synopsis|Plot)\s*==+([\s\S]{0,22000}?)(?:\n==[^=]|$)/i
+  );
+  if (!secMatch) {
+    return { settingPlace: null, settingTime: null, acts: [] };
+  }
+
+  const section = secMatch[1];
+  let settingPlace: string | null = null;
+  let settingTime: string | null = null;
+
+  const placeM = section.match(/(?:'''|'')?\s*(?:Place|Setting|Location)\s*:?\s*(?:'''|'')?\s*([^\n]{3,140})/i);
+  if (placeM) settingPlace = cleanWikitextProse(placeM[1]).replace(/\.$/, "");
+
+  const timeM = section.match(/(?:'''|'')?\s*Time\s*:?\s*(?:'''|'')?\s*([^\n]{3,140})/i);
+  if (timeM) settingTime = cleanWikitextProse(timeM[1]).replace(/\.$/, "");
+
+  const actHeaderRe = /\n===\s*([^=\n]+?)\s*===\s*\n/g;
+  const matches: Array<{ heading: string; start: number; bodyStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = actHeaderRe.exec(`\n${section}`)) !== null) {
+    matches.push({
+      heading: cleanWikitextProse(m[1]),
+      start: m.index,
+      bodyStart: m.index + m[0].length,
+    });
+  }
+
+  const acts: ParsedOperaActSynopsis[] = [];
+  const paddedSection = `\n${section}`;
+
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    if (!/^(?:prologue|act\s+[ivx\d]+|epilogue|part\s+[ivx\d]+|scene\s+[ivx\d]+)/i.test(cur.heading)) {
+      continue;
+    }
+    const end = i + 1 < matches.length ? matches[i + 1].start : paddedSection.length;
+    const rawBody = paddedSection.slice(cur.bodyStart, end);
+
+    // Strip any sub-headers (==== Scene 1 ====) into inline spacing & drop leading Setting/Place italics
+    const paragraphs = rawBody
+      .replace(/====[^=\n]+====/g, "")
+      .split(/\n\s*\n/)
+      .map((p) => cleanWikitextProse(p))
+      .filter((p) => p.length >= 45 && !/^(?:see also|main article|further information)/i.test(p));
+
+    if (paragraphs.length === 0) continue;
+
+    let actLabel = cur.heading;
+    let actTitle: string | undefined;
+    const colonSplit = cur.heading.match(/^((?:Prologue|Epilogue|Act\s+[IVX\d]+|Part\s+[IVX\d]+))\s*[:–—-]\s*(.+)$/i);
+    if (colonSplit) {
+      actLabel = colonSplit[1].trim();
+      actTitle = colonSplit[2].trim();
+    }
+
+    const joined = paragraphs.slice(0, 2).join(" ");
+    const summary = trimToCompleteSentence(joined, 760);
+    if (summary.length < 40) continue;
+
+    acts.push({
+      act_label: actLabel,
+      ...(actTitle ? { title: actTitle } : {}),
+      summary,
+    });
+    if (acts.length >= 6) break;
+  }
+
+  return { settingPlace, settingTime, acts };
+}
+
+/**
+ * Fetches rich opera dramatic metadata from Wikidata (librettist P87, language P407,
+ * literary source P144, setting P840, premiere venue P4647, cycle P179) and Wikipedia
+ * wikitext (Roles wikitable + Act-by-Act Synopsis + public-domain libretto link).
+ */
+export async function fetchOperaEnrichmentFromWiki(params: {
+  qid?: string | null;
+  wikiTitle?: string | null;
+  wikiLang?: WikiLang;
+}): Promise<OperaWikiEnrichment | null> {
+  const cleanQid = params.qid?.trim().toUpperCase() || null;
+  const wikiTitle = params.wikiTitle?.trim() || null;
+  const wikiLang: WikiLang = params.wikiLang || "en";
+
+  if (!cleanQid && !wikiTitle) return null;
+
+  const sources: string[] = [];
+  let librettist: string | null = null;
+  let originalLanguage: string | null = null;
+  let literarySource: string | null = null;
+  let settingPlace: string | null = null;
+  let settingTime: string | null = null;
+  let premiereVenue: string | null = null;
+  let cycleName: string | null = null;
+  let fullLibrettoUrl: string | null = null;
+  let roles: ParsedOperaRole[] = [];
+  let actSynopses: ParsedOperaActSynopsis[] = [];
+
+  const [wdRes, wikiRes] = await Promise.all([
+    cleanQid && /^Q\d+$/.test(cleanQid)
+      ? fetch(`https://www.wikidata.org/wiki/Special:EntityData/${cleanQid}.json`, {
+          headers: { "User-Agent": UA, Accept: "application/json" },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+    wikiTitle
+      ? fetch(
+          `https://${wikiLang}.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(
+            wikiTitle
+          )}&prop=wikitext&format=json`,
+          { headers: { "User-Agent": UA, Accept: "application/json" } }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  // 1. Parse Wikidata claims & resolve Q-IDs in one batch
+  if (wdRes && cleanQid) {
+    type WdEntity = {
+      claims?: Record<
+        string,
+        Array<{ mainsnak?: { datavalue?: { value?: { id?: string } | string } } }>
+      >;
+    };
+    const claims = (wdRes as { entities?: Record<string, WdEntity> }).entities?.[cleanQid]?.claims;
+    if (claims) {
+      const getQids = (prop: string, max = 2): string[] => {
+        const list = claims[prop] || [];
+        const ids: string[] = [];
+        for (const item of list) {
+          const val = item?.mainsnak?.datavalue?.value;
+          if (typeof val === "object" && val && typeof val.id === "string" && /^Q\d+$/.test(val.id)) {
+            ids.push(val.id);
+          }
+          if (ids.length >= max) break;
+        }
+        return ids;
+      };
+
+      const libQids = getQids("P87", 2);
+      const langQids = getQids("P407", 1);
+      const sourceQids = getQids("P144", 1);
+      const settingQids = getQids("P840", 1);
+      const venueQids = getQids("P4647", 1);
+      const cycleQids = getQids("P179", 1);
+
+      const allIds = Array.from(
+        new Set([...libQids, ...langQids, ...sourceQids, ...settingQids, ...venueQids, ...cycleQids])
+      );
+
+      if (allIds.length > 0) {
+        try {
+          const lblRes = await fetch(
+            `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${allIds.join(
+              "|"
+            )}&props=labels&languages=en&format=json`,
+            { headers: { "User-Agent": UA, Accept: "application/json" } }
+          );
+          if (lblRes.ok) {
+            const lblJson = (await lblRes.json()) as {
+              entities?: Record<string, { labels?: { en?: { value?: string } } }>;
+            };
+            const labelOf = (id?: string) =>
+              id ? lblJson.entities?.[id]?.labels?.en?.value || null : null;
+
+            const libLabels = libQids.map(labelOf).filter((x): x is string => Boolean(x));
+            if (libLabels.length > 0) librettist = libLabels.join(" & ");
+            originalLanguage = labelOf(langQids[0]);
+            literarySource = labelOf(sourceQids[0]);
+            settingPlace = labelOf(settingQids[0]);
+            premiereVenue = labelOf(venueQids[0]);
+            cycleName = labelOf(cycleQids[0]);
+            sources.push("Wikidata Opera");
+          }
+        } catch {
+          // Ignore Wikidata label batch failure
+        }
+      }
+    }
+  }
+
+  // 2. Parse Wikipedia wikitext (Roles + Act-by-Act Synopsis + public-domain libretto link)
+  const wt =
+    (wikiRes as { parse?: { wikitext?: { "*"?: string } } } | null)?.parse?.wikitext?.["*"] || "";
+  if (wt) {
+    roles = parseWikipediaOperaRoles(wt);
+    const syn = parseWikipediaOperaSynopsis(wt);
+    actSynopses = syn.acts;
+    if (!settingPlace && syn.settingPlace) settingPlace = syn.settingPlace;
+    if (!settingTime && syn.settingTime) settingTime = syn.settingTime;
+
+    const libLinkMatch = wt.match(
+      /https?:\/\/(?:[a-z]{2}\.wikisource\.org|opera\.stanford\.edu|www\.murashev\.com|www\.librettidopera\.it)[^\s\]}|"<>]+/i
+    );
+    if (libLinkMatch) {
+      fullLibrettoUrl = libLinkMatch[0].replace(/[.,;)]+$/, "");
+    }
+    if (roles.length > 0 || actSynopses.length > 0) {
+      sources.push("Wikipedia Opera");
+    }
+  }
+
+  const hasAny =
+    Boolean(
+      librettist ||
+        originalLanguage ||
+        literarySource ||
+        settingPlace ||
+        premiereVenue ||
+        cycleName ||
+        fullLibrettoUrl
+    ) ||
+    roles.length > 0 ||
+    actSynopses.length > 0;
+
+  if (!hasAny) return null;
+
+  return {
+    librettist,
+    original_language: originalLanguage,
+    literary_source: literarySource,
+    setting_place: settingPlace,
+    setting_time: settingTime,
+    premiere_venue: premiereVenue,
+    cycle_name: cycleName,
+    acts_count: actSynopses.length > 0 ? actSynopses.length : null,
+    full_libretto_url: fullLibrettoUrl,
+    act_synopses: actSynopses,
+    roles,
+    sources,
+  };
+}
+
 /**
  * Searches Deezer's free public API for classical album recordings of the work
  * and extracts consecutive movement track titles + exact durations in seconds.

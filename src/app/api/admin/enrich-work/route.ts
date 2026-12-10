@@ -6,6 +6,7 @@ import {
   fetchImslpWorkInfoByUrl,
   fetchItunesMovementsWithDurations,
   fetchMusicBrainzMovementsWithDurations,
+  fetchOperaEnrichmentFromWiki,
   fetchWikidataWorkPivot,
   fetchWikipediaWorkMovements,
   inferEnsembleSizeCategory,
@@ -360,6 +361,105 @@ export async function POST(request: Request) {
 
     if (upErr) {
       return NextResponse.json({ error: upErr.message }, { status: 400 });
+    }
+  }
+
+  // Opera Companion auto-enrichment (Wikidata + Wikipedia Roles & Act-by-Act Synopsis)
+  if (workRow.genre === "Opera" && (top?.wikidata_qid || top?.wiki_title)) {
+    const [{ data: existingOpera }, { count: existingRoleCount }] = await Promise.all([
+      client
+        .from("opera_details")
+        .select("*")
+        .eq("work_id", workRow.id)
+        .maybeSingle(),
+      client
+        .from("opera_roles")
+        .select("id", { count: "exact", head: true })
+        .eq("work_id", workRow.id),
+    ]);
+
+    const existingActs = Array.isArray(existingOpera?.act_synopses)
+      ? existingOpera.act_synopses
+      : [];
+    const needsOperaMeta =
+      !existingOpera ||
+      !existingOpera.librettist ||
+      !existingOpera.original_language ||
+      existingActs.length === 0;
+    const needsOperaRoles = (existingRoleCount ?? 0) === 0;
+
+    if (needsOperaMeta || needsOperaRoles) {
+      const operaWiki = await fetchOperaEnrichmentFromWiki({
+        qid: top?.wikidata_qid ?? null,
+        wikiTitle: top?.wiki_title ?? null,
+        wikiLang: top?.wiki_lang || "en",
+      });
+
+      if (operaWiki) {
+        for (const s of operaWiki.sources) sources.add(s);
+
+        if (needsOperaMeta) {
+          const mergedDetails: Database["public"]["Tables"]["opera_details"]["Insert"] = {
+            work_id: workRow.id,
+            librettist: existingOpera?.librettist || operaWiki.librettist,
+            original_language:
+              existingOpera?.original_language || operaWiki.original_language,
+            literary_source:
+              existingOpera?.literary_source || operaWiki.literary_source,
+            setting_place: existingOpera?.setting_place || operaWiki.setting_place,
+            setting_time: existingOpera?.setting_time || operaWiki.setting_time,
+            premiere_venue: existingOpera?.premiere_venue || operaWiki.premiere_venue,
+            cycle_name: existingOpera?.cycle_name || operaWiki.cycle_name,
+            acts_count: existingOpera?.acts_count ?? operaWiki.acts_count,
+            full_libretto_url:
+              existingOpera?.full_libretto_url || operaWiki.full_libretto_url,
+            act_synopses:
+              existingActs.length > 0
+                ? existingOpera?.act_synopses
+                : (operaWiki.act_synopses as unknown as Database["public"]["Tables"]["opera_details"]["Insert"]["act_synopses"]),
+            updated_at: new Date().toISOString(),
+          };
+
+          const hasDetailImprovement =
+            (!existingOpera?.librettist && mergedDetails.librettist) ||
+            (!existingOpera?.original_language && mergedDetails.original_language) ||
+            (!existingOpera?.literary_source && mergedDetails.literary_source) ||
+            (!existingOpera?.setting_place && mergedDetails.setting_place) ||
+            (!existingOpera?.premiere_venue && mergedDetails.premiere_venue) ||
+            (existingActs.length === 0 && operaWiki.act_synopses.length > 0);
+
+          if (hasDetailImprovement) {
+            const { error: opErr } = await client
+              .from("opera_details")
+              .upsert(mergedDetails, { onConflict: "work_id" });
+            if (!opErr) {
+              updatedFields.push(
+                existingActs.length === 0 && operaWiki.act_synopses.length > 0
+                  ? `Opera Profile & ${operaWiki.act_synopses.length}-Act Synopsis`
+                  : "Opera Profile"
+              );
+            }
+          }
+        }
+
+        if (needsOperaRoles && operaWiki.roles.length > 0) {
+          const { error: roleErr } = await client.from("opera_roles").insert(
+            operaWiki.roles.map((r) => ({
+              work_id: workRow.id,
+              role_name: r.role_name,
+              voice_type: r.voice_type,
+              fach: r.fach,
+              description: r.description,
+              premiere_singer: r.premiere_singer,
+              is_lead: r.is_lead,
+              sort_order: r.sort_order,
+            }))
+          );
+          if (!roleErr) {
+            updatedFields.push(`${operaWiki.roles.length} Opera Roles`);
+          }
+        }
+      }
     }
   }
 

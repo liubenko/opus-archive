@@ -20,6 +20,9 @@ import {
 import { supabase } from "@/lib/supabase";
 import type {
   Composer,
+  OperaDetails,
+  OperaNumber,
+  OperaRole,
   Work,
   WorkInstrumentationWithInstrument,
   WorkMovement,
@@ -38,6 +41,7 @@ import {
   WorkArrangementsSection,
   type LinkedArrangementItem,
 } from "@/components/WorkArrangementsSection";
+import { OperaCompanionSection } from "@/components/OperaCompanionSection";
 import { formatArrangementType } from "@/lib/natural-query";
 
 export const dynamic = "force-dynamic";
@@ -124,6 +128,9 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     arrangerComposerRes,
     arrangerPerformerRes,
     linkedArrangementsRes,
+    operaDetailsRes,
+    operaRolesRes,
+    operaNumbersRes,
   ] = await Promise.all([
     supabase
       .from("work_movements")
@@ -200,7 +207,34 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       )
       .eq("original_work_id", work.id)
       .order("title", { ascending: true }),
+    work.genre === "Opera"
+      ? supabase
+          .from("opera_details")
+          .select("*")
+          .eq("work_id", work.id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    work.genre === "Opera"
+      ? supabase
+          .from("opera_roles")
+          .select("*")
+          .eq("work_id", work.id)
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+      : Promise.resolve({ data: [] }),
+    work.genre === "Opera"
+      ? supabase
+          .from("opera_numbers")
+          .select("*")
+          .eq("work_id", work.id)
+          .order("sort_order", { ascending: true })
+          .order("id", { ascending: true })
+      : Promise.resolve({ data: [] }),
   ]);
+
+  const operaDetails = (operaDetailsRes.data ?? null) as OperaDetails | null;
+  const operaRoles = (operaRolesRes.data ?? []) as OperaRole[];
+  const operaNumbers = (operaNumbersRes.data ?? []) as OperaNumber[];
 
   const originalWork = (originalWorkRes.data ?? null) as unknown as {
     id: number;
@@ -604,6 +638,9 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                 !work.instrumentation ? "Instrumentation" : null,
                 !work.description ? "Program Note" : null,
                 !work.imslp_url ? "IMSLP URL" : null,
+                work.genre === "Opera" && (!operaDetails || operaRoles.length === 0)
+                  ? "Opera Profile & Cast"
+                  : null,
               ].filter((x): x is string => Boolean(x))}
             />
           </div>
@@ -713,6 +750,17 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
             {work.description}
           </p>
         </section>
+      )}
+
+      {/* Opera Companion: Dramatic Profile, Cast & Roles, Synopsis, Signature Arias & Libretto */}
+      {work.genre === "Opera" && (
+        <OperaCompanionSection
+          workId={work.id}
+          workTitle={work.title}
+          details={operaDetails}
+          roles={operaRoles}
+          numbers={operaNumbers}
+        />
       )}
 
       {/* Arrangements, Transcriptions & Editions */}

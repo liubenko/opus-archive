@@ -76,6 +76,10 @@ export async function GET(req: NextRequest) {
         : parsed.arrangementFilter;
     const arrangerQuery = sp.get("arranger")?.trim() || parsed.arrangerQuery;
 
+    const voiceType = sp.get("voice")?.trim() || parsed.voiceType;
+    const fachQuery = sp.get("fach")?.trim() || parsed.fachQuery;
+    const operaLanguage = sp.get("language")?.trim() || parsed.operaLanguage;
+
     const annivRaw = sp.get("anniversaryYear");
     const anniversaryYear = annivRaw
       ? Number(annivRaw) || null
@@ -95,12 +99,91 @@ export async function GET(req: NextRequest) {
     const page = Math.max(1, Number(sp.get("page") || "1") || 1);
     const limit = Math.min(60, Math.max(1, Number(sp.get("limit") || "30") || 30));
 
+    // Step 0: Opera Companion filters (voice type / Fach & original opera language)
+    let operaWorkIds: number[] | null = null;
+    let operaLanguageWorkIds: number[] = [];
+    const skipNationalityInComposerFilter =
+      Boolean(operaLanguage) && explicitNats.length === 0;
+
+    if (voiceType || operaLanguage) {
+      const [rolesRes, numbersRes, langRes] = await Promise.all([
+        voiceType
+          ? supabase
+              .from("opera_roles")
+              .select("work_id, voice_type, fach")
+              .ilike("voice_type", voiceType)
+          : Promise.resolve({ data: [] }),
+        voiceType
+          ? supabase
+              .from("opera_numbers")
+              .select("work_id, voice_types, fach")
+              .contains("voice_types", [voiceType])
+          : Promise.resolve({ data: [] }),
+        operaLanguage
+          ? supabase
+              .from("opera_details")
+              .select("work_id")
+              .ilike("original_language", `%${operaLanguage}%`)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      operaLanguageWorkIds = Array.from(
+        new Set(((langRes.data ?? []) as Array<{ work_id: number }>).map((r) => r.work_id))
+      );
+
+      if (voiceType) {
+        const combinedVoiceRows = [
+          ...((rolesRes.data ?? []) as Array<{ work_id: number; fach: string | null }>),
+          ...((numbersRes.data ?? []) as Array<{ work_id: number; fach: string | null }>),
+        ];
+
+        let voiceIds: number[];
+        if (fachQuery) {
+          const fq = fachQuery.toLowerCase();
+          const fachMatches = combinedVoiceRows
+            .filter((r) => (r.fach || "").toLowerCase().includes(fq))
+            .map((r) => r.work_id);
+          voiceIds = Array.from(
+            new Set(
+              fachMatches.length > 0
+                ? fachMatches
+                : combinedVoiceRows.map((r) => r.work_id)
+            )
+          );
+        } else {
+          voiceIds = Array.from(new Set(combinedVoiceRows.map((r) => r.work_id)));
+        }
+
+        if (operaLanguage && operaLanguageWorkIds.length > 0) {
+          const langSet = new Set(operaLanguageWorkIds);
+          const intersected = voiceIds.filter((id) => langSet.has(id));
+          operaWorkIds = intersected;
+        } else {
+          operaWorkIds = voiceIds;
+        }
+
+        if (operaWorkIds.length === 0) {
+          return NextResponse.json({
+            parsed,
+            chips: parsed.chips,
+            works: [],
+            total: 0,
+            page,
+            limit,
+          });
+        }
+      }
+    }
+
     // Step 1: Composer-level filters (era, gender, nationality, living, anniversary)
     let composerIds: number[] | null = null;
+    let operaLanguageFallbackComposerIds: number[] = [];
+    const applyNationalityDirectly =
+      nationalities.length > 0 && !skipNationalityInComposerFilter;
     const needsComposerFilter =
       eras.length > 0 ||
       Boolean(gender) ||
-      nationalities.length > 0 ||
+      applyNationalityDirectly ||
       livingOnly ||
       anniversaryYear !== null;
 
@@ -119,7 +202,7 @@ export async function GET(req: NextRequest) {
       }
 
       let filteredComps = compRows ?? [];
-      if (nationalities.length > 0) {
+      if (applyNationalityDirectly) {
         const lowerNats = nationalities.map((n) => n.toLowerCase());
         filteredComps = filteredComps.filter((c) => {
           const cn = (c.nationality || "").toLowerCase();
@@ -145,6 +228,21 @@ export async function GET(req: NextRequest) {
           limit,
         });
       }
+    }
+
+    // When searching by opera language (e.g. "Italian opera") without voice filter,
+    // also match composers of that nationality so unenriched operas appear alongside Mozart's Italian operas
+    if (skipNationalityInComposerFilter && !voiceType && nationalities.length > 0) {
+      const { data: natComps } = await supabase
+        .from("composers")
+        .select("id, nationality");
+      const lowerNats = nationalities.map((n) => n.toLowerCase());
+      operaLanguageFallbackComposerIds = (natComps ?? [])
+        .filter((c) => {
+          const cn = (c.nationality || "").toLowerCase();
+          return lowerNats.some((n) => cn.includes(n));
+        })
+        .map((c) => c.id);
     }
 
     // Step 2: Check if remainingText matches composer names too
@@ -174,6 +272,20 @@ export async function GET(req: NextRequest) {
       );
 
     if (composerIds) reqQuery = reqQuery.in("composer_id", composerIds);
+    if (operaWorkIds) {
+      reqQuery = reqQuery.in("id", operaWorkIds);
+    } else if (skipNationalityInComposerFilter && !voiceType) {
+      const langOr: string[] = [];
+      if (operaLanguageWorkIds.length > 0) {
+        langOr.push(`id.in.(${operaLanguageWorkIds.join(",")})`);
+      }
+      if (operaLanguageFallbackComposerIds.length > 0) {
+        langOr.push(`composer_id.in.(${operaLanguageFallbackComposerIds.join(",")})`);
+      }
+      if (langOr.length > 0) {
+        reqQuery = reqQuery.or(langOr.join(","));
+      }
+    }
     if (form) reqQuery = reqQuery.eq("form", form);
     if (genre) reqQuery = reqQuery.eq("genre", genre);
     if (catalog) reqQuery = reqQuery.eq("catalog_system", catalog);
