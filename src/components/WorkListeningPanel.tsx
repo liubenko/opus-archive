@@ -486,7 +486,7 @@ export function WorkListeningPanel({
             <div className="aspect-video w-full bg-black">
               <iframe
                 key={`yt-${activeYtId}`}
-                src={`https://www.youtube-nocookie.com/embed/${activeYtId}?autoplay=1&rel=0`}
+                src={`https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0`}
                 title={`${activePlayer.label} — YouTube`}
                 className="w-full h-full border-0"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"

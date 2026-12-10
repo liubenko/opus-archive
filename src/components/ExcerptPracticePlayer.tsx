@@ -189,7 +189,7 @@ export function ExcerptPracticePlayer({
           rel: 0,
           modestbranding: 1,
           start: Math.floor(defaultStart),
-          autoplay: autoPlayOnLoad ? 1 : 0,
+          autoplay: 0,
           playsinline: 1,
         },
         events: {
@@ -198,12 +198,6 @@ export function ExcerptPracticePlayer({
             setReady(true);
             const dur = e.target.getDuration?.() ?? 0;
             if (dur > 0) setDuration(dur);
-            if (defaultStart > 0) {
-              e.target.seekTo(defaultStart, true);
-            }
-            if (autoPlayOnLoad) {
-              e.target.playVideo();
-            }
           },
           onStateChange: (e) => {
             if (cancelled) return;

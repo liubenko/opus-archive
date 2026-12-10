@@ -962,7 +962,7 @@ export function ExcerptStudioClient({
                 <ExcerptPracticePlayer
                   key={`${activeClipIndex}-${activeClip.url}`}
                   clip={activeClip}
-                  autoPlayOnLoad={playingClip}
+                  autoPlayOnLoad={false}
                 />
               ) : null}
 
