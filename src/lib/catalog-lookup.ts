@@ -44,6 +44,19 @@ export interface EnrichedWorkCandidate {
   source_url: string | null;
   sources: string[];
   composer_meta: EnrichedComposerCandidate | null;
+  wikidata_qid?: string | null;
+  wiki_title?: string | null;
+  wiki_lang?: WikiLang | null;
+  musicbrainz_id?: string | null;
+}
+
+export interface WikidataWorkPivot {
+  qid: string;
+  year_composed: number | null;
+  premiere_date: string | null;
+  imslp_url: string | null;
+  musicbrainz_id: string | null;
+  duration_minutes: number | null;
 }
 
 export interface EnrichedPerformerCandidate {
@@ -1237,13 +1250,298 @@ export function inferEnsembleSizeCategory(
  * from MusicBrainz work-rels (`parts`) + recordings.
  * Respects MusicBrainz's 1 req/sec rate limit with polite pacing & 503 retry.
  */
+function stripDiacritics(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function simplifyClassicalQuery(workTitle: string, composerName: string): string {
+  const base = (stripCatalogSuffix(workTitle) || workTitle)
+    .replace(/\s+in\s+[A-G](?:[\s-]?(?:flat|sharp|#|b))?\s+(?:major|minor)\b/gi, "")
+    .replace(/,\s*(?:op\.?|bwv|k\.?|kv\.?|hob\.?|rv|d\.?|b\.?|s\.?|wwv|woo|hwv)\s*[\w./-]+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const last = stripDiacritics(composerName.trim().split(/\s+/).pop() || "");
+  return [stripDiacritics(base), last].filter(Boolean).join(" ").trim();
+}
+
+/**
+ * Queries Wikidata EntityData directly via Q-ID (from Wikipedia's wikibase_item).
+ * Unlocks exact composition year (P571), premiere date (P1191), IMSLP ID (P839),
+ * MusicBrainz Work ID (P435), and duration (P2047) with zero search ambiguity.
+ */
+export async function fetchWikidataWorkPivot(
+  qid: string
+): Promise<WikidataWorkPivot | null> {
+  const cleanQid = qid.trim().toUpperCase();
+  if (!/^Q\d+$/.test(cleanQid)) return null;
+
+  try {
+    const res = await fetch(
+      `https://www.wikidata.org/wiki/Special:EntityData/${cleanQid}.json`,
+      { headers: { "User-Agent": UA, Accept: "application/json" } }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      entities?: Record<
+        string,
+        {
+          claims?: Record<
+            string,
+            Array<{
+              mainsnak?: {
+                datavalue?: {
+                  value?:
+                    | string
+                    | { time?: string; amount?: string; unit?: string };
+                };
+              };
+            }>
+          >;
+        }
+      >;
+    };
+    const claims = json.entities?.[cleanQid]?.claims;
+    if (!claims) return null;
+
+    const firstString = (prop: string): string | null => {
+      const v = claims[prop]?.[0]?.mainsnak?.datavalue?.value;
+      return typeof v === "string" && v.trim() ? v.trim() : null;
+    };
+
+    const parseWikidataTime = (
+      prop: string
+    ): { year: number | null; isoDate: string | null } => {
+      const v = claims[prop]?.[0]?.mainsnak?.datavalue?.value;
+      const t = typeof v === "object" && v && "time" in v ? v.time : null;
+      if (!t) return { year: null, isoDate: null };
+      const m = t.match(/^[+-]?(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return { year: null, isoDate: null };
+      const yr = Number(m[1]);
+      if (yr < 1000 || yr > 2100) return { year: null, isoDate: null };
+      const mo = Number(m[2]);
+      const day = Number(m[3]);
+      const isoDate =
+        mo >= 1 && mo <= 12 && day >= 1 && day <= 31
+          ? `${m[1]}-${m[2]}-${m[3]}`
+          : null;
+      return { year: yr, isoDate };
+    };
+
+    const inception = parseWikidataTime("P571");
+    const pubDate = parseWikidataTime("P577");
+    const premiere = parseWikidataTime("P1191");
+    const imslpId = firstString("P839");
+    const mbid = firstString("P435");
+
+    let durationMinutes: number | null = null;
+    const durVal = claims["P2047"]?.[0]?.mainsnak?.datavalue?.value;
+    if (typeof durVal === "object" && durVal && "amount" in durVal && durVal.amount) {
+      const num = Math.abs(Number(durVal.amount));
+      const unit = durVal.unit || "";
+      if (Number.isFinite(num) && num > 0) {
+        if (unit.endsWith("Q11574")) {
+          durationMinutes = Math.max(1, Math.round(num / 60));
+        } else if (unit.endsWith("Q7727")) {
+          durationMinutes = Math.max(1, Math.round(num));
+        }
+      }
+    }
+
+    return {
+      qid: cleanQid,
+      year_composed: inception.year || pubDate.year || premiere.year || null,
+      premiere_date: premiere.isoDate,
+      imslp_url: imslpId
+        ? `https://imslp.org/wiki/${encodeURIComponent(imslpId.replace(/ /g, "_"))}`
+        : null,
+      musicbrainz_id: mbid,
+      duration_minutes: durationMinutes,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses numbered or bulleted movement lists from a Wikipedia work article's
+ * Structure / Movements / Form section.
+ */
+export async function fetchWikipediaWorkMovements(
+  wikiTitle: string,
+  lang: WikiLang = "en"
+): Promise<ParsedImslpMovement[]> {
+  if (!wikiTitle.trim()) return [];
+  try {
+    const res = await fetch(
+      `https://${lang}.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(
+        wikiTitle
+      )}&prop=wikitext&format=json`,
+      { headers: { "User-Agent": UA, Accept: "application/json" } }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      parse?: { wikitext?: { "*"?: string } };
+    };
+    const wt = json.parse?.wikitext?.["*"] || "";
+    if (!wt) return [];
+
+    const secMatch = wt.match(
+      /==+\s*(?:Structure|Movements?|Instrumentation and structure|Form|Composition|Структура|Частини|Sätze|Mouvements)\s*==+([\s\S]{0,4500}?)(?:\n==[^=]|$)/i
+    );
+    const searchRegion = secMatch ? secMatch[1] : wt.slice(0, 5000);
+
+    const lines = searchRegion.split("\n");
+    const rawMovs: ParsedImslpMovement[] = [];
+    const TEMPO_OR_FORM_RE =
+      /\b(allegro|andante|andantino|adagio|largo|larghetto|lento|moderato|presto|prestissimo|vivace|scherzo|menuet|minuet|finale|rondo|grave|maestoso|agitato|cantabile|animato|appassionato|molto|poco|con\s+(?:brio|moto|fuoco|spirito)|pr[ée]lude|allemande|courante|sarabande|gigue|bourr[ée]e|gavotte|toccata|fugue|variations?|intermezzo|romance|nocturne|march|marche|valse|waltz|polonaise|aria|recitative|overture|kyrie|gloria|credo|sanctus|agnus)\b/i;
+
+    for (const rawLine of lines) {
+      const m = rawLine.match(/^\s*(?:#|\*|:)\s+(.+)$/);
+      if (!m) {
+        if (rawMovs.length >= 2) break;
+        continue;
+      }
+      const cleaned = m[1]
+        .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, "")
+        .replace(/<ref[^/]*\/>/gi, "")
+        .replace(/\{\{[^}]*\}\}/g, "")
+        .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1")
+        .replace(/''+/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (cleaned.length < 3 || cleaned.length > 160) continue;
+      if (/^\d+\s+(?:flutes?|oboes?|clarinets?|bassoons?|horns?|trumpets?|trombones?|tuba|timpani|strings?)/i.test(cleaned)) {
+        continue;
+      }
+
+      if (TEMPO_OR_FORM_RE.test(cleaned) || /^(?:[IVX]{1,4}\.|\d+\.)\s+/i.test(cleaned)) {
+        const parsed = parseMovementPrefix(cleaned);
+        const cleanTitle = parsed.title.replace(/\s*\([^)]{25,}\)\s*$/, "").trim();
+        if (cleanTitle.length >= 2) {
+          rawMovs.push({
+            movement_number: rawMovs.length + 1,
+            label: parsed.label,
+            title: cleanTitle,
+            tempo_marking: cleanTitle,
+            duration_seconds: null,
+          });
+        }
+      }
+      if (rawMovs.length >= 16) break;
+    }
+
+    if (rawMovs.length < 2) return [];
+    return normalizeAndOrderMovements(rawMovs);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Searches Deezer's free public API for classical album recordings of the work
+ * and extracts consecutive movement track titles + exact durations in seconds.
+ */
+export async function fetchDeezerMovementsWithDurations(
+  workTitle: string,
+  composerName: string,
+  expectedCount?: number | null
+): Promise<ParsedImslpMovement[]> {
+  const simplified = simplifyClassicalQuery(workTitle, composerName);
+  if (!simplified) return [];
+
+  const numMatch = workTitle.match(/\bno\.?\s*(\d+)\b/i);
+  const targetNum = numMatch ? numMatch[1] : null;
+  const opMatch = workTitle.match(/\b(?:op\.?|bwv|k\.?|kv\.?|d\.?|b\.?)\s*(\d+)\b/i);
+  const targetOp = opMatch ? opMatch[1] : null;
+
+  try {
+    const searchRes = await fetch(
+      `https://api.deezer.com/search/album?q=${encodeURIComponent(simplified)}&limit=6`,
+      { headers: { "User-Agent": UA, Accept: "application/json" } }
+    );
+    if (!searchRes.ok) return [];
+    const searchJson = (await searchRes.json()) as {
+      data?: Array<{ id: number; title: string; nb_tracks?: number }>;
+    };
+    const albums = (searchJson.data ?? []).filter(
+      (a) => a.id && (a.nb_tracks ?? 0) >= 2 && (a.nb_tracks ?? 0) <= 30
+    );
+
+    const workFormMatch = workTitle.match(
+      /\b(symphony|concerto|sonata|quartet|trio|quintet|suite|partita|serenade|mass|requiem|variations)\b/i
+    );
+    const workFormWord = workFormMatch ? workFormMatch[1].toLowerCase() : null;
+
+    for (const album of albums.slice(0, 3)) {
+      const tracksRes = await fetch(
+        `https://api.deezer.com/album/${album.id}/tracks?limit=40`,
+        { headers: { "User-Agent": UA, Accept: "application/json" } }
+      );
+      if (!tracksRes.ok) continue;
+      const tracksJson = (await tracksRes.json()) as {
+        data?: Array<{ title: string; duration: number }>;
+      };
+      const tracks = tracksJson.data ?? [];
+      if (tracks.length < 2) continue;
+
+      const matching = tracks.filter((t) => {
+        const lower = stripDiacritics(t.title || "").toLowerCase();
+        if (workFormWord && !lower.includes(workFormWord)) return false;
+        if (targetNum) {
+          const hasNum = new RegExp(`\\bno\\.?\\s*${targetNum}\\b`, "i").test(lower);
+          const hasOp = targetOp
+            ? new RegExp(`\\b(?:op\\.?|bwv|k\\.?|d\\.?|b\\.?)\\s*${targetOp}\\b`, "i").test(lower)
+            : false;
+          if (!hasNum && !hasOp) return false;
+        }
+        return t.duration >= 30 && t.duration <= 2400;
+      });
+
+      if (matching.length >= 2 && matching.length <= 12) {
+        if (expectedCount && Math.abs(matching.length - expectedCount) > 2) {
+          continue;
+        }
+        const parsed = matching.map((t, idx) => {
+          const colonIdx = t.title.lastIndexOf(":");
+          const dashIdx = t.title.lastIndexOf(" - ");
+          const rawTail =
+            colonIdx !== -1
+              ? t.title.slice(colonIdx + 1).trim()
+              : dashIdx !== -1
+              ? t.title.slice(dashIdx + 3).trim()
+              : t.title.trim();
+          const pm = parseMovementPrefix(rawTail);
+          return {
+            movement_number: idx + 1,
+            label: pm.label,
+            title: pm.title || rawTail,
+            tempo_marking: pm.title || rawTail,
+            duration_seconds: t.duration,
+          };
+        });
+        return normalizeAndOrderMovements(parsed);
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchMusicBrainzMovementsWithDurations(
   workTitle: string,
-  composerName: string
+  composerName: string,
+  knownMbid?: string | null
 ): Promise<ParsedImslpMovement[]> {
   const baseTitle = stripCatalogSuffix(workTitle) || workTitle;
-  const shortTitleQuery = baseTitle.replace(/\s+in\s+[A-G](?:-?(?:flat|sharp))?\s+(?:major|minor)\b/i, "").trim();
-  const composerLast = composerName.trim().split(/\s+/).pop() || "";
+  const shortTitleQuery = baseTitle
+    .replace(/\s+in\s+[A-G](?:-?(?:flat|sharp))?\s+(?:major|minor)\b/i, "")
+    .replace(/,\s*(?:op\.?|bwv|k\.?|kv\.?|hob\.?|rv|d\.?|b\.?|s\.?)\s*[\w./-]+/gi, "")
+    .trim();
+  const composerLast = stripDiacritics(
+    composerName.trim().split(/\s+/).pop() || ""
+  );
 
   let lastMbCallAt = 0;
   const mbFetch = async (url: string): Promise<Response | null> => {
@@ -1276,19 +1574,23 @@ export async function fetchMusicBrainzMovementsWithDurations(
         : null,
     ].filter((q): q is string => Boolean(q));
 
-    let topWork: { id: string; title: string } | undefined;
-    for (const q of queryCandidates) {
-      const searchRes = await mbFetch(
-        `https://musicbrainz.org/ws/2/work/?query=${encodeURIComponent(q)}&fmt=json&limit=5`
-      );
-      if (!searchRes?.ok) continue;
-      const searchJson = (await searchRes.json()) as {
-        works?: { id: string; title: string }[];
-      };
-      topWork = (searchJson.works ?? []).find(
-        (w) => w.id && !/:\s*([IVX]+\.|No\.\s*\d+)/i.test(w.title || "")
-      );
-      if (topWork?.id) break;
+    let topWork: { id: string; title: string } | undefined = knownMbid
+      ? { id: knownMbid, title: workTitle }
+      : undefined;
+    if (!topWork) {
+      for (const q of queryCandidates) {
+        const searchRes = await mbFetch(
+          `https://musicbrainz.org/ws/2/work/?query=${encodeURIComponent(q)}&fmt=json&limit=5`
+        );
+        if (!searchRes?.ok) continue;
+        const searchJson = (await searchRes.json()) as {
+          works?: { id: string; title: string }[];
+        };
+        topWork = (searchJson.works ?? []).find(
+          (w) => w.id && !/:\s*([IVX]+\.|No\.\s*\d+)/i.test(w.title || "")
+        );
+        if (topWork?.id) break;
+      }
     }
     if (!topWork?.id) return [];
 
@@ -1572,7 +1874,26 @@ export async function lookupWorkCandidates(
   let imslpTopUrl: string | null = null;
   let imslpParsed: ReturnType<typeof parseImslpWorkInfo> | null = null;
 
-  const imslpHits = imslpRes?.query?.search || [];
+  let imslpHits = imslpRes?.query?.search || [];
+  if (imslpHits.length === 0) {
+    const simpleImslpQ = simplifyClassicalQuery(workQuery, composerQuery);
+    if (simpleImslpQ && simpleImslpQ.toLowerCase() !== combinedSearch.toLowerCase()) {
+      try {
+        const retryRes = await fetch(
+          `https://imslp.org/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+            simpleImslpQ
+          )}&srnamespace=0&srlimit=4&format=json`,
+          { headers: { "User-Agent": UA } }
+        );
+        if (retryRes.ok) {
+          const retryJson = (await retryRes.json()) as ImslpSearchJson;
+          imslpHits = retryJson.query?.search || [];
+        }
+      } catch {
+        // Ignore IMSLP retry error
+      }
+    }
+  }
   if (imslpHits.length > 0) {
     const preferredHit =
       (composerLast &&
@@ -1610,6 +1931,9 @@ export async function lookupWorkCandidates(
   let wikiPageUrl: string | null = null;
   let wikiYear: number | null = null;
   let wikiBadge = "Wikipedia";
+  let wikiQid: string | null = null;
+  let wikiTitle: string | null = null;
+  let wikiLang: WikiLang | null = null;
 
   const matchedWikiWork = wikiSummaries.find(
     (s) =>
@@ -1625,6 +1949,9 @@ export async function lookupWorkCandidates(
     wikiDesc = trimToCompleteSentence(matchedWikiWork.extract, 620);
     wikiPageUrl = matchedWikiWork.content_urls?.desktop?.page || null;
     wikiBadge = wikiSourceBadge(matchedWikiWork.wikiLang);
+    wikiQid = matchedWikiWork.wikibase_item || null;
+    wikiTitle = matchedWikiWork.title || null;
+    wikiLang = matchedWikiWork.wikiLang || "en";
     const ym = matchedWikiWork.extract.match(
       /\b(?:composed|written|completed|premiered|arranged|published|написан\S*|створен\S*|прем'єр\S*)\s+(?:in\s+|у\s+|в\s+)?(1[4-9]\d{2}|20[0-2]\d)\b/i
     );
@@ -1664,6 +1991,9 @@ export async function lookupWorkCandidates(
       source_url: imslpTopUrl,
       sources,
       composer_meta: primaryComposerMeta,
+      wikidata_qid: wikiQid,
+      wiki_title: wikiTitle,
+      wiki_lang: wikiLang,
     });
   }
 
@@ -1707,6 +2037,10 @@ export async function lookupWorkCandidates(
       source_url: wikiPageUrl || `https://musicbrainz.org/work/${w.id}`,
       sources,
       composer_meta: primaryComposerMeta,
+      wikidata_qid: out.length === 0 ? wikiQid : null,
+      wiki_title: out.length === 0 ? wikiTitle : null,
+      wiki_lang: out.length === 0 ? wikiLang : null,
+      musicbrainz_id: w.id,
     });
   }
 
@@ -1730,6 +2064,9 @@ export async function lookupWorkCandidates(
       source_url: wikiPageUrl,
       sources: [wikiBadge],
       composer_meta: primaryComposerMeta,
+      wikidata_qid: wikiQid,
+      wiki_title: wikiTitle,
+      wiki_lang: wikiLang,
     });
   }
 

@@ -1099,6 +1099,7 @@ export type Database = {
           mood_tags: string[];
           movements_count: number | null;
           multilingual_titles: Json;
+          musicbrainz_id: string | null;
           nickname: string | null;
           original_title: string | null;
           original_work_id: number | null;
@@ -1145,6 +1146,7 @@ export type Database = {
           mood_tags?: string[];
           movements_count?: number | null;
           multilingual_titles?: Json;
+          musicbrainz_id?: string | null;
           nickname?: string | null;
           original_title?: string | null;
           original_work_id?: number | null;
@@ -1191,6 +1193,7 @@ export type Database = {
           mood_tags?: string[];
           movements_count?: number | null;
           multilingual_titles?: Json;
+          musicbrainz_id?: string | null;
           nickname?: string | null;
           original_title?: string | null;
           original_work_id?: number | null;

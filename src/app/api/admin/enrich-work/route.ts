@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import {
+  fetchDeezerMovementsWithDurations,
   fetchImslpWorkInfoByUrl,
   fetchItunesMovementsWithDurations,
   fetchMusicBrainzMovementsWithDurations,
+  fetchWikidataWorkPivot,
+  fetchWikipediaWorkMovements,
   inferEnsembleSizeCategory,
   lookupWorkCandidates,
   normalizeAndOrderMovements,
@@ -85,16 +88,24 @@ export async function POST(request: Request) {
 
   const top = candidates[0] ?? null;
 
+  // Wikidata Pivot: unlock exact Year, Premiere Date, IMSLP ID, and MusicBrainz Work ID via Wikipedia's Q-ID
+  const wikidata = top?.wikidata_qid
+    ? await fetchWikidataWorkPivot(top.wikidata_qid)
+    : null;
+
+  const discoveredImslpUrl = top?.imslp_url || wikidata?.imslp_url || null;
+
   // If work had no direct imslp_url, try parsing the discovered IMSLP page for movements & catalog too
   const secondaryImslp =
-    !directImslp && top?.imslp_url
-      ? await fetchImslpWorkInfoByUrl(top.imslp_url)
+    !directImslp && discoveredImslpUrl
+      ? await fetchImslpWorkInfoByUrl(discoveredImslpUrl)
       : null;
 
   const imslp = directImslp || secondaryImslp;
 
   const sources = new Set<string>();
   if (imslp) sources.add("IMSLP");
+  if (wikidata) sources.add("Wikidata");
   if (top?.sources) {
     for (const s of top.sources) sources.add(s);
   }
@@ -105,11 +116,20 @@ export async function POST(request: Request) {
   const updatedFields: string[] = [];
 
   if (!workRow.year_composed) {
-    const yr = imslp?.year_composed || top?.year_composed || null;
+    const yr =
+      imslp?.year_composed ||
+      wikidata?.year_composed ||
+      top?.year_composed ||
+      null;
     if (yr) {
       patch.year_composed = yr;
       updatedFields.push("Year");
     }
+  }
+
+  if (!workRow.premiere_date && wikidata?.premiere_date) {
+    patch.premiere_date = wikidata.premiere_date;
+    updatedFields.push("Premiere Date");
   }
 
   if (!workRow.key_signature) {
@@ -125,7 +145,11 @@ export async function POST(request: Request) {
   }
 
   if (!workRow.duration_minutes) {
-    const dur = imslp?.duration_minutes || top?.duration_minutes || null;
+    const dur =
+      imslp?.duration_minutes ||
+      wikidata?.duration_minutes ||
+      top?.duration_minutes ||
+      null;
     if (dur) {
       patch.duration_minutes = dur;
       updatedFields.push("Duration");
@@ -183,8 +207,8 @@ export async function POST(request: Request) {
     }
   }
 
-  if (!workRow.imslp_url && top?.imslp_url) {
-    patch.imslp_url = top.imslp_url;
+  if (!workRow.imslp_url && discoveredImslpUrl) {
+    patch.imslp_url = discoveredImslpUrl;
     updatedFields.push("IMSLP Link");
   }
 
@@ -207,6 +231,9 @@ export async function POST(request: Request) {
     existingList.length === 0 ||
     existingList.some((m) => !m.duration_seconds);
 
+  const knownMbid =
+    workRow.musicbrainz_id || wikidata?.musicbrainz_id || top?.musicbrainz_id || null;
+
   let recordingMovements = needsMovementDurations
     ? await fetchItunesMovementsWithDurations(workRow.title, composerName, {
         catalogDisplay: workRow.catalog_display,
@@ -219,28 +246,46 @@ export async function POST(request: Request) {
   } else if (needsMovementDurations) {
     recordingMovements = await fetchMusicBrainzMovementsWithDurations(
       workRow.title,
-      composerName
+      composerName,
+      knownMbid
     );
     if (recordingMovements.length > 0) sources.add("MusicBrainz Recordings");
+  }
+  if (recordingMovements.length === 0 && needsMovementDurations) {
+    recordingMovements = await fetchDeezerMovementsWithDurations(
+      workRow.title,
+      composerName,
+      workRow.movements_count ?? imslp?.movements_count ?? null
+    );
+    if (recordingMovements.length > 0) sources.add("Deezer Classical");
   }
 
   let totalMovementSeconds = 0;
 
   if (existingList.length === 0) {
     const imslpMovs = imslp?.movements ?? [];
-    const useImslpTitles =
-      imslpMovs.length > 0 &&
+    const wikiMovs =
+      imslpMovs.length === 0 && top?.wiki_title
+        ? await fetchWikipediaWorkMovements(top.wiki_title, top.wiki_lang || "en")
+        : [];
+    if (wikiMovs.length > 0) sources.add("Wikipedia Structure");
+
+    const structuralMovs = imslpMovs.length > 0 ? imslpMovs : wikiMovs;
+    const useStructuralTitles =
+      structuralMovs.length > 0 &&
       (recordingMovements.length === 0 ||
-        imslpMovs.length === recordingMovements.length);
+        structuralMovs.length === recordingMovements.length);
 
     const chosenMovs = normalizeAndOrderMovements(
-      useImslpTitles
-        ? imslpMovs.map((m, idx) => ({
+      useStructuralTitles
+        ? structuralMovs.map((m, idx) => ({
             ...m,
             duration_seconds:
               m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
           }))
-        : recordingMovements
+        : recordingMovements.length > 0
+        ? recordingMovements
+        : structuralMovs
     );
 
     if (chosenMovs.length > 0) {
