@@ -1,7 +1,14 @@
 /**
  * Fast, zero-dependency browser computer-vision detector for music staves & noteheads
- * on rendered PDF `<canvas>` pages. Enables magnetic notehead snapping and clean
- * above-staff / below-staff placement for bowings, fingerings, pedals, and slurs.
+ * on rendered PDF `<canvas>` pages.
+ *
+ * Pipeline:
+ *   1. Adaptive horizontal projection to locate 5-line staves & exact `staffSpace`.
+ *   2. Surgical staff-line erasure (erases bare staff lines while preserving touching notes/stems).
+ *   3. O(1) Integral-Image (Summed-Area Table) matched filters for:
+ *      - Solid noteheads (quarter / eighth / sixteenth / beamed / slurred / cue notes)
+ *      - Hollow noteheads (half notes & whole notes with bright interior core + dark ring)
+ *   4. Non-Maximum Suppression (NMS) so every notehead gets one clean snap center.
  */
 
 export interface DetectedPdfStaff {
@@ -33,6 +40,7 @@ export interface DetectedPdfNote {
   staffSpace: number;
   /** Approximate half-steps on staff from bottom line (0 = line 1, 8 = line 5) */
   staffSlot: number;
+  kind?: "solid" | "hollow" | "cue";
 }
 
 export interface PageNotationMap {
@@ -42,102 +50,93 @@ export interface PageNotationMap {
 }
 
 /**
- * Analyzes a rendered PDF `<canvas>` to detect 5-line musical staves and notehead centers.
- * Runs entirely on a downsampled grayscale buffer in ~15–35 ms.
+ * Pure pixel-buffer notation detector (`ink` = 0/1 array of size W*H).
+ * Exported separately so it can be unit-tested outside the DOM as well.
  */
-export function analyzePdfPageNotation(canvas: HTMLCanvasElement): PageNotationMap {
-  const t0 = performance.now();
-  const srcW = canvas.width;
-  const srcH = canvas.height;
-  if (srcW < 80 || srcH < 80) {
+export function analyzeInkBuffer(
+  rawInk: Uint8Array,
+  W: number,
+  H: number
+): PageNotationMap {
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (W < 60 || H < 60) {
     return { staves: [], notes: [], analysisMs: 0 };
   }
 
-  // Downsample to ~840px wide so staff lines are crisp (1–2px) & detection stays <30ms
-  const targetW = Math.min(840, srcW);
-  const scale = targetW / srcW;
-  const W = Math.max(80, Math.round(srcW * scale));
-  const H = Math.max(80, Math.round(srcH * scale));
-
-  const work = document.createElement("canvas");
-  work.width = W;
-  work.height = H;
-  const ctx = work.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return { staves: [], notes: [], analysisMs: 0 };
-
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, W, H);
-  ctx.drawImage(canvas, 0, 0, W, H);
-
-  const rgba = ctx.getImageData(0, 0, W, H).data;
-
-  // Build adaptive binary ink map (1 = dark ink, 0 = paper)
-  // Using luminance < 192 handles both crisp vector PDFs and slightly gray/yellowed IMSLP scans
-  const ink = new Uint8Array(W * H);
+  // Row ink totals for horizontal staff-line projection
   const rowSum = new Int32Array(H);
-
   for (let y = 0; y < H; y++) {
     let rs = 0;
-    const rowOff = y * W;
-    for (let x = 0; x < W; x++) {
-      const p = (rowOff + x) * 4;
-      const lum = rgba[p] * 0.299 + rgba[p + 1] * 0.587 + rgba[p + 2] * 0.114;
-      if (lum < 192) {
-        ink[rowOff + x] = 1;
-        rs++;
-      }
-    }
+    const off = y * W;
+    for (let x = 0; x < W; x++) rs += rawInk[off + x];
     rowSum[y] = rs;
   }
 
   // ------------------------------------------------------------------
-  // Pass 1: Detect horizontal staff lines via row projection peaks
+  // Pass 1: Detect horizontal staff lines via local-prominence peaks
+  // (Immune to dense beamed eighth-note rows and thick beams!)
   // ------------------------------------------------------------------
-  const minLineInk = Math.floor(W * 0.24);
-  const rawPeaks: number[] = [];
+  const minLineInk = Math.floor(W * 0.28);
+  const minProminence = Math.floor(W * 0.16);
+  const rawPeaks: { y: number; thickness: number }[] = [];
 
-  let y = 2;
-  while (y < H - 2) {
-    if (rowSum[y] >= minLineInk) {
-      // Collapse contiguous thick line rows (1–4px) into weighted center Y
-      let bestY = y;
-      let bestVal = rowSum[y];
-      let endY = y;
-      while (endY + 1 < H - 1 && rowSum[endY + 1] >= minLineInk * 0.72 && endY - y < 5) {
-        endY++;
-        if (rowSum[endY] > bestVal) {
-          bestVal = rowSum[endY];
-          bestY = endY;
-        }
+  for (let y = 2; y < H - 2; y++) {
+    const cur = rowSum[y];
+    if (cur < minLineInk) continue;
+    // Must be a local peak within ±2 rows (tie-break to first row of a 2px plateau)
+    if (cur < rowSum[y - 1] || cur < rowSum[y + 1]) continue;
+    if (cur === rowSum[y - 1] && y >= 2 && rowSum[y - 1] >= rowSum[y - 2]) continue;
+    if (cur < rowSum[y - 2] || cur < rowSum[y + 2]) continue;
+
+    // Measure local valley above & below (3..5px away) to reject flat thick beams/note rows
+    const aboveMin = Math.min(
+      rowSum[Math.max(0, y - 3)],
+      rowSum[Math.max(0, y - 4)],
+      rowSum[Math.max(0, y - 5)]
+    );
+    const belowMin = Math.min(
+      rowSum[Math.min(H - 1, y + 3)],
+      rowSum[Math.min(H - 1, y + 4)],
+      rowSum[Math.min(H - 1, y + 5)]
+    );
+    const prom = cur - Math.max(aboveMin, belowMin);
+    if (prom < minProminence) continue;
+
+    // Estimate staff line thickness (contiguous rows >= 70% of peak)
+    const halfThr = cur * 0.65;
+    let top = y;
+    let bot = y;
+    while (top > 0 && rowSum[top - 1] >= halfThr && y - top < 4) top--;
+    while (bot < H - 1 && rowSum[bot + 1] >= halfThr && bot - y < 4) bot++;
+    const thickness = bot - top + 1;
+    if (thickness <= 5) {
+      const centerY = Math.round((top + bot) / 2);
+      if (rawPeaks.length === 0 || centerY - rawPeaks[rawPeaks.length - 1].y >= 4) {
+        rawPeaks.push({ y: centerY, thickness });
       }
-      // Verify it's actually a thin horizontal line (not a solid thick black banner)
-      if (endY - y <= 4) {
-        rawPeaks.push(bestY);
-      }
-      y = endY + 2;
-    } else {
-      y++;
     }
   }
 
   // Group sets of 5 evenly-spaced peaks into 5-line staves
   const stavesPx: {
+    lineYs: number[];
     topY: number;
     bottomY: number;
     staffSpace: number;
+    lineThick: number;
     xStart: number;
     xEnd: number;
   }[] = [];
 
   let pi = 0;
   while (pi + 4 < rawPeaks.length) {
-    const g1 = rawPeaks[pi + 1] - rawPeaks[pi];
-    const g2 = rawPeaks[pi + 2] - rawPeaks[pi + 1];
-    const g3 = rawPeaks[pi + 3] - rawPeaks[pi + 2];
-    const g4 = rawPeaks[pi + 4] - rawPeaks[pi + 3];
+    const g1 = rawPeaks[pi + 1].y - rawPeaks[pi].y;
+    const g2 = rawPeaks[pi + 2].y - rawPeaks[pi + 1].y;
+    const g3 = rawPeaks[pi + 3].y - rawPeaks[pi + 2].y;
+    const g4 = rawPeaks[pi + 4].y - rawPeaks[pi + 3].y;
     const avg = (g1 + g2 + g3 + g4) / 4;
 
-    const validSpacing = avg >= 4.5 && avg <= Math.max(24, H * 0.025);
+    const validSpacing = avg >= 4.5 && avg <= Math.max(36, H * 0.14);
     const maxDev = Math.max(
       Math.abs(g1 - avg),
       Math.abs(g2 - avg),
@@ -146,32 +145,50 @@ export function analyzePdfPageNotation(canvas: HTMLCanvasElement): PageNotationM
     );
 
     if (validSpacing && maxDev <= Math.max(2.2, avg * 0.3)) {
-      const topY = rawPeaks[pi];
-      const bottomY = rawPeaks[pi + 4];
-      // Find horizontal extent of this staff
+      const lineYs = [
+        rawPeaks[pi].y,
+        rawPeaks[pi + 1].y,
+        rawPeaks[pi + 2].y,
+        rawPeaks[pi + 3].y,
+        rawPeaks[pi + 4].y,
+      ];
+      const lineThick = Math.max(
+        1,
+        Math.round(
+          (rawPeaks[pi].thickness +
+            rawPeaks[pi + 1].thickness +
+            rawPeaks[pi + 2].thickness +
+            rawPeaks[pi + 3].thickness +
+            rawPeaks[pi + 4].thickness) /
+            5
+        )
+      );
+
       let xStart = W;
       let xEnd = 0;
-      for (let li = 0; li < 5; li++) {
-        const ly = rawPeaks[pi + li];
+      for (const ly of lineYs) {
         const rowOff = ly * W;
         for (let x = 0; x < W; x++) {
-          if (ink[rowOff + x]) {
+          if (rawInk[rowOff + x]) {
             if (x < xStart) xStart = x;
             break;
           }
         }
         for (let x = W - 1; x >= 0; x--) {
-          if (ink[rowOff + x]) {
+          if (rawInk[rowOff + x]) {
             if (x > xEnd) xEnd = x;
             break;
           }
         }
       }
+
       if (xEnd - xStart > W * 0.25) {
         stavesPx.push({
-          topY,
-          bottomY,
+          lineYs,
+          topY: lineYs[0],
+          bottomY: lineYs[4],
           staffSpace: avg,
+          lineThick,
           xStart,
           xEnd,
         });
@@ -192,189 +209,376 @@ export function analyzePdfPageNotation(canvas: HTMLCanvasElement): PageNotationM
   }));
 
   if (stavesPx.length === 0) {
-    return { staves: [], notes: [], analysisMs: Math.round(performance.now() - t0) };
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    return { staves: [], notes: [], analysisMs: Math.round(now - t0) };
   }
 
   // ------------------------------------------------------------------
-  // Pass 2: Detect notehead cores inside each staff's pitch band
+  // Pass 2: Surgical Staff-Line Removal (keeps every notehead & stem intact!)
   // ------------------------------------------------------------------
+  const cleanInk = new Uint8Array(rawInk);
+  for (const st of stavesPx) {
+    const probeDist = Math.max(2, Math.min(4, Math.ceil(st.lineThick * 0.8) + 1));
+    const eraseHalf = Math.max(1, Math.ceil(st.lineThick * 0.6));
+    for (const ly of st.lineYs) {
+      const yAbove = Math.max(0, ly - probeDist);
+      const yBelow = Math.min(H - 1, ly + probeDist);
+      for (let x = st.xStart; x <= st.xEnd; x++) {
+        // Erase bare staff-line ink ONLY when BOTH above and below are clear paper
+        if (!rawInk[yAbove * W + x] && !rawInk[yBelow * W + x]) {
+          for (let dy = -eraseHalf; dy <= eraseHalf; dy++) {
+            const yy = ly + dy;
+            if (yy >= 0 && yy < H) {
+              cleanInk[yy * W + x] = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Pass 3: Build 2D Integral Image (Summed-Area Table) for O(1) box density
+  // ------------------------------------------------------------------
+  const stride = W + 1;
+  const sat = new Int32Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let rowAcc = 0;
+    const inOff = y * W;
+    const satRow = (y + 1) * stride;
+    const satPrev = y * stride;
+    for (let x = 0; x < W; x++) {
+      rowAcc += cleanInk[inOff + x];
+      sat[satRow + x + 1] = sat[satPrev + x + 1] + rowAcc;
+    }
+  }
+
+  function rectDensity(x0: number, y0: number, x1: number, y1: number): number {
+    const cx0 = Math.max(0, Math.min(W, Math.round(x0)));
+    const cy0 = Math.max(0, Math.min(H, Math.round(y0)));
+    const cx1 = Math.max(cx0, Math.min(W, Math.round(x1)));
+    const cy1 = Math.max(cy0, Math.min(H, Math.round(y1)));
+    const area = (cx1 - cx0) * (cy1 - cy0);
+    if (area <= 0) return 0;
+    const sum =
+      sat[cy1 * stride + cx1] -
+      sat[cy0 * stride + cx1] -
+      sat[cy1 * stride + cx0] +
+      sat[cy0 * stride + cx0];
+    return sum / area;
+  }
+
+  /**
+   * Checks if there is a straight vertical note stem (continuous vertical ink run)
+   * rising from the right edge OR dropping from the left edge of a candidate notehead.
+   * Every solid notehead in Western notation (quarter, 8th, 16th, cue) has a stem!
+   */
+  function hasAttachedStem(cx: number, cy: number, halfW: number, halfH: number, minLen: number): boolean {
+    const req = Math.max(4, Math.round(minLen));
+    const maxGap = 2; // tolerate 1–2px scan break
+
+    // 1. Stem going UP from right side (or center-right for slanted/thick scans)
+    const upXStart = Math.max(0, Math.round(cx + halfW * 0.25));
+    const upXEnd = Math.min(W - 1, Math.round(cx + halfW * 1.45));
+    const upYStart = Math.max(0, Math.round(cy - halfH * 0.4));
+    const upYEnd = Math.max(0, Math.round(cy - halfH - req * 1.35));
+
+    for (let sx = upXStart; sx <= upXEnd; sx++) {
+      let dark = 0;
+      let gap = 0;
+      let total = 0;
+      for (let sy = upYStart; sy >= upYEnd; sy--) {
+        total++;
+        if (cleanInk[sy * W + sx]) {
+          dark++;
+          gap = 0;
+        } else {
+          gap++;
+          if (gap > maxGap) break;
+        }
+      }
+      if (dark >= req && total >= req) return true;
+    }
+
+    // 2. Stem going DOWN from left side
+    const dnXStart = Math.max(0, Math.round(cx - halfW * 1.45));
+    const dnXEnd = Math.min(W - 1, Math.round(cx - halfW * 0.25));
+    const dnYStart = Math.min(H - 1, Math.round(cy + halfH * 0.4));
+    const dnYEnd = Math.min(H - 1, Math.round(cy + halfH + req * 1.35));
+
+    for (let sx = dnXStart; sx <= dnXEnd; sx++) {
+      let dark = 0;
+      let gap = 0;
+      let total = 0;
+      for (let sy = dnYStart; sy <= dnYEnd; sy++) {
+        total++;
+        if (cleanInk[sy * W + sx]) {
+          dark++;
+          gap = 0;
+        } else {
+          gap++;
+          if (gap > maxGap) break;
+        }
+      }
+      if (dark >= req && total >= req) return true;
+    }
+
+    return false;
+  }
+
+  // ------------------------------------------------------------------
+  // Pass 4: Solid, Hollow (Half/Whole), and Cue Notehead Matched Filters + NMS
+  // ------------------------------------------------------------------
+  interface Candidate {
+    cx: number;
+    cy: number;
+    w: number;
+    h: number;
+    score: number;
+    staffIndex: number;
+    kind: "solid" | "hollow" | "cue";
+  }
+
   const notes: DetectedPdfNote[] = [];
 
   for (let si = 0; si < stavesPx.length; si++) {
     const st = stavesPx[si];
     const sp = st.staffSpace;
-    const bandTop = Math.max(1, Math.floor(st.topY - sp * 3.2));
-    const bandBot = Math.min(H - 2, Math.ceil(st.bottomY + sp * 3.2));
-    const bandLeft = Math.max(1, Math.floor(st.xStart + sp * 2.2)); // skip clef margin
-    const bandRight = Math.min(W - 2, Math.ceil(st.xEnd));
-    const bw = bandRight - bandLeft + 1;
-    const bh = bandBot - bandTop + 1;
-    if (bw < 20 || bh < 10) continue;
+    const bandTop = Math.max(4, Math.floor(st.topY - sp * 4.2));
+    const bandBot = Math.min(H - 5, Math.ceil(st.bottomY + sp * 3.8));
+    const bandLeft = Math.max(4, Math.floor(st.xStart + sp * 0.8));
+    const bandRight = Math.min(W - 5, Math.ceil(st.xEnd - sp * 0.5));
 
-    // Step 2a: Morphological core filter!
-    // A pixel belongs to a notehead core if it sits inside a vertical dark run >= 0.45*sp
-    // (eliminates thin horizontal staff lines & ledger lines!) AND a horizontal dark run >= 0.5*sp
-    // (eliminates thin vertical stems & barlines!).
-    const minVRun = Math.max(3, Math.round(sp * 0.46));
-    const maxVRun = Math.max(minVRun + 4, Math.round(sp * 2.1));
-    const minHRun = Math.max(3, Math.round(sp * 0.52));
-    const maxHRun = Math.max(minHRun + 5, Math.round(sp * 2.5));
+    const candidates: Candidate[] = [];
+    const stepX = Math.max(1, Math.round(sp * 0.22));
+    const stepY = Math.max(1, Math.round(sp * 0.22));
 
-    const vPass = new Uint8Array(bw * bh);
-    // Vertical run-length check per column
-    for (let x = 0; x < bw; x++) {
-      const gx = bandLeft + x;
-      let run = 0;
-      for (let y = 0; y <= bh; y++) {
-        const isDark = y < bh && ink[(bandTop + y) * W + gx] === 1;
-        if (isDark) {
-          run++;
-        } else {
-          if (run >= minVRun && run <= maxVRun) {
-            for (let k = y - run; k < y; k++) {
-              vPass[k * bw + x] = 1;
+    // Standard solid & hollow notehead geometry (relative to staffSpace)
+    const nw = sp * 1.14;
+    const nh = sp * 0.86;
+    const hw = nw * 0.5;
+    const hh = nh * 0.5;
+
+    // Smaller cue-note geometry (~68% of standard notehead)
+    const cueHw = sp * 0.39;
+    const cueHh = sp * 0.31;
+
+    for (let y = bandTop; y <= bandBot; y += stepY) {
+      for (let x = bandLeft; x <= bandRight; x += stepX) {
+        // ---- 4A. Solid Notehead Filter (quarter, beamed eighth, 16th, etc.) ----
+        const coreD = rectDensity(x - hw, y - hh, x + hw, y + hh);
+        if (coreD >= 0.56) {
+          // Both upper and lower halves must contain real notehead ink (rejects thin beams & flat rests!)
+          const topHalfD = rectDensity(x - hw * 0.8, y - hh, x + hw * 0.8, y);
+          const botHalfD = rectDensity(x - hw * 0.8, y, x + hw * 0.8, y + hh);
+          if (topHalfD < 0.44 || botHalfD < 0.44) continue;
+
+          // Reject horizontal beams (both middle AND endpoints!):
+          // Check a narrow horizontal band extending left and right at this exact Y
+          const beamLeft = rectDensity(x - hw - sp * 1.25, y - hh * 0.45, x - hw - 1, y + hh * 0.45);
+          const beamRight = rectDensity(x + hw + 1, y - hh * 0.45, x + hw + sp * 1.25, y + hh * 0.45);
+          if (beamLeft > 0.58 || beamRight > 0.58) continue;
+
+          const leftD = rectDensity(x - hw - sp * 0.5, y - hh * 0.85, x - hw - 1, y + hh * 0.85);
+          const rightD = rectDensity(x + hw + 1, y - hh * 0.85, x + hw + sp * 0.5, y + hh * 0.85);
+          const aboveD = rectDensity(x - hw * 0.7, y - hh - sp * 0.55, x + hw * 0.7, y - hh - 1);
+          const belowD = rectDensity(x - hw * 0.7, y + hh + 1, x + hw * 0.7, y + hh + sp * 0.55);
+
+          if (aboveD > 0.52 && belowD > 0.52) continue;
+
+          // Every solid notehead has a straight vertical stem attached on its right (up) or left (down)
+          if (!hasAttachedStem(x, y, hw, hh, sp * 1.25)) continue;
+
+          const sideContrast = 1 - (leftD + rightD) * 0.5;
+          const vertContrast = 1 - Math.min(aboveD, belowD) * 0.7 - Math.max(aboveD, belowD) * 0.3;
+          const score = coreD * 0.55 + sideContrast * 0.25 + vertContrast * 0.2;
+          if (score >= 0.66) {
+            candidates.push({
+              cx: x,
+              cy: y,
+              w: nw,
+              h: nh,
+              score,
+              staffIndex: si,
+              kind: "solid",
+            });
+          }
+          continue;
+        }
+
+        // ---- 4B. Hollow Notehead Filter (half notes & whole notes) ----
+        const innerHole = rectDensity(
+          x - hw * 0.44,
+          y - hh * 0.4,
+          x + hw * 0.44,
+          y + hh * 0.4
+        );
+        if (innerHole <= 0.22) {
+          const topRim = rectDensity(x - hw * 0.72, y - hh * 1.12, x + hw * 0.72, y - hh * 0.35);
+          const botRim = rectDensity(x - hw * 0.72, y + hh * 0.35, x + hw * 0.72, y + hh * 1.12);
+          const leftRim = rectDensity(x - hw * 1.12, y - hh * 0.7, x - hw * 0.35, y + hh * 0.7);
+          const rightRim = rectDensity(x + hw * 0.35, y - hh * 0.7, x + hw * 1.12, y + hh * 0.7);
+
+          if (topRim >= 0.4 && botRim >= 0.4 && leftRim >= 0.34 && rightRim >= 0.34) {
+            const outAbove = rectDensity(x - hw * 0.6, y - hh - sp * 0.55, x + hw * 0.6, y - hh - 2);
+            const outBelow = rectDensity(x - hw * 0.6, y + hh + 2, x + hw * 0.6, y + hh + sp * 0.55);
+            const outLeft = rectDensity(x - hw - sp * 0.5, y - hh * 0.6, x - hw - 2, y + hh * 0.6);
+            const outRight = rectDensity(x + hw + 2, y - hh * 0.6, x + hw + sp * 0.5, y + hh * 0.6);
+            // Reject treble clef loops (lots of surrounding ink above & below!)
+            if (outAbove < 0.34 && outBelow < 0.34 && outLeft < 0.38 && outRight < 0.38) {
+              const rimAvg = (topRim + botRim + leftRim + rightRim) / 4;
+              const score = (1 - innerHole) * 0.38 + rimAvg * 0.62;
+              if (score >= 0.65) {
+                candidates.push({
+                  cx: x,
+                  cy: y,
+                  w: nw * 1.08,
+                  h: nh * 1.02,
+                  score,
+                  staffIndex: si,
+                  kind: "hollow",
+                });
+              }
             }
           }
-          run = 0;
+        }
+
+        // ---- 4C. Small Cue Notehead Filter (e.g., Fl. I / Viol. I cues) ----
+        const cueCore = rectDensity(x - cueHw, y - cueHh, x + cueHw, y + cueHh);
+        if (cueCore >= 0.62) {
+          const cLeft = rectDensity(x - cueHw - sp * 0.45, y - cueHh, x - cueHw - 1, y + cueHh);
+          const cRight = rectDensity(x + cueHw + 1, y - cueHh, x + cueHw + sp * 0.45, y + cueHh);
+          const cAbove = rectDensity(x - cueHw * 0.7, y - cueHh - sp * 0.45, x + cueHw * 0.7, y - cueHh - 1);
+          const cBelow = rectDensity(x - cueHw * 0.7, y + cueHh + 1, x + cueHw * 0.7, y + cueHh + sp * 0.45);
+          const cBeamL = rectDensity(x - cueHw - sp * 0.9, y - cueHh * 0.5, x - cueHw - 1, y + cueHh * 0.5);
+          const cBeamR = rectDensity(x + cueHw + 1, y - cueHh * 0.5, x + cueHw + sp * 0.9, y + cueHh * 0.5);
+
+          if (
+            cBeamL < 0.5 &&
+            cBeamR < 0.5 &&
+            cLeft < 0.36 &&
+            cRight < 0.36 &&
+            !(cAbove > 0.42 && cBelow > 0.42) &&
+            hasAttachedStem(x, y, cueHw, cueHh, sp * 1.0)
+          ) {
+            const score = cueCore * 0.6 + (1 - (cLeft + cRight) * 0.5) * 0.25 + 0.08;
+            if (score >= 0.65) {
+              candidates.push({
+                cx: x,
+                cy: y,
+                w: cueHw * 2,
+                h: cueHh * 2,
+                score: score * 0.92,
+                staffIndex: si,
+                kind: "cue",
+              });
+            }
+          }
         }
       }
     }
 
-    // Horizontal run-length check on vPass pixels
-    const core = new Uint8Array(bw * bh);
-    for (let y = 0; y < bh; y++) {
-      let run = 0;
-      const rowOff = y * bw;
-      for (let x = 0; x <= bw; x++) {
-        const isDark = x < bw && vPass[rowOff + x] === 1;
-        if (isDark) {
-          run++;
-        } else {
-          if (run >= minHRun && run <= maxHRun) {
-            for (let k = x - run; k < x; k++) {
-              core[rowOff + k] = 1;
-            }
-          }
-          run = 0;
+    // ---- Non-Maximum Suppression (NMS) per staff ----
+    candidates.sort((a, b) => b.score - a.score);
+    const kept: Candidate[] = [];
+    const nmsRadX = sp * 0.9;
+    const nmsRadY = sp * 0.72;
+
+    for (const cand of candidates) {
+      let suppressed = false;
+      for (const k of kept) {
+        if (Math.abs(cand.cx - k.cx) < nmsRadX && Math.abs(cand.cy - k.cy) < nmsRadY) {
+          suppressed = true;
+          break;
         }
+      }
+      if (!suppressed) {
+        kept.push(cand);
       }
     }
 
-    // Step 2b: Connected components (BFS) on `core` to extract discrete noteheads
-    const visited = new Uint8Array(bw * bh);
-    const queue = new Int32Array(bw * bh);
-    const minClusterW = sp * 0.58;
-    const maxClusterW = sp * 2.5;
-    const minClusterH = sp * 0.48;
-    const maxClusterH = sp * 2.2;
-
-    for (let y = 0; y < bh; y++) {
-      for (let x = 0; x < bw; x++) {
-        const startIdx = y * bw + x;
-        if (!core[startIdx] || visited[startIdx]) continue;
-
-        let qHead = 0;
-        let qTail = 0;
-        queue[qTail++] = startIdx;
-        visited[startIdx] = 1;
-
-        let cMinX = x;
-        let cMaxX = x;
-        let cMinY = y;
-        let cMaxY = y;
-        let sumX = 0;
-        let sumY = 0;
-        let count = 0;
-
-        while (qHead < qTail) {
-          const cur = queue[qHead++];
-          const cy = Math.floor(cur / bw);
-          const cx = cur - cy * bw;
-          sumX += cx;
-          sumY += cy;
-          count++;
-          if (cx < cMinX) cMinX = cx;
-          if (cx > cMaxX) cMaxX = cx;
-          if (cy < cMinY) cMinY = cy;
-          if (cy > cMaxY) cMaxY = cy;
-
-          // 4-neighbors
-          if (cx > 0 && core[cur - 1] && !visited[cur - 1]) {
-            visited[cur - 1] = 1;
-            queue[qTail++] = cur - 1;
-          }
-          if (cx + 1 < bw && core[cur + 1] && !visited[cur + 1]) {
-            visited[cur + 1] = 1;
-            queue[qTail++] = cur + 1;
-          }
-          if (cy > 0 && core[cur - bw] && !visited[cur - bw]) {
-            visited[cur - bw] = 1;
-            queue[qTail++] = cur - bw;
-          }
-          if (cy + 1 < bh && core[cur + bw] && !visited[cur + bw]) {
-            visited[cur + bw] = 1;
-            queue[qTail++] = cur + bw;
-          }
-        }
-
-        const cw = cMaxX - cMinX + 1;
-        const ch = cMaxY - cMinY + 1;
-        const fill = count / (cw * ch);
-        const aspect = cw / Math.max(1, ch);
-
-        if (
-          cw >= minClusterW &&
-          cw <= maxClusterW &&
-          ch >= minClusterH &&
-          ch <= maxClusterH &&
-          fill >= 0.34 &&
-          aspect >= 0.62 &&
-          aspect <= 2.2
-        ) {
-          const cx = bandLeft + sumX / count;
-          const cy = bandTop + sumY / count;
-          const staffSlot = Math.round(((st.bottomY - cy) / sp) * 2);
-
-          notes.push({
-            id: `n-${si}-${notes.length}`,
-            x: Number((cx / W).toFixed(5)),
-            y: Number((cy / H).toFixed(5)),
-            w: Number((cw / W).toFixed(5)),
-            h: Number((ch / H).toFixed(5)),
-            staffIndex: si,
-            staffTopY: staves[si].topY,
-            staffBottomY: staves[si].bottomY,
-            staffSpace: staves[si].staffSpace,
-            staffSlot,
-          });
-        }
-      }
+    for (const k of kept) {
+      const staffSlot = Math.round(((st.bottomY - k.cy) / sp) * 2);
+      notes.push({
+        id: `n-${si}-${notes.length}`,
+        x: Number((k.cx / W).toFixed(5)),
+        y: Number((k.cy / H).toFixed(5)),
+        w: Number((k.w / W).toFixed(5)),
+        h: Number((k.h / H).toFixed(5)),
+        staffIndex: si,
+        staffTopY: staves[si].topY,
+        staffBottomY: staves[si].bottomY,
+        staffSpace: staves[si].staffSpace,
+        staffSlot,
+        kind: k.kind,
+      });
     }
   }
 
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
   return {
     staves,
     notes,
-    analysisMs: Math.round(performance.now() - t0),
+    analysisMs: Math.round(now - t0),
   };
 }
 
 /**
- * Finds the nearest detected notehead within `maxDistNorm` (in page-height-normalized units).
+ * Analyzes a rendered PDF `<canvas>` to detect 5-line musical staves and notehead centers.
+ */
+export function analyzePdfPageNotation(canvas: HTMLCanvasElement): PageNotationMap {
+  const srcW = canvas.width;
+  const srcH = canvas.height;
+  if (srcW < 80 || srcH < 80) {
+    return { staves: [], notes: [], analysisMs: 0 };
+  }
+
+  const targetW = Math.min(1100, srcW);
+  const scale = targetW / srcW;
+  const W = Math.max(80, Math.round(srcW * scale));
+  const H = Math.max(80, Math.round(srcH * scale));
+
+  const work = document.createElement("canvas");
+  work.width = W;
+  work.height = H;
+  const ctx = work.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { staves: [], notes: [], analysisMs: 0 };
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(canvas, 0, 0, W, H);
+
+  const rgba = ctx.getImageData(0, 0, W, H).data;
+  const ink = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const p = i * 4;
+    const lum = rgba[p] * 0.299 + rgba[p + 1] * 0.587 + rgba[p + 2] * 0.114;
+    if (lum < 192) ink[i] = 1;
+  }
+
+  return analyzeInkBuffer(ink, W, H);
+}
+
+/**
+ * Finds the nearest detected notehead within a staff-space-aware snap radius.
  */
 export function findNearestPdfNote(
   map: PageNotationMap | null,
   nx: number,
   ny: number,
   aspectRatio: number,
-  maxRadiusNorm = 0.042
+  maxRadiusNorm?: number
 ): DetectedPdfNote | null {
   if (!map || map.notes.length === 0) return null;
+  const avgSp =
+    map.staves.length > 0
+      ? map.staves.reduce((acc, s) => acc + s.staffSpace, 0) / map.staves.length
+      : 0.011;
+  const radius = maxRadiusNorm ?? Math.max(0.022, Math.min(0.045, avgSp * 2.6));
   let best: DetectedPdfNote | null = null;
-  let bestD = maxRadiusNorm;
+  let bestD = radius;
 
   for (const n of map.notes) {
-    // Normalize X/Y into isotropic visual units (aspectRatio = width / height)
     const dx = (n.x - nx) * aspectRatio;
     const dy = n.y - ny;
     const d = Math.hypot(dx, dy);
