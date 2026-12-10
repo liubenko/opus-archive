@@ -10,6 +10,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import type { ComposerWithWorkCount, WorkWithComposer } from "@/types/database";
 import { CatalogSearchBar } from "@/components/CatalogSearchBar";
+import { ComposerAvatar } from "@/components/ComposerAvatar";
 import { ComposerDirectory } from "@/components/ComposerDirectory";
 import {
   TodayInClassicalCard,
@@ -154,10 +155,11 @@ export default async function HomePage() {
 
       {/* Daily Spotlight & Today's Composer Birthdays / Memorials */}
       {(featuredWork || calendarComposers.length > 0) && (
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           {featuredWork && (
-            <div className="lg:col-span-2 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 flex flex-col justify-between gap-4 shadow-xs">
-              <div className="space-y-2.5">
+            <div className="lg:col-span-7 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 flex flex-col justify-between gap-5 shadow-xs">
+              <div className="space-y-4">
+                {/* Top badges */}
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-[#8a6526] dark:text-[#e3c27d] border border-amber-200/80 dark:border-amber-800/70">
                     <Sparkles className="w-2.5 h-2.5" />
@@ -174,28 +176,90 @@ export default async function HomePage() {
                       ? ` · ${featuredWork.year_composed}`
                       : ""}
                   </span>
+                  {(featuredWork.mood_tags ?? []).slice(0, 2).map((tag) => (
+                    <span
+                      key={tag}
+                      className="text-[10px] px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 capitalize"
+                    >
+                      {tag}
+                    </span>
+                  ))}
                 </div>
 
-                <div>
-                  <Link
-                    href={`/works/${featuredWork.slug || featuredWork.id}`}
-                    className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors"
-                  >
-                    {featuredWork.title}
-                  </Link>
+                {/* Title + Composer Portrait */}
+                <div className="flex items-start gap-4">
                   {featuredWork.composers && (
-                    <p className="text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] mt-0.5">
-                      {featuredWork.composers.name} ·{" "}
-                      {featuredWork.composers.era}
-                    </p>
+                    <Link
+                      href={`/composers/${featuredWork.composers.slug}`}
+                      className="shrink-0 mt-0.5"
+                    >
+                      <ComposerAvatar
+                        name={featuredWork.composers.name}
+                        avatarUrl={featuredWork.composers.avatar_url}
+                        era={featuredWork.composers.era}
+                        size="md"
+                      />
+                    </Link>
                   )}
+                  <div className="min-w-0 space-y-1">
+                    <Link
+                      href={`/works/${featuredWork.slug || featuredWork.id}`}
+                      className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6] hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors block leading-snug"
+                    >
+                      {featuredWork.title}
+                    </Link>
+                    {featuredWork.composers && (
+                      <Link
+                        href={`/composers/${featuredWork.composers.slug}`}
+                        className="text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline inline-block"
+                      >
+                        {featuredWork.composers.name} ·{" "}
+                        {featuredWork.composers.era}
+                        {featuredWork.composers.nationality
+                          ? ` · ${featuredWork.composers.nationality}`
+                          : ""}
+                      </Link>
+                    )}
+                  </div>
                 </div>
 
                 {featuredWork.description && (
-                  <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 leading-relaxed line-clamp-2">
+                  <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed line-clamp-4">
                     {featuredWork.description}
                   </p>
                 )}
+
+                {/* Quick Facts Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                  <div className="px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70">
+                    <span className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-stone-500 font-semibold block">
+                      {featuredWork.key_signature ? "Key" : "Form"}
+                    </span>
+                    <span className="text-xs font-medium text-stone-800 dark:text-stone-200 truncate block mt-0.5">
+                      {featuredWork.key_signature ||
+                        featuredWork.form ||
+                        featuredWork.genre}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70">
+                    <span className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-stone-500 font-semibold block">
+                      Scoring
+                    </span>
+                    <span className="text-xs font-medium text-stone-800 dark:text-stone-200 truncate block mt-0.5">
+                      {featuredWork.instrumentation || featuredWork.genre}
+                    </span>
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 px-3 py-2 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70">
+                    <span className="text-[10px] uppercase tracking-wider text-stone-400 dark:text-stone-500 font-semibold block">
+                      Duration
+                    </span>
+                    <span className="text-xs font-medium text-stone-800 dark:text-stone-200 truncate block mt-0.5 font-mono">
+                      {featuredWork.duration_minutes
+                        ? `~${featuredWork.duration_minutes} min`
+                        : "—"}
+                    </span>
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-stone-100 dark:border-stone-800">
@@ -216,7 +280,7 @@ export default async function HomePage() {
 
                 <Link
                   href={`/works/${featuredWork.slug || featuredWork.id}`}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-stone-900 dark:text-[#f3efe6] hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-xs font-semibold text-white dark:text-[#11100e] hover:opacity-90 transition-opacity"
                 >
                   Open Work &amp; Score
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -226,7 +290,9 @@ export default async function HomePage() {
           )}
 
           {calendarComposers.length > 0 && (
-            <TodayInClassicalCard composers={calendarComposers} />
+            <div className="lg:col-span-5 flex flex-col">
+              <TodayInClassicalCard composers={calendarComposers} />
+            </div>
           )}
         </section>
       )}
