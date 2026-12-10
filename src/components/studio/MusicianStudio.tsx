@@ -32,12 +32,20 @@ import {
   Copy,
   ExternalLink,
   Flame,
+  Wand2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import {
   containsCyrillic,
   translateCyrillicSearchQuery,
 } from "@/lib/cyrillic-search";
+import {
+  isNaturalDiscoveryQuery,
+  parseNaturalQuery,
+  type ParsedChip,
+} from "@/lib/natural-query";
+import type { CuratorWork } from "@/lib/program-curator";
+import { ProgramCoPilotPanel } from "./ProgramCoPilotPanel";
 import type {
   PracticeSession,
   RecitalProgram,
@@ -225,7 +233,11 @@ export function MusicianStudio() {
   >(null);
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerResults, setPickerResults] = useState<CatalogSearchHit[]>([]);
+  const [pickerChips, setPickerChips] = useState<ParsedChip[]>([]);
   const [pickerLoading, setPickerLoading] = useState(false);
+
+  // Program Co-Pilot state
+  const [coPilotHalf, setCoPilotHalf] = useState<null | 1 | 2>(null);
 
   const isUnlimited =
     user?.app_metadata?.role === "admin" ||
@@ -328,11 +340,54 @@ export function MusicianStudio() {
     const rawQ = pickerQuery.trim();
     if (!rawQ) {
       setPickerResults([]);
+      setPickerChips([]);
       return;
     }
     let cancelled = false;
     setPickerLoading(true);
     const t = setTimeout(async () => {
+      const parsed = parseNaturalQuery(rawQ);
+      if (isNaturalDiscoveryQuery(parsed)) {
+        try {
+          const res = await fetch(
+            `/api/v1/repertoire/search?q=${encodeURIComponent(rawQ)}&limit=18`
+          );
+          const json = (await res.json()) as {
+            works?: Array<{
+              id: number;
+              slug: string | null;
+              title: string;
+              catalog_display: string | null;
+              genre: string;
+              duration_minutes: number | null;
+              composers: { name: string } | null;
+            }>;
+            chips?: ParsedChip[];
+          };
+          const smartHits = json.works ?? [];
+          const mapped: CatalogSearchHit[] = smartHits.map((w) => ({
+            id: w.id,
+            slug: w.slug,
+            title: w.title,
+            catalog_display: w.catalog_display,
+            genre: w.genre,
+            duration_minutes: w.duration_minutes,
+            composers: w.composers ? { name: w.composers.name } : null,
+            work_movements: [],
+          }));
+          if (!cancelled) {
+            setPickerChips((json.chips ?? parsed.chips) as ParsedChip[]);
+            setPickerResults(mapped);
+            setPickerLoading(false);
+          }
+          return;
+        } catch {
+          // fall through to standard RPC
+        }
+      }
+
+      if (!cancelled) setPickerChips([]);
+
       const q = containsCyrillic(rawQ)
         ? translateCyrillicSearchQuery(rawQ)
         : rawQ;
@@ -721,6 +776,33 @@ export function MusicianStudio() {
         ? `${work.title} — ${movement.label ? `${movement.label} ` : ""}${movement.title}`
         : work.title;
       showToast(`Added "${label}" to Half ${half === 1 ? "I" : "II"}`);
+      loadProgramItems(selectedProgramId);
+    }
+  }
+
+  async function handleAddCuratorWorksToProgram(
+    worksToAdd: CuratorWork[],
+    half: 1 | 2
+  ) {
+    if (!user || !selectedProgramId || worksToAdd.length === 0) return;
+    const basePos = programItems.filter((i) => i.half === half).length;
+    const rows = worksToAdd.map((w, idx) => ({
+      program_id: selectedProgramId,
+      user_id: user.id,
+      work_id: w.id,
+      movement_id: null,
+      half,
+      position: basePos + idx + 1,
+      custom_duration_minutes: w.duration_minutes ?? null,
+      custom_duration_seconds: null,
+    }));
+    const { error } = await supabase.from("recital_program_items").insert(rows);
+    if (!error) {
+      showToast(
+        worksToAdd.length === 1
+          ? `Added "${worksToAdd[0].title}" to Half ${half === 1 ? "I" : "II"}`
+          : `Added ${worksToAdd.length} suggested works to Half ${half === 1 ? "I" : "II"}`
+      );
       loadProgramItems(selectedProgramId);
     }
   }
@@ -1857,30 +1939,88 @@ export function MusicianStudio() {
                 const mins = halfNum === 1 ? half1Mins : half2Mins;
                 return (
                   <div key={halfNum} className="space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h3 className="font-serif text-lg font-bold text-stone-900 dark:text-[#f3efe6]">
                         {halfNum === 1 ? "First Half" : "Second Half"}{" "}
                         <span className="text-xs font-mono font-normal text-stone-400">
                           (~{mins} min)
                         </span>
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPickerTarget({ mode: "program", half: halfNum })
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer print:hidden"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Add Work
-                      </button>
+                      <div className="flex items-center gap-2 print:hidden">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCoPilotHalf((prev) =>
+                              prev === halfNum ? null : halfNum
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                            coPilotHalf === halfNum
+                              ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-[#8a6526] dark:text-[#e3c27d]"
+                              : "border-amber-200/80 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20 text-[#8a6526] dark:text-[#e3c27d] hover:border-[#d4af6a]"
+                          }`}
+                        >
+                          <Wand2 className="w-3.5 h-3.5" />
+                          Suggest Half {halfNum === 1 ? "I" : "II"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickerTarget({ mode: "program", half: halfNum })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Work
+                        </button>
+                      </div>
                     </div>
 
+                    {coPilotHalf === halfNum && (
+                      <ProgramCoPilotPanel
+                        half1WorkIds={half1.map((i) => i.work_id)}
+                        half2WorkIds={half2.map((i) => i.work_id)}
+                        half1Minutes={half1Mins}
+                        half2Minutes={half2Mins}
+                        performerHint={activeProgram.performer_name}
+                        targetHalf={halfNum}
+                        onAddSingleWork={(w, h) =>
+                          handleAddCuratorWorksToProgram([w], h)
+                        }
+                        onAddPackage={(ws, h) =>
+                          handleAddCuratorWorksToProgram(ws, h)
+                        }
+                        onClose={() => setCoPilotHalf(null)}
+                      />
+                    )}
+
                     {list.length === 0 ? (
-                      <p className="text-xs italic text-stone-400 py-3 print:hidden">
-                        No works in {halfNum === 1 ? "First" : "Second"} Half
-                        yet.
-                      </p>
+                      halfNum === 2 && half1.length > 0 && coPilotHalf !== 2 ? (
+                        <div className="p-4 rounded-2xl border border-dashed border-amber-300/80 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-semibold text-stone-800 dark:text-stone-100">
+                              Need ideas for the Second Half?
+                            </p>
+                            <p className="text-xs text-stone-500 dark:text-stone-400">
+                              Get 3 musicology-curated Half II options matched to
+                              your First Half ensemble, era arc, and recital timing.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setCoPilotHalf(2)}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer shrink-0"
+                          >
+                            <Wand2 className="w-3.5 h-3.5" />
+                            Suggest Second Half
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-xs italic text-stone-400 py-3 print:hidden">
+                          No works in {halfNum === 1 ? "First" : "Second"} Half
+                          yet.
+                        </p>
+                      )
                     ) : (
                       <div className="space-y-2.5">
                         {list.map((item, idx) => {
@@ -2022,10 +2162,27 @@ export function MusicianStudio() {
                   type="text"
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder="Search composer, work, opus, or movement (e.g. Bach Cello Suite 5, BWV 1011, Сарабанда)..."
+                  placeholder='Search opus, composer, or describe (e.g. "female romantic cello sonata 20-30 min", "fiery encore")...'
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100"
                 />
               </div>
+
+              {pickerChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#9a7432] dark:text-[#d4af6a]">
+                    <Sparkles className="w-3 h-3" />
+                    Smart Filter:
+                  </span>
+                  {pickerChips.map((chip) => (
+                    <span
+                      key={chip.key}
+                      className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 text-[#8a6526] dark:text-[#e3c27d] font-medium"
+                    >
+                      {chip.label}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="max-h-80 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800">
                 {pickerLoading ? (

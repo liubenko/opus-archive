@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -15,16 +15,21 @@ import {
   Loader2,
   Wand2,
   Shuffle,
+  SlidersHorizontal,
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import type { Instrument, WorkWithComposer } from "@/types/database";
 import { ERA_ORDER, getEraStyle } from "@/lib/constants";
 import { SelectMenu } from "./SelectMenu";
 import { openSuggestCatalogModal } from "./SuggestCatalogModal";
 import {
-  containsCyrillic,
-  translateCyrillicSearchQuery,
-} from "@/lib/cyrillic-search";
+  CURATORIAL_TAG_OPTIONS,
+  DIFFICULTY_OPTIONS,
+  FORM_OPTIONS,
+  MOOD_OPTIONS,
+  PROGRAM_ROLE_OPTIONS,
+  parseNaturalQuery,
+  type ParsedChip,
+} from "@/lib/natural-query";
 
 const GENRE_OPTIONS = [
   "Symphony",
@@ -61,18 +66,29 @@ const INSTRUMENT_PRESETS = [
   { label: "All Instruments", value: "All" },
   { label: "Cello", value: "cello" },
   { label: "Violin", value: "violin" },
+  { label: "Viola", value: "viola" },
   { label: "Piano", value: "piano" },
-  { label: "String Quartet", value: "string quartet" },
-  { label: "Orchestra", value: "orchestra" },
+  { label: "Flute", value: "flute" },
+  { label: "Clarinet", value: "clarinet" },
   { label: "Voice / Choir", value: "voice" },
+  { label: "Orchestra", value: "symphony-orchestra" },
 ];
 
 const DURATION_PRESETS = [
   { label: "Any Duration", value: "All" },
-  { label: "Short (< 10 min)", value: "short" },
-  { label: "Recital (10–25 min)", value: "recital" },
-  { label: "Major Work (25–45 min)", value: "major" },
+  { label: "Encore / Short (≤ 10m)", value: "short" },
+  { label: "Recital (10–20 min)", value: "recital_short" },
+  { label: "Sonata / Major (20–30 min)", value: "sonata" },
+  { label: "Large Work (30–45 min)", value: "major" },
   { label: "Epic (45+ min)", value: "epic" },
+];
+
+const COMPOSER_SPOTLIGHT_OPTIONS = [
+  { label: "All Composers", value: "All" },
+  { label: "Women Composers", value: "female" },
+  { label: "Underrepresented", value: "underrepresented" },
+  { label: "Living Composers", value: "living" },
+  { label: `${new Date().getFullYear()} Anniversary Year`, value: "anniversary" },
 ];
 
 const KEY_OPTIONS = [
@@ -105,12 +121,22 @@ const PERIOD_PRESETS = [
   { label: "1950+", value: "1950plus" },
 ];
 
+const NATURAL_PRESETS = [
+  "Romantic cello sonata 20-30 min",
+  "Female cello pieces",
+  "Unaccompanied baroque cello suite",
+  "Fiery violin encore under 8 min",
+  "Melancholic piano trio",
+  "Ukrainian romantic pieces",
+];
+
 interface WorksDirectoryProps {
   initialWorks: WorkWithComposer[];
   initialTotal: number;
   pageSize?: number;
   instruments?: Instrument[];
   initialInstrument?: string;
+  initialQuery?: string;
 }
 
 export function WorksDirectory({
@@ -119,35 +145,60 @@ export function WorksDirectory({
   pageSize = 50,
   instruments = [],
   initialInstrument = "All",
+  initialQuery = "",
 }: WorksDirectoryProps) {
   const router = useRouter();
   const [works, setWorks] = useState<WorkWithComposer[]>(initialWorks);
   const [total, setTotal] = useState<number>(initialTotal);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(initialQuery));
+  const [parsedChips, setParsedChips] = useState<ParsedChip[]>(() =>
+    initialQuery ? parseNaturalQuery(initialQuery).chips : []
+  );
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [eraFilter, setEraFilter] = useState("All");
+  const [formFilter, setFormFilter] = useState("All");
   const [genreFilter, setGenreFilter] = useState("All");
   const [catalogFilter, setCatalogFilter] = useState("All");
   const [instrumentFilter, setInstrumentFilter] = useState(initialInstrument);
   const [durationFilter, setDurationFilter] = useState("All");
+  const [minDurationInput, setMinDurationInput] = useState("");
+  const [maxDurationInput, setMaxDurationInput] = useState("");
+  const [spotlightFilter, setSpotlightFilter] = useState("All");
+  const [moodFilter, setMoodFilter] = useState("All");
+  const [roleFilter, setRoleFilter] = useState("All");
+  const [difficultyFilter, setDifficultyFilter] = useState("All");
+  const [curatorialFilter, setCuratorialFilter] = useState("All");
   const [keyFilter, setKeyFilter] = useState("All");
   const [periodFilter, setPeriodFilter] = useState("All");
+  const [unaccompaniedOnly, setUnaccompaniedOnly] = useState(false);
   const [popularOnly, setPopularOnly] = useState(false);
   const [imslpOnly, setImslpOnly] = useState(false);
+  const [showAdvancedTags, setShowAdvancedTags] = useState(false);
   const [page, setPage] = useState(1);
 
   const isFirstRender = useRef(true);
 
+  const liveParsed = useMemo(() => parseNaturalQuery(query), [query]);
+
   const hasActiveFilters =
     query.trim() !== "" ||
     eraFilter !== "All" ||
+    formFilter !== "All" ||
     genreFilter !== "All" ||
     catalogFilter !== "All" ||
     instrumentFilter !== "All" ||
     durationFilter !== "All" ||
+    minDurationInput.trim() !== "" ||
+    maxDurationInput.trim() !== "" ||
+    spotlightFilter !== "All" ||
+    moodFilter !== "All" ||
+    roleFilter !== "All" ||
+    difficultyFilter !== "All" ||
+    curatorialFilter !== "All" ||
     keyFilter !== "All" ||
     periodFilter !== "All" ||
+    unaccompaniedOnly ||
     popularOnly ||
     imslpOnly;
 
@@ -157,12 +208,21 @@ export function WorksDirectory({
   }, [
     query,
     eraFilter,
+    formFilter,
     genreFilter,
     catalogFilter,
     instrumentFilter,
     durationFilter,
+    minDurationInput,
+    maxDurationInput,
+    spotlightFilter,
+    moodFilter,
+    roleFilter,
+    difficultyFilter,
+    curatorialFilter,
     keyFilter,
     periodFilter,
+    unaccompaniedOnly,
     popularOnly,
     imslpOnly,
   ]);
@@ -170,127 +230,90 @@ export function WorksDirectory({
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
-      return;
+      if (!initialQuery) return;
     }
 
     let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        let composerIds: number[] | null = null;
-        if (eraFilter !== "All") {
-          const { data: eraComposers } = await supabase
-            .from("composers")
-            .select("id")
-            .eq("era", eraFilter);
-          composerIds = (eraComposers ?? []).map((c) => c.id);
-          if (composerIds.length === 0) {
-            if (!cancelled) {
-              setWorks([]);
-              setTotal(0);
-              setLoading(false);
-            }
-            return;
-          }
+        const sp = new URLSearchParams();
+        if (query.trim()) sp.set("q", query.trim());
+
+        if (eraFilter === "RomanticAll") {
+          sp.set("era", "Early Romantic,Romantic,Late Romantic");
+        } else if (eraFilter !== "All") {
+          sp.set("era", eraFilter);
         }
 
-        const from = (page - 1) * pageSize;
-        const to = from + pageSize - 1;
+        if (formFilter !== "All") sp.set("form", formFilter);
+        if (genreFilter !== "All") sp.set("genre", genreFilter);
+        if (catalogFilter !== "All") sp.set("catalog", catalogFilter);
+        if (instrumentFilter !== "All") sp.set("instrument", instrumentFilter);
+        if (moodFilter !== "All") sp.set("mood", moodFilter);
+        if (roleFilter !== "All") sp.set("role", roleFilter);
+        if (difficultyFilter !== "All") sp.set("difficulty", difficultyFilter);
+        if (curatorialFilter !== "All") sp.set("tag", curatorialFilter);
+        if (keyFilter !== "All") sp.set("key", keyFilter);
+        if (periodFilter !== "All") sp.set("period", periodFilter);
+        if (unaccompaniedOnly) sp.set("unaccompanied", "true");
+        if (popularOnly) sp.set("popularOnly", "true");
+        if (imslpOnly) sp.set("imslpOnly", "true");
 
-        const matchedInstrument =
-          instrumentFilter !== "All"
-            ? instruments.find((i) => i.slug === instrumentFilter)
-            : undefined;
-
-        const selectStr = matchedInstrument
-          ? "*, composers(id, name, slug, era, nationality, avatar_url), work_instrumentation!inner(instrument_id)"
-          : "*, composers(id, name, slug, era, nationality, avatar_url)";
-
-        let req = supabase.from("works").select(selectStr, {
-          count: "exact",
-        });
-
-        if (composerIds) req = req.in("composer_id", composerIds);
-        if (genreFilter !== "All") req = req.eq("genre", genreFilter);
-        if (catalogFilter !== "All")
-          req = req.eq("catalog_system", catalogFilter);
-        if (matchedInstrument) {
-          req = req.eq(
-            "work_instrumentation.instrument_id",
-            matchedInstrument.id
+        if (spotlightFilter === "female") {
+          sp.set("gender", "female");
+        } else if (spotlightFilter === "underrepresented") {
+          sp.set(
+            "tag",
+            curatorialFilter !== "All"
+              ? `${curatorialFilter},underrepresented`
+              : "underrepresented"
           );
-        } else if (instrumentFilter !== "All") {
-          req = req.or(
-            `instrumentation.ilike.%${instrumentFilter}%,title.ilike.%${instrumentFilter}%`
-          );
+        } else if (spotlightFilter === "living") {
+          sp.set("livingOnly", "true");
+        } else if (spotlightFilter === "anniversary") {
+          sp.set("anniversaryYear", String(new Date().getFullYear()));
         }
-        if (durationFilter === "short") {
-          req = req.gt("duration_minutes", 0).lt("duration_minutes", 10);
-        } else if (durationFilter === "recital") {
-          req = req.gte("duration_minutes", 10).lte("duration_minutes", 25);
+
+        // Duration preset or explicit min/max inputs
+        if (minDurationInput.trim() || maxDurationInput.trim()) {
+          if (minDurationInput.trim()) sp.set("minDuration", minDurationInput.trim());
+          if (maxDurationInput.trim()) sp.set("maxDuration", maxDurationInput.trim());
+        } else if (durationFilter === "short") {
+          sp.set("minDuration", "1");
+          sp.set("maxDuration", "10");
+        } else if (durationFilter === "recital_short") {
+          sp.set("minDuration", "10");
+          sp.set("maxDuration", "20");
+        } else if (durationFilter === "sonata") {
+          sp.set("minDuration", "20");
+          sp.set("maxDuration", "30");
         } else if (durationFilter === "major") {
-          req = req.gt("duration_minutes", 25).lte("duration_minutes", 45);
+          sp.set("minDuration", "30");
+          sp.set("maxDuration", "45");
         } else if (durationFilter === "epic") {
-          req = req.gt("duration_minutes", 45);
-        }
-        if (keyFilter !== "All") {
-          req = req.ilike("key_signature", `%${keyFilter}%`);
-        }
-        if (periodFilter === "pre1750") {
-          req = req.lt("year_composed", 1750);
-        } else if (periodFilter === "1750_1799") {
-          req = req.gte("year_composed", 1750).lte("year_composed", 1799);
-        } else if (periodFilter === "1800_1849") {
-          req = req.gte("year_composed", 1800).lte("year_composed", 1849);
-        } else if (periodFilter === "1850_1899") {
-          req = req.gte("year_composed", 1850).lte("year_composed", 1899);
-        } else if (periodFilter === "1900_1949") {
-          req = req.gte("year_composed", 1900).lte("year_composed", 1949);
-        } else if (periodFilter === "1950plus") {
-          req = req.gte("year_composed", 1950);
-        }
-        if (popularOnly) req = req.eq("is_popular", true);
-        if (imslpOnly) req = req.not("imslp_url", "is", null);
-
-        const rawQ = query.trim();
-        const q = containsCyrillic(rawQ)
-          ? translateCyrillicSearchQuery(rawQ)
-          : rawQ;
-        if (q) {
-          // Also match works by composer name when user searches e.g. "шопен" or "chopin"
-          const { data: matchedComps } = await supabase
-            .from("composers")
-            .select("id")
-            .or(`name.ilike.%${q}%,full_name.ilike.%${q}%`)
-            .limit(20);
-          const compIdsFromQ = (matchedComps ?? []).map((c) => c.id);
-          const orParts = [
-            `title.ilike.%${q}%`,
-            `nickname.ilike.%${q}%`,
-            `catalog_display.ilike.%${q}%`,
-            `instrumentation.ilike.%${q}%`,
-            `key_signature.ilike.%${q}%`,
-          ];
-          if (compIdsFromQ.length > 0) {
-            orParts.push(`composer_id.in.(${compIdsFromQ.join(",")})`);
-          }
-          req = req.or(orParts.join(","));
+          sp.set("minDuration", "45");
         }
 
-        const { data, count } = await req
-          .order("is_popular", { ascending: false })
-          .order("year_composed", { ascending: true })
-          .order("id", { ascending: true })
-          .range(from, to);
+        sp.set("page", String(page));
+        sp.set("limit", String(pageSize));
+
+        const res = await fetch(`/api/v1/repertoire/search?${sp.toString()}`);
+        const json = (await res.json()) as {
+          works?: WorkWithComposer[];
+          total?: number;
+          chips?: ParsedChip[];
+        };
 
         if (!cancelled) {
-          setWorks((data ?? []) as unknown as WorkWithComposer[]);
-          setTotal(count ?? 0);
+          setWorks((json.works ?? []) as WorkWithComposer[]);
+          setTotal(Number(json.total ?? 0));
+          setParsedChips((json.chips ?? []) as ParsedChip[]);
         }
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }, 220);
+    }, 200);
 
     return () => {
       cancelled = true;
@@ -299,16 +322,26 @@ export function WorksDirectory({
   }, [
     query,
     eraFilter,
+    formFilter,
     genreFilter,
     catalogFilter,
     instrumentFilter,
     durationFilter,
+    minDurationInput,
+    maxDurationInput,
+    spotlightFilter,
+    moodFilter,
+    roleFilter,
+    difficultyFilter,
+    curatorialFilter,
     keyFilter,
     periodFilter,
+    unaccompaniedOnly,
     popularOnly,
     imslpOnly,
     page,
     pageSize,
+    initialQuery,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -323,6 +356,31 @@ export function WorksDirectory({
     }
   }
 
+  function clearAllFilters() {
+    setQuery("");
+    setEraFilter("All");
+    setFormFilter("All");
+    setGenreFilter("All");
+    setCatalogFilter("All");
+    setInstrumentFilter("All");
+    setDurationFilter("All");
+    setMinDurationInput("");
+    setMaxDurationInput("");
+    setSpotlightFilter("All");
+    setMoodFilter("All");
+    setRoleFilter("All");
+    setDifficultyFilter("All");
+    setCuratorialFilter("All");
+    setKeyFilter("All");
+    setPeriodFilter("All");
+    setUnaccompaniedOnly(false);
+    setPopularOnly(false);
+    setImslpOnly(false);
+    setParsedChips([]);
+  }
+
+  const activeChips = query.trim() ? liveParsed.chips : parsedChips;
+
   return (
     <div className="space-y-5">
       {/* Smart Repertoire Finder Banner */}
@@ -332,17 +390,7 @@ export function WorksDirectory({
             <Wand2 className="w-4 h-4" />
             Smart Repertoire Finder:
           </span>
-          <span>Find me a</span>
-          <SelectMenu
-            variant="inline"
-            value={durationFilter}
-            onChange={setDurationFilter}
-            ariaLabel="Smart finder duration"
-            options={DURATION_PRESETS.map((d) => ({
-              value: d.value,
-              label: d.value === "All" ? "any-length" : d.label.toLowerCase(),
-            }))}
-          />
+          <span>Find</span>
           <SelectMenu
             variant="inline"
             value={eraFilter}
@@ -350,10 +398,21 @@ export function WorksDirectory({
             ariaLabel="Smart finder era"
             options={[
               { value: "All", label: "any-era" },
+              { value: "RomanticAll", label: "Romantic (All)" },
               ...ERA_ORDER.map((e) => ({ value: e, label: e })),
             ]}
           />
-          <span>piece for</span>
+          <SelectMenu
+            variant="inline"
+            value={formFilter}
+            onChange={setFormFilter}
+            ariaLabel="Smart finder form"
+            options={[
+              { value: "All", label: "any form" },
+              ...FORM_OPTIONS.map((f) => ({ value: f, label: f })),
+            ]}
+          />
+          <span>for</span>
           <SelectMenu
             variant="inline"
             value={instrumentFilter}
@@ -362,6 +421,20 @@ export function WorksDirectory({
             options={INSTRUMENT_PRESETS.map((i) => ({
               value: i.value,
               label: i.value === "All" ? "any instrument" : i.label,
+            }))}
+          />
+          <SelectMenu
+            variant="inline"
+            value={durationFilter}
+            onChange={(v) => {
+              setDurationFilter(v);
+              setMinDurationInput("");
+              setMaxDurationInput("");
+            }}
+            ariaLabel="Smart finder duration"
+            options={DURATION_PRESETS.map((d) => ({
+              value: d.value,
+              label: d.value === "All" ? "any length" : d.label,
             }))}
           />
         </div>
@@ -379,6 +452,7 @@ export function WorksDirectory({
 
       {/* Filter Bar */}
       <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 shadow-xs space-y-3">
+        {/* Natural Search Bar */}
         <div className="flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -386,71 +460,105 @@ export function WorksDirectory({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search all 23,500+ works by title, nickname, opus (BWV, Op., K.), key, or scoring..."
-              className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 rounded-xl focus:outline-none focus:bg-white dark:focus:bg-[#141210] focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
+              placeholder='Describe what you need (e.g. "romantic cello sonata 20-30 min", "female cello pieces", "fiery encore")...'
+              className="w-full pl-10 pr-9 py-2.5 text-sm bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 rounded-xl focus:outline-none focus:bg-white dark:focus:bg-[#141210] focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                aria-label="Clear query"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <SelectMenu
-              value={eraFilter}
-              onChange={setEraFilter}
-              ariaLabel="Filter by era"
+              value={spotlightFilter}
+              onChange={setSpotlightFilter}
+              ariaLabel="Filter by composer spotlight"
+              options={COMPOSER_SPOTLIGHT_OPTIONS}
+            />
+
+            <SelectMenu
+              value={moodFilter}
+              onChange={setMoodFilter}
+              ariaLabel="Filter by mood"
               options={[
-                { value: "All", label: "All Eras" },
-                ...ERA_ORDER.map((e) => ({ value: e, label: e })),
+                { value: "All", label: "Any Mood" },
+                ...MOOD_OPTIONS.map((m) => ({ value: m.value, label: m.label })),
               ]}
             />
 
             <SelectMenu
-              value={genreFilter}
-              onChange={setGenreFilter}
-              ariaLabel="Filter by genre"
+              value={roleFilter}
+              onChange={setRoleFilter}
+              ariaLabel="Filter by program role"
               options={[
-                { value: "All", label: "All Genres" },
-                ...GENRE_OPTIONS.map((g) => ({ value: g, label: g })),
-              ]}
-            />
-
-            <SelectMenu
-              value={catalogFilter}
-              onChange={setCatalogFilter}
-              ariaLabel="Filter by catalog system"
-              options={[
-                { value: "All", label: "All Catalogs" },
-                ...CATALOG_OPTIONS.map((c) => ({ value: c, label: c })),
+                { value: "All", label: "Program Role" },
+                ...PROGRAM_ROLE_OPTIONS.map((r) => ({
+                  value: r.value,
+                  label: r.label,
+                })),
               ]}
             />
 
             <button
               type="button"
-              onClick={() => setPopularOnly((v) => !v)}
+              onClick={() => setShowAdvancedTags((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                popularOnly
+                showAdvancedTags
                   ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
                   : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-stone-400 dark:hover:border-stone-600"
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              Essential
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setImslpOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                imslpOnly
-                  ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
-                  : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-stone-400 dark:hover:border-stone-600"
-              }`}
-            >
-              <FileMusic className="w-3.5 h-3.5" />
-              Has IMSLP
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              More Filters
             </button>
           </div>
         </div>
 
-        {/* Instrument quick chips + Duration / Key / Period discovery row */}
+        {/* Live parsed natural-query chips OR try-me discovery presets */}
+        {activeChips.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#9a7432] dark:text-[#d4af6a] mr-1">
+              <Sparkles className="w-3 h-3" />
+              Understood:
+            </span>
+            {activeChips.map((chip) => (
+              <span
+                key={chip.key}
+                className="px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-[#8a6526] dark:text-[#e3c27d] font-medium text-[11px]"
+              >
+                {chip.label}
+              </span>
+            ))}
+            {liveParsed.remainingText && (
+              <span className="px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-[11px]">
+                Keyword: &ldquo;{liveParsed.remainingText}&rdquo;
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+            <span className="mr-0.5 font-medium">Try natural search:</span>
+            {NATURAL_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setQuery(preset)}
+                className="px-2.5 py-0.5 rounded-full bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-stone-900 dark:hover:text-stone-100 transition-colors cursor-pointer"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Instrument quick chips + Quick Toggles */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {INSTRUMENT_PRESETS.map((inst) => (
@@ -487,12 +595,94 @@ export function WorksDirectory({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setUnaccompaniedOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                unaccompaniedOnly
+                  ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+                  : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-stone-400"
+              }`}
+            >
+              Unaccompanied
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPopularOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                popularOnly
+                  ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+                  : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-stone-400"
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              Essential
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setImslpOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                imslpOnly
+                  ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+                  : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-200 hover:border-stone-400"
+              }`}
+            >
+              <FileMusic className="w-3 h-3" />
+              IMSLP
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Advanced Tags & Exact Duration Row */}
+        {showAdvancedTags && (
+          <div className="pt-2.5 border-t border-stone-100 dark:border-stone-800 flex flex-wrap items-center gap-2">
             <SelectMenu
-              value={durationFilter}
-              onChange={setDurationFilter}
-              ariaLabel="Filter by duration"
-              options={DURATION_PRESETS}
+              value={difficultyFilter}
+              onChange={setDifficultyFilter}
+              ariaLabel="Filter by difficulty"
+              options={[
+                { value: "All", label: "Any Difficulty" },
+                ...DIFFICULTY_OPTIONS.map((d) => ({
+                  value: d.value,
+                  label: d.label,
+                })),
+              ]}
+            />
+
+            <SelectMenu
+              value={curatorialFilter}
+              onChange={setCuratorialFilter}
+              ariaLabel="Filter by curatorial theme"
+              options={[
+                { value: "All", label: "Curatorial Theme" },
+                ...CURATORIAL_TAG_OPTIONS.map((t) => ({
+                  value: t.value,
+                  label: t.label,
+                })),
+              ]}
+            />
+
+            <SelectMenu
+              value={genreFilter}
+              onChange={setGenreFilter}
+              ariaLabel="Filter by genre"
+              options={[
+                { value: "All", label: "All Genres" },
+                ...GENRE_OPTIONS.map((g) => ({ value: g, label: g })),
+              ]}
+            />
+
+            <SelectMenu
+              value={catalogFilter}
+              onChange={setCatalogFilter}
+              ariaLabel="Filter by catalog system"
+              options={[
+                { value: "All", label: "All Catalogs" },
+                ...CATALOG_OPTIONS.map((c) => ({ value: c, label: c })),
+              ]}
             />
 
             <SelectMenu
@@ -509,11 +699,43 @@ export function WorksDirectory({
               value={periodFilter}
               onChange={setPeriodFilter}
               ariaLabel="Filter by composition period"
-              align="right"
               options={PERIOD_PRESETS}
             />
+
+            {/* Exact duration range */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-800 text-xs">
+              <Clock className="w-3.5 h-3.5 text-stone-400" />
+              <input
+                type="number"
+                min={1}
+                max={240}
+                placeholder="Min"
+                value={minDurationInput}
+                onChange={(e) => {
+                  setMinDurationInput(e.target.value);
+                  setDurationFilter("All");
+                }}
+                className="w-12 bg-transparent text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none font-mono text-xs"
+                aria-label="Minimum duration in minutes"
+              />
+              <span className="text-stone-400">–</span>
+              <input
+                type="number"
+                min={1}
+                max={240}
+                placeholder="Max"
+                value={maxDurationInput}
+                onChange={(e) => {
+                  setMaxDurationInput(e.target.value);
+                  setDurationFilter("All");
+                }}
+                className="w-12 bg-transparent text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none font-mono text-xs"
+                aria-label="Maximum duration in minutes"
+              />
+              <span className="text-stone-400">min</span>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400 pt-1">
           <span className="inline-flex items-center gap-2">
@@ -531,18 +753,7 @@ export function WorksDirectory({
           {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => {
-                setQuery("");
-                setEraFilter("All");
-                setGenreFilter("All");
-                setCatalogFilter("All");
-                setInstrumentFilter("All");
-                setDurationFilter("All");
-                setKeyFilter("All");
-                setPeriodFilter("All");
-                setPopularOnly(false);
-                setImslpOnly(false);
-              }}
+              onClick={clearAllFilters}
               className="inline-flex items-center gap-1 text-[#9a7432] dark:text-[#d4af6a] hover:underline font-medium cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -559,9 +770,9 @@ export function WorksDirectory({
             <thead>
               <tr className="border-b border-stone-200 dark:border-stone-800 bg-[#faf8f4]/80 dark:bg-[#141210] text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
                 <th className="py-3.5 px-4">Catalog</th>
-                <th className="py-3.5 px-4">Work &amp; Nickname</th>
+                <th className="py-3.5 px-4">Work &amp; Tags</th>
                 <th className="py-3.5 px-4">Composer</th>
-                <th className="py-3.5 px-4">Genre</th>
+                <th className="py-3.5 px-4">Form &amp; Genre</th>
                 <th className="py-3.5 px-4">Key</th>
                 <th className="py-3.5 px-4 text-right">Year</th>
                 <th className="py-3.5 px-4 text-right">Dur.</th>
@@ -603,6 +814,8 @@ export function WorksDirectory({
                 works.map((work) => {
                   const composer = work.composers;
                   const eraStyle = getEraStyle(composer?.era ?? "");
+                  const moods = work.mood_tags ?? [];
+                  const roles = work.program_roles ?? [];
 
                   return (
                     <tr
@@ -637,17 +850,45 @@ export function WorksDirectory({
                             {work.instrumentation}
                           </span>
                         )}
-                        {work.imslp_url && (
-                          <a
-                            href={work.imslp_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 mt-1 text-[11px] font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline"
-                          >
-                            <FileMusic className="w-3 h-3" />
-                            IMSLP Score
-                            <ExternalLink className="w-2.5 h-2.5 opacity-75" />
-                          </a>
+                        {(moods.length > 0 ||
+                          roles.length > 0 ||
+                          work.difficulty_grade ||
+                          work.imslp_url) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {roles.slice(0, 2).map((r) => (
+                              <span
+                                key={r}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-[#8a6526] dark:text-[#e3c27d] border border-amber-200/60 dark:border-amber-800/50 capitalize"
+                              >
+                                {r.replace("-", " ")}
+                              </span>
+                            ))}
+                            {moods.slice(0, 2).map((m) => (
+                              <span
+                                key={m}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 capitalize"
+                              >
+                                {m}
+                              </span>
+                            ))}
+                            {work.difficulty_grade && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-50 dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800 text-stone-500 dark:text-stone-400 capitalize">
+                                {work.difficulty_grade}
+                              </span>
+                            )}
+                            {work.imslp_url && (
+                              <a
+                                href={work.imslp_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline ml-0.5"
+                              >
+                                <FileMusic className="w-3 h-3" />
+                                IMSLP
+                                <ExternalLink className="w-2.5 h-2.5 opacity-75" />
+                              </a>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
@@ -659,20 +900,34 @@ export function WorksDirectory({
                             >
                               {composer.name}
                             </Link>
-                            <span
-                              className={`inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
-                            >
-                              {composer.era}
-                            </span>
+                            <div className="flex items-center gap-1 mt-1 flex-wrap">
+                              <span
+                                className={`inline-block text-[10px] px-2 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
+                              >
+                                {composer.era}
+                              </span>
+                              {composer.gender === "female" && (
+                                <span className="inline-block text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50">
+                                  Woman
+                                </span>
+                              )}
+                            </div>
                           </div>
                         ) : (
                           "—"
                         )}
                       </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
-                        <span className="text-xs px-2.5 py-1 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 font-medium">
-                          {work.genre}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-800 dark:text-stone-200 font-medium">
+                            {work.form || work.genre}
+                          </span>
+                          {work.form && work.form !== work.genre && (
+                            <span className="text-[10px] text-stone-400 dark:text-stone-500 pl-1">
+                              {work.genre}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap text-xs text-stone-600 dark:text-stone-400">
                         {work.key_signature ?? "—"}
@@ -682,7 +937,7 @@ export function WorksDirectory({
                       </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap text-right text-xs text-stone-500 dark:text-stone-400">
                         {work.duration_minutes ? (
-                          <span className="inline-flex items-center justify-end gap-1">
+                          <span className="inline-flex items-center justify-end gap-1 font-mono text-stone-700 dark:text-stone-200">
                             <Clock className="w-3 h-3 text-stone-400 dark:text-stone-500" />
                             {work.duration_minutes}m
                           </span>

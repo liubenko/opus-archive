@@ -671,9 +671,11 @@ export type Database = {
           death_year: number | null;
           era: string;
           full_name: string;
+          gender: string | null;
           id: number;
           imslp_synced_at: string | null;
           imslp_url: string | null;
+          is_underrepresented: boolean;
           name: string;
           nationality: string;
           notable_for: string | null;
@@ -694,9 +696,11 @@ export type Database = {
           death_year?: number | null;
           era: string;
           full_name: string;
+          gender?: string | null;
           id?: never;
           imslp_synced_at?: string | null;
           imslp_url?: string | null;
+          is_underrepresented?: boolean;
           name: string;
           nationality: string;
           notable_for?: string | null;
@@ -717,9 +721,11 @@ export type Database = {
           death_year?: number | null;
           era?: string;
           full_name?: string;
+          gender?: string | null;
           id?: never;
           imslp_synced_at?: string | null;
           imslp_url?: string | null;
+          is_underrepresented?: boolean;
           name?: string;
           nationality?: string;
           notable_for?: string | null;
@@ -1069,11 +1075,14 @@ export type Database = {
           catalog_system: string | null;
           composer_id: number;
           created_at: string;
+          curatorial_tags: string[];
           description: string | null;
           difficulty_grade: string | null;
           duration_minutes: number | null;
           ensemble_size_category: string | null;
           external_ids: Json;
+          featured_instruments: string[];
+          form: string | null;
           genre: string;
           id: number;
           imslp_synced_at: string | null;
@@ -1081,12 +1090,14 @@ export type Database = {
           instrumentation: string | null;
           is_popular: boolean;
           key_signature: string | null;
+          mood_tags: string[];
           movements_count: number | null;
           multilingual_titles: Json;
           nickname: string | null;
           original_title: string | null;
           premiere_date: string | null;
           premiere_location_text: string | null;
+          program_roles: string[];
           recording_notes: string | null;
           search_vector: unknown;
           slug: string | null;
@@ -1103,11 +1114,14 @@ export type Database = {
           catalog_system?: string | null;
           composer_id: number;
           created_at?: string;
+          curatorial_tags?: string[];
           description?: string | null;
           difficulty_grade?: string | null;
           duration_minutes?: number | null;
           ensemble_size_category?: string | null;
           external_ids?: Json;
+          featured_instruments?: string[];
+          form?: string | null;
           genre: string;
           id?: never;
           imslp_synced_at?: string | null;
@@ -1115,12 +1129,14 @@ export type Database = {
           instrumentation?: string | null;
           is_popular?: boolean;
           key_signature?: string | null;
+          mood_tags?: string[];
           movements_count?: number | null;
           multilingual_titles?: Json;
           nickname?: string | null;
           original_title?: string | null;
           premiere_date?: string | null;
           premiere_location_text?: string | null;
+          program_roles?: string[];
           recording_notes?: string | null;
           search_vector?: unknown;
           slug?: string | null;
@@ -1137,11 +1153,14 @@ export type Database = {
           catalog_system?: string | null;
           composer_id?: number;
           created_at?: string;
+          curatorial_tags?: string[];
           description?: string | null;
           difficulty_grade?: string | null;
           duration_minutes?: number | null;
           ensemble_size_category?: string | null;
           external_ids?: Json;
+          featured_instruments?: string[];
+          form?: string | null;
           genre?: string;
           id?: never;
           imslp_synced_at?: string | null;
@@ -1149,12 +1168,14 @@ export type Database = {
           instrumentation?: string | null;
           is_popular?: boolean;
           key_signature?: string | null;
+          mood_tags?: string[];
           movements_count?: number | null;
           multilingual_titles?: Json;
           nickname?: string | null;
           original_title?: string | null;
           premiere_date?: string | null;
           premiere_location_text?: string | null;
+          program_roles?: string[];
           recording_notes?: string | null;
           search_vector?: unknown;
           slug?: string | null;
@@ -1672,7 +1693,11 @@ export type ComposerWithWorkCount = Composer & {
 };
 
 export type WorkWithComposer = Work & {
-  composers: Pick<Composer, "id" | "name" | "slug" | "era" | "nationality" | "avatar_url"> | null;
+  composers: Pick<
+    Composer,
+    "id" | "name" | "slug" | "era" | "nationality" | "avatar_url"
+  > &
+    Partial<Pick<Composer, "gender" | "is_underrepresented" | "birth_year" | "death_year">> | null;
 };
 
 export type Venue = Database["public"]["Tables"]["venues"]["Row"];
