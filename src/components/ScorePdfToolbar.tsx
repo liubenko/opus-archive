@@ -1,0 +1,712 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Hand,
+  MousePointer2,
+  PenTool,
+  Highlighter,
+  Eraser,
+  Magnet,
+  Undo2,
+  Redo2,
+  Save,
+  Loader2,
+  ChevronDown,
+  Square,
+  Sparkles,
+  Stamp,
+  MoveHorizontal,
+  Copy,
+  Trash2,
+} from "lucide-react";
+import {
+  SCORE_STAMP_PRESETS,
+  STRING_SPAN_LABELS,
+  type ScoreStampPreset,
+  type StampCategory,
+} from "@/lib/score-stamps";
+
+export type PdfToolMode =
+  | "gesture"
+  | "sweep_bow"
+  | "slur"
+  | "crescendo"
+  | "decrescendo"
+  | "string_span"
+  | "shift"
+  | "cut_box"
+  | "stamp"
+  | "whiteout"
+  | "pen"
+  | "highlighter"
+  | "select"
+  | "eraser";
+
+export type PdfGestureProfile = "strings" | "piano";
+
+const INK_PALETTE = [
+  { label: "Crimson", hex: "#b91c1c" },
+  { label: "Pencil", hex: "#1c1917" },
+  { label: "Cobalt", hex: "#1d4ed8" },
+  { label: "Gold", hex: "#9a7432" },
+  { label: "Emerald", hex: "#15803d" },
+];
+
+interface OwnedLayerOption {
+  id: number;
+  title: string;
+}
+
+interface ScorePdfToolbarProps {
+  tool: PdfToolMode;
+  onSelectTool: (t: PdfToolMode) => void;
+  gestureProfile: PdfGestureProfile;
+  onChangeGestureProfile: (p: PdfGestureProfile) => void;
+  sweepStartBow: "down_bow" | "up_bow";
+  onToggleSweepStartBow: () => void;
+  activeStamp: ScoreStampPreset;
+  onSelectStamp: (preset: ScoreStampPreset) => void;
+  stringSpanLabel: string;
+  onChangeStringSpanLabel: (label: string) => void;
+  snapToNote: boolean;
+  onToggleSnap: () => void;
+  detectedNoteCount: number | null;
+  inkColor: string;
+  onChangeInkColor: (hex: string) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  activeEditLayerId: number | "scratch";
+  ownedLayers: OwnedLayerOption[];
+  onChangeActiveEditLayer: (val: number | "scratch") => void;
+  canSavePage: boolean;
+  savingPage: boolean;
+  canonicalPage: number;
+  onSavePage: () => void;
+  selectedCount: number;
+  onDuplicateSelected: () => void;
+  onDeleteSelected: () => void;
+}
+
+const SPANNER_TOOLS: {
+  id: PdfToolMode;
+  short: string;
+  label: string;
+  hint: string;
+}[] = [
+  { id: "crescendo", short: "< Cresc.", label: "Crescendo Hairpin (<)", hint: "Drag left → right" },
+  { id: "decrescendo", short: "> Dim.", label: "Decrescendo Hairpin (>)", hint: "Drag left → right" },
+  { id: "string_span", short: "sul —┐", label: "String / Position Line", hint: "Dashed continuation bracket" },
+  { id: "shift", short: "↗ Shift", label: "Shift / Glissando Guide", hint: "Snaps between 2 noteheads" },
+  { id: "cut_box", short: "✕ Cut Box", label: "Orchestral Cut Box", hint: "Drag over cut bars" },
+];
+
+export function ScorePdfToolbar({
+  tool,
+  onSelectTool,
+  gestureProfile,
+  onChangeGestureProfile,
+  sweepStartBow,
+  onToggleSweepStartBow,
+  activeStamp,
+  onSelectStamp,
+  stringSpanLabel,
+  onChangeStringSpanLabel,
+  snapToNote,
+  onToggleSnap,
+  detectedNoteCount,
+  inkColor,
+  onChangeInkColor,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  activeEditLayerId,
+  ownedLayers,
+  onChangeActiveEditLayer,
+  canSavePage,
+  savingPage,
+  canonicalPage,
+  onSavePage,
+  selectedCount,
+  onDuplicateSelected,
+  onDeleteSelected,
+}: ScorePdfToolbarProps) {
+  const [openPopover, setOpenPopover] = useState<"stamps" | "spanners" | "color" | null>(null);
+  const [stampTab, setStampTab] = useState<StampCategory>("strings");
+  const [customStampText, setCustomStampText] = useState("");
+  const [customRehearsal, setCustomRehearsal] = useState("A");
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openPopover) return;
+    function onDown(e: MouseEvent) {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenPopover(null);
+      }
+    }
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [openPopover]);
+
+  const isSpannerActive = SPANNER_TOOLS.some((s) => s.id === tool);
+  const activeSpanner = SPANNER_TOOLS.find((s) => s.id === tool);
+
+  const visibleStamps = SCORE_STAMP_PRESETS.filter((s) => s.category === stampTab);
+
+  return (
+    <div
+      ref={barRef}
+      className="relative px-3 py-1.5 bg-[#1c1915] border-b border-stone-800/90 shrink-0"
+    >
+      {/* Clean Single-Row Studio Toolbar */}
+      <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+        {/* Left: Core Editing Tools */}
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Quick Gesture (with Strings/Piano mini-toggle) */}
+          <div className="inline-flex items-center rounded-md overflow-hidden border border-stone-700/80">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool("gesture");
+                setOpenPopover(null);
+              }}
+              title="Quick Gesture (G): Drag ↓⊓ ↑∨ →1–4 ←ϙ"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                tool === "gesture"
+                  ? "bg-[#d4af6a] text-stone-950"
+                  : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span>Gesture</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool("gesture");
+                onChangeGestureProfile(gestureProfile === "strings" ? "piano" : "strings");
+              }}
+              title="Toggle Quick Gesture profile: Strings vs Piano"
+              className={`px-1.5 py-1 text-[10px] font-semibold border-l border-stone-700/70 cursor-pointer transition-colors ${
+                tool === "gesture"
+                  ? "bg-[#c19c55] text-stone-950 hover:bg-[#b59049]"
+                  : "bg-stone-900 text-stone-400 hover:text-stone-200"
+              }`}
+            >
+              {gestureProfile === "strings" ? "Str" : "Pno"}
+            </button>
+          </div>
+
+          {/* Sweep-Alternate Bowings */}
+          <div className="inline-flex items-center rounded-md overflow-hidden border border-stone-700/80">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool("sweep_bow");
+                setOpenPopover(null);
+              }}
+              title="Sweep-Alternate Bowings (W): Drag across notes to auto-alternate ⊓ ∨ ⊓ ∨"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                tool === "sweep_bow"
+                  ? "bg-[#d4af6a] text-stone-950"
+                  : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Sweep</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool("sweep_bow");
+                onToggleSweepStartBow();
+              }}
+              title="Toggle starting bow direction (Down-first vs Up-first)"
+              className={`px-1.5 py-1 text-[10px] font-mono font-bold border-l border-stone-700/70 cursor-pointer ${
+                tool === "sweep_bow"
+                  ? "bg-[#c19c55] text-stone-950"
+                  : "bg-stone-900 text-stone-400 hover:text-stone-200"
+              }`}
+            >
+              {sweepStartBow === "down_bow" ? "⊓∨" : "∨⊓"}
+            </button>
+          </div>
+
+          {/* Slur */}
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("slur");
+              setOpenPopover(null);
+            }}
+            title="Slur (S): Drag between noteheads; click to bend/flip curve"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              tool === "slur"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <span>⌒ Slur</span>
+          </button>
+
+          {/* Spanners Popover Trigger */}
+          <button
+            type="button"
+            onClick={() =>
+              setOpenPopover((p) => (p === "spanners" ? null : "spanners"))
+            }
+            title="Spanners: Hairpins (< >), Dashed String Lines (sul G---┐), Shift Lines, Cut Box"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              isSpannerActive || openPopover === "spanners"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <MoveHorizontal className="w-3.5 h-3.5" />
+            <span>{activeSpanner ? activeSpanner.short : "Spanners"}</span>
+            <ChevronDown className="w-3 h-3 opacity-75" />
+          </button>
+
+          {/* Stamps Popover Trigger */}
+          <button
+            type="button"
+            onClick={() =>
+              setOpenPopover((p) => (p === "stamps" ? null : "stamps"))
+            }
+            title="Strings, Bow-Zones, Dynamics, Accidentals & Rehearsal Stamps"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              tool === "stamp" || openPopover === "stamps"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <Stamp className="w-3.5 h-3.5" />
+            <span>
+              {tool === "stamp" ? activeStamp.symbol : "Stamps"}
+            </span>
+            <ChevronDown className="w-3 h-3 opacity-75" />
+          </button>
+
+          {/* Whiteout / Masking Tape */}
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("whiteout");
+              setOpenPopover(null);
+            }}
+            title="Whiteout Tape (M): Drag to cleanly mask unwanted printed IMSLP bowings or fingerings"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              tool === "whiteout"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <Square className="w-3 h-3 fill-current opacity-85" />
+            <span>Mask</span>
+          </button>
+
+          {/* Pen, Highlighter, Select, Eraser */}
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("pen");
+              setOpenPopover(null);
+            }}
+            title="Freehand Pen (P)"
+            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+              tool === "pen"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <PenTool className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("highlighter");
+              setOpenPopover(null);
+            }}
+            title="Highlighter (H)"
+            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+              tool === "highlighter"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <Highlighter className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("select");
+              setOpenPopover(null);
+            }}
+            title="Select / Marquee / Move / Duplicate (V)"
+            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+              tool === "select"
+                ? "bg-[#d4af6a] text-stone-950"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTool("eraser");
+              setOpenPopover(null);
+            }}
+            title="Eraser (E)"
+            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+              tool === "eraser"
+                ? "bg-rose-500 text-white"
+                : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <Eraser className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Divider */}
+          <span className="w-px h-4 bg-stone-700/80 mx-0.5" />
+
+          {/* Snap Toggle */}
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            title="Magnetic Notehead Snap (N)"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
+              snapToNote
+                ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
+                : "bg-stone-900 border-stone-700 text-stone-400 hover:text-stone-200"
+            }`}
+          >
+            <Magnet className="w-3 h-3" />
+            <span>{snapToNote ? "Snap" : "Off"}</span>
+            {snapToNote && detectedNoteCount !== null && (
+              <span className="font-mono text-[10px] opacity-80">
+                {detectedNoteCount}
+              </span>
+            )}
+          </button>
+
+          {/* Ink Color Swatch Trigger */}
+          <button
+            type="button"
+            onClick={() =>
+              setOpenPopover((p) => (p === "color" ? null : "color"))
+            }
+            title="Ink Color"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-stone-800/80 hover:bg-stone-700 border border-stone-700/70 cursor-pointer"
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-white/60"
+              style={{ backgroundColor: inkColor }}
+            />
+            <ChevronDown className="w-2.5 h-2.5 text-stone-400" />
+          </button>
+
+          {/* Undo / Redo */}
+          <div className="inline-flex items-center rounded-md overflow-hidden border border-stone-700/70 bg-stone-900">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo (⌘Z)"
+              className="p-1.5 text-stone-300 hover:bg-stone-800 disabled:opacity-35 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo (⌘⇧Z)"
+              className="p-1.5 text-stone-300 hover:bg-stone-800 border-l border-stone-700/70 disabled:opacity-35 cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Multi-Select Actions + Target Layer + Save */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {selectedCount > 0 && (
+            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-700/70 text-[11px] text-[#e3c27d]">
+              <span className="font-mono font-semibold">{selectedCount}</span>
+              <button
+                type="button"
+                onClick={onDuplicateSelected}
+                title="Duplicate selected marks to paste on next bar (⌘D)"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-white font-medium cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                Dup
+              </button>
+              <button
+                type="button"
+                onClick={onDeleteSelected}
+                title="Delete selected marks (Backspace)"
+                className="p-0.5 rounded hover:bg-rose-800/70 text-rose-300 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          <select
+            value={activeEditLayerId}
+            onChange={(e) =>
+              onChangeActiveEditLayer(
+                e.target.value === "scratch" ? "scratch" : Number(e.target.value)
+              )
+            }
+            title="Active editable overlay layer"
+            className="px-2 py-1 max-w-[175px] rounded-md bg-stone-900 border border-stone-700 text-xs text-stone-200 truncate"
+          >
+            <option value="scratch">Scratch Layer</option>
+            {ownedLayers.map((ol) => (
+              <option key={ol.id} value={ol.id}>
+                {ol.title}
+              </option>
+            ))}
+          </select>
+
+          {activeEditLayerId !== "scratch" && (
+            <button
+              type="button"
+              onClick={onSavePage}
+              disabled={savingPage || !canSavePage}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
+            >
+              {savingPage ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Save className="w-3 h-3" />
+              )}
+              Save p.{canonicalPage}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* ---- Floating Popover: Spanners ---- */}
+      {openPopover === "spanners" && (
+        <div className="absolute left-4 top-full mt-1.5 z-50 w-80 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+            Drag-to-Draw Musical Spanners
+          </div>
+          <div className="space-y-1">
+            {SPANNER_TOOLS.map((sp) => (
+              <button
+                key={sp.id}
+                type="button"
+                onClick={() => {
+                  onSelectTool(sp.id);
+                  if (sp.id !== "string_span") setOpenPopover(null);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                  tool === sp.id
+                    ? "bg-[#d4af6a]/20 border border-[#d4af6a]/60 text-[#f3efe6]"
+                    : "bg-stone-900/70 border border-transparent hover:border-stone-700 text-stone-200"
+                }`}
+              >
+                <div>
+                  <div className="font-semibold">{sp.label}</div>
+                  <div className="text-[10px] text-stone-400">{sp.hint}</div>
+                </div>
+                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-stone-800 text-[#e3c27d]">
+                  {sp.short}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {tool === "string_span" && (
+            <div className="pt-2 border-t border-stone-800 space-y-1.5">
+              <div className="text-[10px] font-medium text-stone-400">
+                String / Position Line Label
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {STRING_SPAN_LABELS.map((lbl) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => {
+                      onChangeStringSpanLabel(lbl);
+                      setOpenPopover(null);
+                    }}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                      stringSpanLabel === lbl
+                        ? "bg-[#d4af6a] text-stone-950"
+                        : "bg-stone-800 text-stone-300 hover:bg-stone-700"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---- Floating Popover: Strings-First Stamps Palette ---- */}
+      {openPopover === "stamps" && (
+        <div className="absolute left-4 sm:left-48 top-full mt-1.5 z-50 w-[340px] sm:w-[400px] rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3">
+          {/* Category Tabs */}
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-900 border border-stone-800">
+            {(
+              [
+                { id: "strings", label: "Strings & Bow" },
+                { id: "dynamics", label: "Dynamics" },
+                { id: "accidentals", label: "♯ ♭ ♮" },
+                { id: "rehearsal", label: "Rehearsal" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStampTab(tab.id)}
+                className={`flex-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                  stampTab === tab.id
+                    ? "bg-[#d4af6a] text-stone-950"
+                    : "text-stone-400 hover:text-stone-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Stamp Grid */}
+          <div className="grid grid-cols-4 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+            {visibleStamps.map((preset) => {
+              const selected = tool === "stamp" && activeStamp.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.label}
+                  onClick={() => {
+                    onSelectStamp(preset);
+                    onSelectTool("stamp");
+                    setOpenPopover(null);
+                  }}
+                  className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                    selected
+                      ? "bg-[#d4af6a]/20 border-[#d4af6a] text-[#f3efe6]"
+                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-200"
+                  }`}
+                >
+                  <span className="text-xs font-bold leading-none">
+                    {preset.type === "eyeglasses" ? "👓" : preset.symbol}
+                  </span>
+                  <span className="text-[9px] text-stone-400 truncate max-w-full">
+                    {preset.label.split(" ")[0]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Custom Text / Rehearsal Box Quick Entry */}
+          <div className="pt-2 border-t border-stone-800 grid grid-cols-2 gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!customStampText.trim()) return;
+                onSelectStamp({
+                  id: `custom-${customStampText.trim()}`,
+                  category: "rehearsal",
+                  type: "text",
+                  symbol: customStampText.trim(),
+                  label: "Custom Text",
+                  defaultColor: inkColor,
+                  placement: "exact",
+                });
+                onSelectTool("stamp");
+                setOpenPopover(null);
+              }}
+              className="flex gap-1"
+            >
+              <input
+                type="text"
+                value={customStampText}
+                onChange={(e) => setCustomStampText(e.target.value)}
+                placeholder="Custom text..."
+                className="w-full px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100"
+              />
+              <button
+                type="submit"
+                className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer"
+              >
+                Use
+              </button>
+            </form>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const val = customRehearsal.trim() || "A";
+                onSelectStamp({
+                  id: `reh-box-${val}`,
+                  category: "rehearsal",
+                  type: "rehearsal",
+                  symbol: val,
+                  label: `Rehearsal [${val}]`,
+                  defaultColor: "#1c1917",
+                  placement: "exact",
+                });
+                onSelectTool("stamp");
+                setOpenPopover(null);
+              }}
+              className="flex gap-1"
+            >
+              <input
+                type="text"
+                value={customRehearsal}
+                onChange={(e) => setCustomRehearsal(e.target.value)}
+                placeholder="[A] / [14]"
+                className="w-full px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] font-mono text-stone-100"
+              />
+              <button
+                type="submit"
+                className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer shrink-0"
+              >
+                [Box]
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ---- Floating Popover: Ink Color ---- */}
+      {openPopover === "color" && (
+        <div className="absolute right-40 top-full mt-1.5 z-50 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-2 flex items-center gap-2">
+          {INK_PALETTE.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              title={c.label}
+              onClick={() => {
+                onChangeInkColor(c.hex);
+                setOpenPopover(null);
+              }}
+              className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
+                inkColor === c.hex ? "border-white scale-110" : "border-stone-600"
+              }`}
+              style={{ backgroundColor: c.hex }}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
