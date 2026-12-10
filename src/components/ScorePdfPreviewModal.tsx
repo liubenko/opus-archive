@@ -760,6 +760,10 @@ export function ScorePdfPreviewModal({
 
   const currentNotation = notationByPage[currentPage] ?? null;
   const pageAspect = canvasDims.w / Math.max(1, canvasDims.h);
+  // Canonical zoom-invariant SVG coordinate space (width always 1000 units)
+  // so fingerings, bowings, slurs, strokes, and placement gaps scale 100% proportionally with zoom!
+  const SVG_W = 1000;
+  const SVG_H = Math.round(SVG_W / Math.max(0.4, pageAspect));
 
   const activeEditableBucket = useMemo((): PageDataBucket => {
     if (activeEditLayerId === "scratch") {
@@ -789,14 +793,14 @@ export function ScorePdfPreviewModal({
       let fx = snapped ? snapped.x : nx;
       let fy = ny;
 
-      // Visual clearance tuned for engraving:
+      // Zoom-invariant visual clearance in canonical SVG_H units (never depends on canvasDims.h or zoom!):
       // - Notes inside the staff sit right above the top staff line (cleanly BELOW tempo markings!)
       // - Notes on/above the top staff line (ledger notes) sit cleanly above the notehead + slur
-      const minStaffFingerGap = (10 * markScale) / Math.max(400, canvasDims.h);
-      const minNoteFingerGap = (15 * markScale) / Math.max(400, canvasDims.h);
-      const minStaffBowGap = (17 * markScale) / Math.max(400, canvasDims.h);
-      const minNoteBowGap = (21 * markScale) / Math.max(400, canvasDims.h);
-      const minBelowGap = (15 * markScale) / Math.max(400, canvasDims.h);
+      const minStaffFingerGap = (11.5 * markScale) / Math.max(600, SVG_H);
+      const minNoteFingerGap = (17 * markScale) / Math.max(600, SVG_H);
+      const minStaffBowGap = (20 * markScale) / Math.max(600, SVG_H);
+      const minNoteBowGap = (25 * markScale) / Math.max(600, SVG_H);
+      const minBelowGap = (17 * markScale) / Math.max(600, SVG_H);
 
       if (snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
@@ -824,7 +828,7 @@ export function ScorePdfPreviewModal({
           fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
           const closer = isAboveStaff
             ? undefined
-            : snapped.staffTopY - Math.max(sp * 0.88, (8 * markScale) / Math.max(400, canvasDims.h));
+            : snapped.staffTopY - Math.max(sp * 0.88, (9 * markScale) / Math.max(600, SVG_H));
           fy = avoidCanvasInk(
             canvasRef.current,
             fx,
@@ -863,7 +867,7 @@ export function ScorePdfPreviewModal({
         (m) => m.type !== "slur" && Math.abs(m.x - fx) < 0.016
       );
       const stepY = Math.max(
-        (16 * markScale) / Math.max(400, canvasDims.h),
+        (17 * markScale) / Math.max(600, SVG_H),
         snapped ? snapped.staffSpace * 1.65 : 0.018
       );
       let tries = 0;
@@ -879,7 +883,7 @@ export function ScorePdfPreviewModal({
       fy = Number(Math.max(0.01, Math.min(0.99, fy)).toFixed(4));
       return { x: fx, y: fy };
     },
-    [snapToNote, currentNotation, activeEditableBucket.marks, markScale, canvasDims.h]
+    [snapToNote, currentNotation, activeEditableBucket.marks, markScale, SVG_H]
   );
 
   function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
@@ -1301,8 +1305,8 @@ export function ScorePdfPreviewModal({
     layerKey: number | "scratch"
   ) {
     const [mx, my] = mapPoint(mark.x, mark.y);
-    const W = canvasDims.w;
-    const H = canvasDims.h;
+    const W = SVG_W;
+    const H = SVG_H;
     const px = mx * W;
     const py = my * H;
     const s = (mark.scale ?? 1) * markScale;
@@ -1572,8 +1576,8 @@ export function ScorePdfPreviewModal({
     layerKey: number | "scratch"
   ) {
     if (stroke.points.length < 2) return null;
-    const W = canvasDims.w;
-    const H = canvasDims.h;
+    const W = SVG_W;
+    const H = SVG_H;
     const d = stroke.points
       .map(([x, y], idx) => {
         const [mx, my] = mapPoint(x, y);
@@ -2220,7 +2224,7 @@ export function ScorePdfPreviewModal({
                   ref={svgRef}
                   width={canvasDims.w}
                   height={canvasDims.h}
-                  viewBox={`0 0 ${canvasDims.w} ${canvasDims.h}`}
+                  viewBox={`0 0 ${SVG_W} ${SVG_H}`}
                   onPointerDown={handleOverlayPointerDown}
                   onPointerMove={handleOverlayPointerMove}
                   onPointerUp={handleOverlayPointerUp}
@@ -2269,7 +2273,7 @@ export function ScorePdfPreviewModal({
                   {/* Magnetic Notehead Hover Reticle */}
                   {hoveredSnapNote && !gestureDrag && (
                     <g
-                      transform={`translate(${hoveredSnapNote.x * canvasDims.w}, ${hoveredSnapNote.y * canvasDims.h})`}
+                      transform={`translate(${hoveredSnapNote.x * SVG_W}, ${hoveredSnapNote.y * SVG_H})`}
                       className="pointer-events-none"
                     >
                       <circle
@@ -2308,8 +2312,8 @@ export function ScorePdfPreviewModal({
                     const dx = gestureDrag.curClientX - gestureDrag.startClientX;
                     const dy = gestureDrag.curClientY - gestureDrag.startClientY;
                     const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                    const gx = gestureDrag.nx * canvasDims.w;
-                    const gy = gestureDrag.ny * canvasDims.h;
+                    const gx = gestureDrag.nx * SVG_W;
+                    const gy = gestureDrag.ny * SVG_H;
                     const targetPos = gp.active
                       ? computeSnappedPlacement(
                           gestureDrag.nx,
@@ -2327,15 +2331,15 @@ export function ScorePdfPreviewModal({
                             <line
                               x1={gx}
                               y1={gy}
-                              x2={targetPos.x * canvasDims.w}
-                              y2={targetPos.y * canvasDims.h}
+                              x2={targetPos.x * SVG_W}
+                              y2={targetPos.y * SVG_H}
                               stroke="#9a7432"
                               strokeWidth={1.3}
                               strokeDasharray="3 3"
                             />
                             <circle
-                              cx={targetPos.x * canvasDims.w}
-                              cy={targetPos.y * canvasDims.h}
+                              cx={targetPos.x * SVG_W}
+                              cy={targetPos.y * SVG_H}
                               r={4}
                               fill={gp.color}
                               fillOpacity={0.35}

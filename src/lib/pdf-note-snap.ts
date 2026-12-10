@@ -359,8 +359,19 @@ export function analyzeInkBuffer(
   for (let si = 0; si < stavesPx.length; si++) {
     const st = stavesPx[si];
     const sp = st.staffSpace;
-    const bandTop = Math.max(4, Math.floor(st.topY - sp * 4.2));
-    const bandBot = Math.min(H - 5, Math.ceil(st.bottomY + sp * 3.8));
+    const prevStaff = si > 0 ? stavesPx[si - 1] : null;
+    const nextStaff = si + 1 < stavesPx.length ? stavesPx[si + 1] : null;
+
+    // Never bleed across into an adjacent staff (crucial for Cello/Bass paired staves & piano grand staves!)
+    const maxAbove = prevStaff
+      ? Math.max(st.topY - sp * 1.4, Math.floor((prevStaff.bottomY + st.topY) * 0.5))
+      : Math.floor(st.topY - sp * 4.2);
+    const maxBelow = nextStaff
+      ? Math.min(st.bottomY + sp * 1.4, Math.ceil((st.bottomY + nextStaff.topY) * 0.5))
+      : Math.ceil(st.bottomY + sp * 3.8);
+
+    const bandTop = Math.max(4, Math.max(Math.floor(st.topY - sp * 4.2), maxAbove));
+    const bandBot = Math.min(H - 5, Math.min(Math.ceil(st.bottomY + sp * 3.8), maxBelow));
     const bandLeft = Math.max(4, Math.floor(st.xStart + sp * 0.8));
     const bandRight = Math.min(W - 5, Math.ceil(st.xEnd - sp * 0.5));
 
@@ -390,9 +401,9 @@ export function analyzeInkBuffer(
 
           // Reject horizontal beams (both middle AND endpoints!):
           // Check a narrow horizontal band extending left and right at this exact Y
-          const beamLeft = rectDensity(x - hw - sp * 1.25, y - hh * 0.45, x - hw - 1, y + hh * 0.45);
-          const beamRight = rectDensity(x + hw + 1, y - hh * 0.45, x + hw + sp * 1.25, y + hh * 0.45);
-          if (beamLeft > 0.58 || beamRight > 0.58) continue;
+          const beamLeft = rectDensity(x - hw - sp * 1.35, y - hh * 0.38, x - hw - 1, y + hh * 0.38);
+          const beamRight = rectDensity(x + hw + 1, y - hh * 0.38, x + hw + sp * 1.35, y + hh * 0.38);
+          if (beamLeft > 0.44 || beamRight > 0.44) continue;
 
           const leftD = rectDensity(x - hw - sp * 0.5, y - hh * 0.85, x - hw - 1, y + hh * 0.85);
           const rightD = rectDensity(x + hw + 1, y - hh * 0.85, x + hw + sp * 0.5, y + hh * 0.85);
@@ -513,17 +524,34 @@ export function analyzeInkBuffer(
     }
 
     for (const k of kept) {
-      const staffSlot = Math.round(((st.bottomY - k.cy) / sp) * 2);
+      // If a note sits in the ledger zone between two paired staves, check if its stem reaches
+      // into the staff above (e.g. low Cello half note above a Bass staff) and assign to that staff!
+      let ownerIdx = si;
+      if (k.cy < st.topY && si > 0) {
+        const upStaff = stavesPx[si - 1];
+        const stemIntoUpper = rectDensity(
+          k.cx + k.w * 0.15,
+          upStaff.bottomY - sp * 0.8,
+          k.cx + k.w * 0.7,
+          k.cy - k.h * 0.4
+        );
+        if (stemIntoUpper >= 0.12) {
+          ownerIdx = si - 1;
+        }
+      }
+      const ownerPx = stavesPx[ownerIdx];
+      const ownerNorm = staves[ownerIdx];
+      const staffSlot = Math.round(((ownerPx.bottomY - k.cy) / ownerPx.staffSpace) * 2);
       notes.push({
-        id: `n-${si}-${notes.length}`,
+        id: `n-${ownerIdx}-${notes.length}`,
         x: Number((k.cx / W).toFixed(5)),
         y: Number((k.cy / H).toFixed(5)),
         w: Number((k.w / W).toFixed(5)),
         h: Number((k.h / H).toFixed(5)),
-        staffIndex: si,
-        staffTopY: staves[si].topY,
-        staffBottomY: staves[si].bottomY,
-        staffSpace: staves[si].staffSpace,
+        staffIndex: ownerIdx,
+        staffTopY: ownerNorm.topY,
+        staffBottomY: ownerNorm.bottomY,
+        staffSpace: ownerNorm.staffSpace,
         staffSlot,
         kind: k.kind,
       });
