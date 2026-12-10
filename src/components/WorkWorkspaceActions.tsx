@@ -173,12 +173,12 @@ export function WorkWorkspaceActions({
             type="button"
             disabled={busy}
             onClick={() => handleTrackStatus("learning")}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-xs font-medium text-stone-800 dark:text-stone-200 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-xs font-medium text-stone-800 dark:text-stone-200 cursor-pointer transition-colors whitespace-nowrap"
           >
             {busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <BookmarkPlus className="w-3.5 h-3.5" />
+              <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
             )}
             Track Repertoire
           </button>
@@ -189,9 +189,9 @@ export function WorkWorkspaceActions({
             type="button"
             disabled={busy}
             onClick={() => setShowProgramMenu((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-xs font-medium text-stone-800 dark:text-stone-200 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-[#9a7432] dark:hover:border-[#d4af6a] text-xs font-medium text-stone-800 dark:text-stone-200 cursor-pointer transition-colors whitespace-nowrap"
           >
-            <ListPlus className="w-3.5 h-3.5" />
+            <ListPlus className="w-3.5 h-3.5 shrink-0" />
             Add to Program
           </button>
 

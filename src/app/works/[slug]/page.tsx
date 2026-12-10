@@ -511,28 +511,28 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           </div>
 
           {/* Primary Score Actions */}
-          <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch lg:w-64 shrink-0">
             {work.imslp_url ? (
               <a
                 href={work.imslp_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-sm font-semibold hover:opacity-90 transition-opacity shadow-xs"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shadow-xs whitespace-nowrap"
               >
-                <FileMusic className="w-4 h-4" />
+                <FileMusic className="w-4 h-4 shrink-0" />
                 Open IMSLP Score
-                <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
               </a>
             ) : composer?.imslp_url ? (
               <a
                 href={composer.imslp_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/40 text-[#8a6526] dark:text-[#e3c27d] text-sm font-semibold hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/40 text-[#8a6526] dark:text-[#e3c27d] text-xs sm:text-sm font-semibold hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors whitespace-nowrap"
               >
-                <FileMusic className="w-4 h-4" />
+                <FileMusic className="w-4 h-4 shrink-0" />
                 Composer on IMSLP
-                <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
               </a>
             ) : null}
 
@@ -540,10 +540,10 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               href={`/api/v1/works/${work.slug || work.id}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-[#221f1b] transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-[#221f1b] transition-colors whitespace-nowrap"
             >
               View JSON API
-              <ExternalLink className="w-3 h-3 opacity-70" />
+              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
             </a>
 
             <WorkWorkspaceActions
