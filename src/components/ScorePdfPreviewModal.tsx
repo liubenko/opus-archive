@@ -39,6 +39,7 @@ import {
 } from "@/lib/pdf-fingerprint";
 import {
   analyzePdfPageNotation,
+  avoidCanvasInk,
   findNearestPdfNote,
   findNearestPdfStaff,
   type DetectedPdfNote,
@@ -788,38 +789,62 @@ export function ScorePdfPreviewModal({
       let fx = snapped ? snapped.x : nx;
       let fy = ny;
 
+      // Minimum visual clearance in normalized height units so a mark's bounding box
+      // never overlaps the notehead, ledger line, or staff line even on compact orchestral parts
+      const minFingerGap = (16 * markScale) / Math.max(400, canvasDims.h);
+      const minBowGap = (23 * markScale) / Math.max(400, canvasDims.h);
+      const minBelowGap = (18 * markScale) / Math.max(400, canvasDims.h);
+
       if (snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
         if (placement === "above_bow") {
-          fy = Math.min(snapped.staffTopY - sp * 1.9, snapped.y - sp * 2.1);
+          fy = Math.min(
+            snapped.staffTopY - Math.max(sp * 2.6, minBowGap),
+            snapped.y - Math.max(sp * 2.8, minBowGap)
+          );
+          fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 5);
         } else if (placement === "above_finger") {
-          fy = Math.min(snapped.staffTopY - sp * 0.95, snapped.y - sp * 1.35);
+          fy = Math.min(
+            snapped.staffTopY - Math.max(sp * 1.65, minFingerGap),
+            snapped.y - Math.max(sp * 2.1, minFingerGap)
+          );
+          fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 5);
         } else {
-          fy = Math.max(snapped.staffBottomY + sp * 1.35, snapped.y + sp * 1.5);
+          fy = Math.max(
+            snapped.staffBottomY + Math.max(sp * 1.9, minBelowGap),
+            snapped.y + Math.max(sp * 2.1, minBelowGap)
+          );
+          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.7, 0.008), 5);
         }
       } else if (snapToNote) {
         const st = findNearestPdfStaff(currentNotation, ny);
         if (st) {
           const sp = Math.max(0.006, st.staffSpace);
           if (placement === "above_bow") {
-            fy = Math.min(ny, st.topY - sp * 1.7);
+            fy = Math.min(ny, st.topY - Math.max(sp * 2.4, minBowGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 4);
           } else if (placement === "above_finger") {
-            fy = Math.min(ny, st.topY - sp * 0.9);
+            fy = Math.min(ny, st.topY - Math.max(sp * 1.55, minFingerGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.7, 0.008), 4);
           } else {
-            fy = Math.max(ny, st.bottomY + sp * 1.3);
+            fy = Math.max(ny, st.bottomY + Math.max(sp * 1.85, minBelowGap));
+            fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.7, 0.008), 4);
           }
         }
       }
 
-      // Collision-free vertical stacking if a mark already sits on this same note X
+      // Collision-free vertical stacking if another mark already sits on this same note X
       const existingOnNote = activeEditableBucket.marks.filter(
         (m) => m.type !== "slur" && Math.abs(m.x - fx) < 0.016
       );
-      const stepY = snapped ? Math.max(0.015, snapped.staffSpace * 1.35) : 0.018;
+      const stepY = Math.max(
+        (16 * markScale) / Math.max(400, canvasDims.h),
+        snapped ? snapped.staffSpace * 1.65 : 0.018
+      );
       let tries = 0;
       while (
         tries < 4 &&
-        existingOnNote.some((m) => Math.abs(m.y - fy) < stepY * 0.72)
+        existingOnNote.some((m) => Math.abs(m.y - fy) < stepY * 0.85)
       ) {
         fy = placement === "below_staff" ? fy + stepY : fy - stepY;
         tries++;
@@ -829,7 +854,7 @@ export function ScorePdfPreviewModal({
       fy = Number(Math.max(0.01, Math.min(0.99, fy)).toFixed(4));
       return { x: fx, y: fy };
     },
-    [snapToNote, currentNotation, activeEditableBucket.marks]
+    [snapToNote, currentNotation, activeEditableBucket.marks, markScale, canvasDims.h]
   );
 
   function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
@@ -1293,22 +1318,22 @@ export function ScorePdfPreviewModal({
 
     if (mark.type === "down_bow") {
       // Crisp vector Down-Bow (⊓)
-      const hw = 7 * s;
-      const hh = 9 * s;
+      const hw = 5.8 * s;
+      const hh = 7.6 * s;
       return (
         <g {...commonProps} transform={`translate(${px}, ${py})`}>
           <path
             d={`M ${-hw} ${hh * 0.5} L ${-hw} ${-hh * 0.5} L ${hw} ${-hh * 0.5} L ${hw} ${hh * 0.5}`}
             fill="none"
             stroke={color}
-            strokeWidth={2.2 * s}
+            strokeWidth={1.9 * s}
             strokeLinecap="square"
           />
           <rect
             x={-hw}
             y={-hh * 0.5}
             width={hw * 2}
-            height={3.6 * s}
+            height={3.2 * s}
             fill={color}
           />
         </g>
@@ -1317,15 +1342,15 @@ export function ScorePdfPreviewModal({
 
     if (mark.type === "up_bow") {
       // Crisp vector Up-Bow (∨)
-      const hw = 6.5 * s;
-      const hh = 11 * s;
+      const hw = 5.5 * s;
+      const hh = 9.2 * s;
       return (
         <g {...commonProps} transform={`translate(${px}, ${py})`}>
           <path
             d={`M ${-hw} ${-hh * 0.55} L 0 ${hh * 0.55} L ${hw} ${-hh * 0.55}`}
             fill="none"
             stroke={color}
-            strokeWidth={2.2 * s}
+            strokeWidth={1.9 * s}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -1401,7 +1426,7 @@ export function ScorePdfPreviewModal({
           x={px}
           y={py}
           fill={color}
-          fontSize={15 * s}
+          fontSize={12.5 * s}
           fontWeight={700}
           textAnchor="middle"
           dominantBaseline="central"
@@ -1410,7 +1435,7 @@ export function ScorePdfPreviewModal({
             cursor: isErasable ? "pointer" : undefined,
             paintOrder: "stroke",
             stroke: "#ffffff",
-            strokeWidth: 3,
+            strokeWidth: 2.5,
             strokeLinejoin: "round",
           }}
         >

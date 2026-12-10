@@ -277,10 +277,10 @@ export function analyzeInkBuffer(
     const req = Math.max(4, Math.round(minLen));
     const maxGap = 2; // tolerate 1–2px scan break
 
-    // 1. Stem going UP from right side (or center-right for slanted/thick scans)
-    const upXStart = Math.max(0, Math.round(cx + halfW * 0.25));
-    const upXEnd = Math.min(W - 1, Math.round(cx + halfW * 1.45));
-    const upYStart = Math.max(0, Math.round(cy - halfH * 0.4));
+    // 1. Stem going UP from right side of notehead (rejects flat signs ♭ whose stem is on the LEFT!)
+    const upXStart = Math.max(0, Math.round(cx + halfW * 0.48));
+    const upXEnd = Math.min(W - 1, Math.round(cx + halfW * 1.38));
+    const upYStart = Math.max(0, Math.round(cy - halfH * 0.35));
     const upYEnd = Math.max(0, Math.round(cy - halfH - req * 1.35));
 
     for (let sx = upXStart; sx <= upXEnd; sx++) {
@@ -297,13 +297,21 @@ export function analyzeInkBuffer(
           if (gap > maxGap) break;
         }
       }
-      if (dark >= req && total >= req) return true;
+      if (dark >= req && total >= req) {
+        // Reject full-height barlines passing right beside the candidate
+        let belowRun = 0;
+        for (let sy = Math.min(H - 1, Math.round(cy + halfH)); sy < Math.min(H, Math.round(cy + halfH + req * 1.4)); sy++) {
+          if (cleanInk[sy * W + sx]) belowRun++;
+          else break;
+        }
+        if (belowRun < req * 0.9) return true;
+      }
     }
 
-    // 2. Stem going DOWN from left side
-    const dnXStart = Math.max(0, Math.round(cx - halfW * 1.45));
-    const dnXEnd = Math.min(W - 1, Math.round(cx - halfW * 0.25));
-    const dnYStart = Math.min(H - 1, Math.round(cy + halfH * 0.4));
+    // 2. Stem going DOWN from left side of notehead
+    const dnXStart = Math.max(0, Math.round(cx - halfW * 1.38));
+    const dnXEnd = Math.min(W - 1, Math.round(cx - halfW * 0.48));
+    const dnYStart = Math.min(H - 1, Math.round(cy + halfH * 0.35));
     const dnYEnd = Math.min(H - 1, Math.round(cy + halfH + req * 1.35));
 
     for (let sx = dnXStart; sx <= dnXEnd; sx++) {
@@ -320,7 +328,14 @@ export function analyzeInkBuffer(
           if (gap > maxGap) break;
         }
       }
-      if (dark >= req && total >= req) return true;
+      if (dark >= req && total >= req) {
+        let aboveRun = 0;
+        for (let sy = Math.max(0, Math.round(cy - halfH)); sy > Math.max(0, Math.round(cy - halfH - req * 1.4)); sy--) {
+          if (cleanInk[sy * W + sx]) aboveRun++;
+          else break;
+        }
+        if (aboveRun < req * 0.9) return true;
+      }
     }
 
     return false;
@@ -609,4 +624,51 @@ export function findNearestPdfStaff(
     }
   }
   return best;
+}
+
+/**
+ * Steps a proposed normalized Y coordinate cleanly away from any ink on the PDF canvas
+ * (upward stems, beams, ledger lines, or slurs) so bowings & fingerings land in clear white space.
+ */
+export function avoidCanvasInk(
+  canvas: HTMLCanvasElement | null,
+  nx: number,
+  startNy: number,
+  direction: "up" | "down",
+  stepNorm: number,
+  maxSteps = 5
+): number {
+  if (!canvas || canvas.width < 40 || canvas.height < 40) return startNy;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return startNy;
+
+  const W = canvas.width;
+  const H = canvas.height;
+  const halfBoxW = Math.max(5, Math.round(W * 0.008));
+  const halfBoxH = Math.max(5, Math.round(H * 0.0065));
+
+  let ny = startNy;
+  for (let i = 0; i < maxSteps; i++) {
+    const cx = Math.round(nx * W);
+    const cy = Math.round(ny * H);
+    const x0 = Math.max(0, cx - halfBoxW);
+    const y0 = Math.max(0, cy - halfBoxH);
+    const bw = Math.min(W - x0, halfBoxW * 2);
+    const bh = Math.min(H - y0, halfBoxH * 2);
+    if (bw <= 0 || bh <= 0) break;
+
+    const data = ctx.getImageData(x0, y0, bw, bh).data;
+    let dark = 0;
+    const total = bw * bh;
+    for (let p = 0; p < data.length; p += 4) {
+      const lum = data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114;
+      if (lum < 200) dark++;
+    }
+    // Clear white paper (< 7% dark pixels) -> stop right here!
+    if (dark / total < 0.07) {
+      return ny;
+    }
+    ny = direction === "up" ? Math.max(0.015, ny - stepNorm) : Math.min(0.985, ny + stepNorm);
+  }
+  return ny;
 }
