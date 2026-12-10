@@ -793,97 +793,169 @@ export function ScorePdfPreviewModal({
       let fx = snapped ? snapped.x : nx;
       let fy = ny;
 
-      // Zoom-invariant visual clearance in canonical SVG_H units (never depends on canvasDims.h or zoom!):
-      // - Notes inside the staff sit right above the top staff line (cleanly BELOW tempo markings!)
-      // - Notes on/above the top staff line (ledger notes) sit cleanly above the notehead + slur
-      const minStaffFingerGap = (11.5 * markScale) / Math.max(600, SVG_H);
-      const minNoteFingerGap = (17 * markScale) / Math.max(600, SVG_H);
-      const minStaffBowGap = (20 * markScale) / Math.max(600, SVG_H);
-      const minNoteBowGap = (25 * markScale) / Math.max(600, SVG_H);
-      const minBelowGap = (17 * markScale) / Math.max(600, SVG_H);
+      // Consistent horizontal engraving lanes per staff (zoom-invariant in canonical SVG_H units):
+      // - Fingerings sit on the inner lane right above the top staff line (cleanly below tempo text)
+      // - Bowings sit on the same crisp lane by default, and stack cleanly above a fingering ONLY
+      //   when that specific note already has a fingering!
+      const minFingerGap = (10.5 * markScale) / Math.max(600, SVG_H);
+      const minBowGap = (12.5 * markScale) / Math.max(600, SVG_H);
+      const minNoteFingerGap = (16 * markScale) / Math.max(600, SVG_H);
+      const minNoteBowGap = (18 * markScale) / Math.max(600, SVG_H);
+      const minBelowGap = (15 * markScale) / Math.max(600, SVG_H);
 
       if (snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
         const isAboveStaff = snapped.y <= snapped.staffTopY + sp * 0.35;
 
         if (placement === "above_bow") {
-          const staffIdeal = snapped.staffTopY - Math.max(sp * 2.05, minStaffBowGap);
-          const noteIdeal = snapped.y - Math.max(sp * 2.5, minNoteBowGap);
+          const staffIdeal = snapped.staffTopY - Math.max(sp * 1.4, minBowGap);
+          const noteIdeal = snapped.y - Math.max(sp * 2.1, minNoteBowGap);
           fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
-          const closer = isAboveStaff
-            ? undefined
-            : snapped.staffTopY - Math.max(sp * 1.4, minStaffFingerGap);
-          fy = avoidCanvasInk(
-            canvasRef.current,
-            fx,
-            fy,
-            "up",
-            Math.max(sp * 0.6, 0.0065),
-            2,
-            closer
-          );
+          if (isAboveStaff) {
+            fy = avoidCanvasInk(
+              canvasRef.current,
+              fx,
+              fy,
+              "up",
+              Math.max(sp * 0.55, 0.006),
+              2
+            );
+          }
         } else if (placement === "above_finger") {
-          const staffIdeal = snapped.staffTopY - Math.max(sp * 1.15, minStaffFingerGap);
+          const staffIdeal = snapped.staffTopY - Math.max(sp * 1.25, minFingerGap);
           const noteIdeal = snapped.y - Math.max(sp * 1.9, minNoteFingerGap);
           fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
-          const closer = isAboveStaff
-            ? undefined
-            : snapped.staffTopY - Math.max(sp * 0.88, (9 * markScale) / Math.max(600, SVG_H));
-          fy = avoidCanvasInk(
-            canvasRef.current,
-            fx,
-            fy,
-            "up",
-            Math.max(sp * 0.6, 0.0065),
-            2,
-            closer
-          );
+          if (isAboveStaff) {
+            fy = avoidCanvasInk(
+              canvasRef.current,
+              fx,
+              fy,
+              "up",
+              Math.max(sp * 0.55, 0.006),
+              2
+            );
+          }
         } else {
           fy = Math.max(
             snapped.staffBottomY + Math.max(sp * 1.65, minBelowGap),
             snapped.y + Math.max(sp * 1.9, minBelowGap)
           );
-          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.6, 0.0065), 2);
+          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.55, 0.006), 2);
         }
       } else if (snapToNote) {
         const st = findNearestPdfStaff(currentNotation, ny);
         if (st) {
           const sp = Math.max(0.006, st.staffSpace);
           if (placement === "above_bow") {
-            fy = Math.min(ny, st.topY - Math.max(sp * 2.0, minStaffBowGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.6, 0.0065), 2);
+            fy = Math.min(ny, st.topY - Math.max(sp * 1.4, minBowGap));
           } else if (placement === "above_finger") {
-            fy = Math.min(ny, st.topY - Math.max(sp * 1.15, minStaffFingerGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.6, 0.0065), 2);
+            fy = Math.min(ny, st.topY - Math.max(sp * 1.25, minFingerGap));
           } else {
             fy = Math.max(ny, st.bottomY + Math.max(sp * 1.65, minBelowGap));
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.6, 0.0065), 2);
           }
         }
-      }
-
-      // Collision-free vertical stacking if another mark already sits on this same note X
-      const existingOnNote = activeEditableBucket.marks.filter(
-        (m) => m.type !== "slur" && Math.abs(m.x - fx) < 0.016
-      );
-      const stepY = Math.max(
-        (17 * markScale) / Math.max(600, SVG_H),
-        snapped ? snapped.staffSpace * 1.65 : 0.018
-      );
-      let tries = 0;
-      while (
-        tries < 4 &&
-        existingOnNote.some((m) => Math.abs(m.y - fy) < stepY * 0.85)
-      ) {
-        fy = placement === "below_staff" ? fy + stepY : fy - stepY;
-        tries++;
       }
 
       fx = Number(Math.max(0.01, Math.min(0.99, fx)).toFixed(4));
       fy = Number(Math.max(0.01, Math.min(0.99, fy)).toFixed(4));
       return { x: fx, y: fy };
     },
-    [snapToNote, currentNotation, activeEditableBucket.marks, markScale, SVG_H]
+    [snapToNote, currentNotation, markScale, SVG_H]
+  );
+
+  /**
+   * Upserts a musical mark on the active editable layer:
+   * - Overwrites any existing bowing (`down_bow`/`up_bow`) on the same note instead of stacking.
+   * - Overwrites any existing fingering (`fingering`/`thumb`) on the same note & side instead of stacking.
+   * - When a note has BOTH a fingering and a bowing, stacks them cleanly in engraving order
+   *   (fingering closer to the staff, bowing cleanly above the fingering).
+   */
+  const upsertNoteMark = useCallback(
+    (
+      newMark: OverlayMark,
+      snapped: DetectedPdfNote | null,
+      placement: "above_bow" | "above_finger" | "below_staff"
+    ) => {
+      const isBowing = newMark.type === "down_bow" || newMark.type === "up_bow";
+      const isFingering = newMark.type === "fingering" || newMark.type === "thumb";
+      const sp = snapped ? Math.max(0.006, snapped.staffSpace) : 0.01;
+      const stackStep = Math.max((15 * markScale) / Math.max(600, SVG_H), sp * 1.55);
+
+      // Same-note match tolerance (horizontal within ~1 notehead, vertical within the same staff zone)
+      const isSameNoteSlot = (m: OverlayMark) =>
+        m.type !== "slur" &&
+        Math.abs(m.x - newMark.x) < 0.014 &&
+        Math.abs(m.y - newMark.y) < Math.max(0.055, sp * 5.2);
+
+      mutateActivePage((b) => {
+        const nextMarks = b.marks.slice();
+
+        if (isBowing) {
+          const existingBowIdx = nextMarks.findIndex(
+            (m) => (m.type === "down_bow" || m.type === "up_bow") && isSameNoteSlot(m)
+          );
+          const existingFinger = nextMarks.find(
+            (m) => (m.type === "fingering" || m.type === "thumb") && isSameNoteSlot(m)
+          );
+
+          // If there's a fingering on this note, place the bowing cleanly right above it
+          let targetY = newMark.y;
+          if (existingFinger) {
+            targetY = Number(
+              Math.max(0.01, Math.min(targetY, existingFinger.y - stackStep)).toFixed(4)
+            );
+          }
+
+          const finalMark = { ...newMark, y: targetY };
+          if (existingBowIdx >= 0) {
+            nextMarks[existingBowIdx] = {
+              ...finalMark,
+              id: nextMarks[existingBowIdx].id,
+            };
+          } else {
+            nextMarks.push(finalMark);
+          }
+          return { ...b, marks: nextMarks };
+        }
+
+        if (isFingering) {
+          const existingFingerIdx = nextMarks.findIndex(
+            (m) => (m.type === "fingering" || m.type === "thumb") && isSameNoteSlot(m)
+          );
+          const existingBowIdx =
+            placement === "above_finger"
+              ? nextMarks.findIndex(
+                  (m) => (m.type === "down_bow" || m.type === "up_bow") && isSameNoteSlot(m)
+                )
+              : -1;
+
+          if (existingFingerIdx >= 0) {
+            nextMarks[existingFingerIdx] = {
+              ...newMark,
+              id: nextMarks[existingFingerIdx].id,
+              y: nextMarks[existingFingerIdx].y,
+            };
+          } else {
+            nextMarks.push(newMark);
+            // If a bowing already sits right on the inner lane, nudge it cleanly above the new fingering!
+            if (existingBowIdx >= 0) {
+              const bow = nextMarks[existingBowIdx];
+              if (bow.y > newMark.y - stackStep * 0.85) {
+                nextMarks[existingBowIdx] = {
+                  ...bow,
+                  y: Number(Math.max(0.01, newMark.y - stackStep).toFixed(4)),
+                };
+              }
+            }
+          }
+          return { ...b, marks: nextMarks };
+        }
+
+        nextMarks.push(newMark);
+        return { ...b, marks: nextMarks };
+      });
+    },
+    [markScale, SVG_H, mutateActivePage]
   );
 
   function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
@@ -926,7 +998,7 @@ export function ScorePdfPreviewModal({
         color: inkColor,
         scale: 1,
       };
-      mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
+      upsertNoteMark(mark, snapped, "above_bow");
       return;
     }
 
@@ -941,7 +1013,7 @@ export function ScorePdfPreviewModal({
         color: inkColor,
         scale: 1,
       };
-      mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
+      upsertNoteMark(mark, snapped, "above_finger");
       return;
     }
 
@@ -1110,7 +1182,7 @@ export function ScorePdfPreviewModal({
           color: res.color,
           scale: 1,
         };
-        mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
+        upsertNoteMark(mark, gestureDrag.snappedNote, res.placement);
       }
       setGestureDrag(null);
       return;
