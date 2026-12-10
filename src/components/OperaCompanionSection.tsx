@@ -462,26 +462,28 @@ export function OperaCompanionSection({
                   key={role.id}
                   className="p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 flex flex-col justify-between gap-2.5"
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                  <div className="space-y-2">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-serif font-bold text-base text-stone-900 dark:text-[#f3efe6] leading-snug">
                           {role.role_name}
                         </span>
                         {role.is_lead && (
-                          <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-950/60 text-[#8a6526] dark:text-[#d4af6a]">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-950/60 text-[#8a6526] dark:text-[#d4af6a] shrink-0">
                             Principal
                           </span>
                         )}
                       </div>
 
-                      <Link
-                        href={`/works?q=${encodeURIComponent(searchQuery)}`}
-                        title={`Search ${role.fach || role.voice_type} roles`}
-                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 hover:opacity-85 transition-opacity ${badgeStyle}`}
-                      >
-                        {role.fach || role.voice_type}
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          href={`/works?q=${encodeURIComponent(searchQuery)}`}
+                          title={`Search ${role.fach || role.voice_type} roles`}
+                          className={`inline-flex items-center text-[11px] font-semibold px-2.5 py-0.5 rounded-full border leading-snug hover:opacity-85 transition-opacity ${badgeStyle}`}
+                        >
+                          {role.fach || role.voice_type}
+                        </Link>
+                      </div>
                     </div>
 
                     {role.description && (
