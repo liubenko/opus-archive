@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Copy,
@@ -8,6 +8,7 @@ import {
   Save,
   Trash2,
   Play,
+  Pause,
   Youtube,
   BookOpen,
   Sparkles,
@@ -47,7 +48,10 @@ import {
   type ExtractedScoreNote,
 } from "@/lib/cello-fingering";
 import { InteractiveScoreStage } from "./InteractiveScoreStage";
-import { ExcerptPracticePlayer } from "./ExcerptPracticePlayer";
+import {
+  ExcerptPracticePlayer,
+  type ExcerptPracticePlayerHandle,
+} from "./ExcerptPracticePlayer";
 import { MusicTermText, TermPillBar, TermStudyPopup } from "./MusicTermText";
 
 interface ExcerptStudioClientProps {
@@ -155,7 +159,9 @@ export function ExcerptStudioClient({
     parseYoutubeClips(excerpt.youtube_clips)
   );
   const [activeClipIndex, setActiveClipIndex] = useState<number>(0);
-  const [playingClip, setPlayingClip] = useState<boolean>(false);
+  const [autoPlayClip, setAutoPlayClip] = useState<boolean>(false);
+  const [isClipPlaying, setIsClipPlaying] = useState<boolean>(false);
+  const practicePlayerRef = useRef<ExcerptPracticePlayerHandle | null>(null);
   const [showAddClip, setShowAddClip] = useState(false);
   const [clipTitle, setClipTitle] = useState("");
   const [clipUrl, setClipUrl] = useState("");
@@ -960,9 +966,11 @@ export function ExcerptStudioClient({
             <div className="lg:col-span-7 space-y-2.5">
               {activeClip ? (
                 <ExcerptPracticePlayer
+                  ref={practicePlayerRef}
                   key={`${activeClipIndex}-${activeClip.url}`}
                   clip={activeClip}
-                  autoPlayOnLoad={false}
+                  autoPlayOnLoad={autoPlayClip}
+                  onPlayingChange={setIsClipPlaying}
                 />
               ) : null}
 
@@ -990,8 +998,12 @@ export function ExcerptStudioClient({
                     key={`${clip.url}-${idx}`}
                     type="button"
                     onClick={() => {
-                      setActiveClipIndex(idx);
-                      setPlayingClip(true);
+                      if (idx === activeClipIndex) {
+                        practicePlayerRef.current?.togglePlay();
+                      } else {
+                        setAutoPlayClip(true);
+                        setActiveClipIndex(idx);
+                      }
                     }}
                     className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2 ${
                       isSelected
@@ -1032,7 +1044,11 @@ export function ExcerptStudioClient({
                             : "bg-stone-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300"
                         }`}
                       >
-                        <Play className="w-3.5 h-3.5 ml-0.5" />
+                        {isSelected && isClipPlaying ? (
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        )}
                       </div>
                       <div className="min-w-0">
                         <p className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6] leading-snug">

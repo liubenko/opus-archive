@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import {
   Play,
   Pause,
@@ -84,18 +84,26 @@ function loadYouTubeIframeAPI(): Promise<void> {
 
 const SPEED_OPTIONS = [0.5, 0.75, 0.85, 1, 1.15, 1.25] as const;
 
+export interface ExcerptPracticePlayerHandle {
+  togglePlay: () => void;
+}
+
 interface ExcerptPracticePlayerProps {
   clip: ExcerptYoutubeClip & {
     apple_music_url?: string;
     spotify_url?: string;
   };
   autoPlayOnLoad?: boolean;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
-export function ExcerptPracticePlayer({
-  clip,
-  autoPlayOnLoad = false,
-}: ExcerptPracticePlayerProps) {
+export const ExcerptPracticePlayer = forwardRef<
+  ExcerptPracticePlayerHandle,
+  ExcerptPracticePlayerProps
+>(function ExcerptPracticePlayer(
+  { clip, autoPlayOnLoad = false, onPlayingChange },
+  ref
+) {
   const hostId = useId().replace(/:/g, "");
   const playerRef = useRef<YTPlayer | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -144,6 +152,16 @@ export function ExcerptPracticePlayer({
   const [loopA, setLoopA] = useState<number>(defaultStart);
   const [loopB, setLoopB] = useState<number | null>(defaultEnd);
 
+  // Notify parent when playing state changes
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  useEffect(() => {
+    onPlayingChangeRef.current = onPlayingChange;
+  }, [onPlayingChange]);
+
+  useEffect(() => {
+    onPlayingChangeRef.current?.(isPlaying);
+  }, [isPlaying]);
+
   // Reset loop boundaries when clip changes
   useEffect(() => {
     setLoopA(clip.start_sec ?? 0);
@@ -189,7 +207,7 @@ export function ExcerptPracticePlayer({
           rel: 0,
           modestbranding: 1,
           start: Math.floor(defaultStart),
-          autoplay: 0,
+          autoplay: autoPlayOnLoad ? 1 : 0,
           playsinline: 1,
         },
         events: {
@@ -198,10 +216,13 @@ export function ExcerptPracticePlayer({
             setReady(true);
             const dur = e.target.getDuration?.() ?? 0;
             if (dur > 0) setDuration(dur);
+            if (autoPlayOnLoad) {
+              e.target.playVideo();
+            }
           },
           onStateChange: (e) => {
             if (cancelled) return;
-            const playing = e.data === 1;
+            const playing = e.data === 1 || e.data === 3;
             setIsPlaying(playing);
             // If video ends while loop enabled, jump back to A
             if (e.data === 0 && loopStateRef.current.loopEnabled) {
@@ -265,6 +286,10 @@ export function ExcerptPracticePlayer({
       p.playVideo();
     }
   };
+
+  useImperativeHandle(ref, () => ({
+    togglePlay,
+  }));
 
   const seekTo = (sec: number) => {
     const clamped = Math.max(0, Math.min(duration || 3600, sec));
@@ -532,4 +557,4 @@ export function ExcerptPracticePlayer({
       )}
     </div>
   );
-}
+});
