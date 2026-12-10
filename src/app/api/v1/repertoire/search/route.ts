@@ -152,10 +152,15 @@ export async function GET(req: NextRequest) {
     let textComposerIds: number[] = [];
     if (remainingText) {
       const escaped = remainingText.replace(/[%_,]/g, "");
+      const slugEscaped = escaped
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, "-");
       const { data: matchedComps } = await supabase
         .from("composers")
         .select("id")
-        .or(`name.ilike.%${escaped}%,full_name.ilike.%${escaped}%`)
+        .or(`name.ilike.%${escaped}%,full_name.ilike.%${escaped}%,slug.ilike.%${slugEscaped}%`)
         .limit(40);
       textComposerIds = (matchedComps ?? []).map((c) => c.id);
     }
