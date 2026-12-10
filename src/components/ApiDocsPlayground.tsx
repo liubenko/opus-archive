@@ -110,10 +110,40 @@ const ENDPOINTS: EndpointSpec[] = [
     path: "/api/v1/imslp/editions",
     samplePath:
       "/api/v1/imslp/editions?url=https%3A%2F%2Fimslp.org%2Fwiki%2FCello_Suite_No.1_in_G_major%2C_BWV_1007_(Bach%2C_Johann_Sebastian)",
-    title: "IMSLP Public-Domain Editions",
+    title: "IMSLP Multi-Part Sheet Music Parser",
     description:
-      "Parses available scores, publishers, editors, and manuscript scans from an IMSLP work page (24h edge-cached).",
+      "Parses complete scores, individual orchestral parts (File Name 1..N), plate numbers, publishers, and editors from any IMSLP work page.",
     params: ["url (https://imslp.org/wiki/...)"],
+  },
+  {
+    id: "score_files",
+    method: "GET",
+    path: "/api/v1/scores/files",
+    samplePath: "/api/v1/scores/files?work_id=39",
+    title: "Canonical Score Files Registry",
+    description:
+      "Lists registered PDF score & part identities (IMSLP IDs, filenames, SHA-256, perceptual page hashes) with public overlay counts. POST supports multi-part IMSLP auto-indexing.",
+    params: ["work_id", "instrument", "score_kind", "imslp_file_id", "sha256"],
+  },
+  {
+    id: "score_layers",
+    method: "GET",
+    path: "/api/v1/scores/layers",
+    samplePath: "/api/v1/scores/layers?work_id=39",
+    title: "Shareable Annotation Layers (Bowings, Fingerings, Cuts)",
+    description:
+      "Discovers composable overlay layers bound to exact score files. Supports POST to create, PATCH to fork/vote, and PUT /layers/{id}/pages for offline-first per-page delta sync.",
+    params: ["work_id", "score_file_id", "layer_type", "instrument", "ensemble_id", "mine=true"],
+  },
+  {
+    id: "score_editions",
+    method: "GET",
+    path: "/api/v1/scores/editions",
+    samplePath: "/api/v1/scores/editions?work_id=39",
+    title: "Curated Multi-Layer Editions",
+    description:
+      "Bundles composable layers (e.g., Principal Bowings + Fingerings + Conductor Cuts) into reusable performance editions for a specific PDF.",
+    params: ["work_id", "score_file_id"],
   },
   {
     id: "me_repertoire",

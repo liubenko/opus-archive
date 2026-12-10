@@ -1797,6 +1797,426 @@ export type Database = {
         };
         Relationships: [];
       };
+      score_files: {
+        Row: {
+          id: number;
+          work_id: number;
+          source: string;
+          imslp_file_id: string | null;
+          imslp_filename: string | null;
+          imslp_page_url: string | null;
+          score_kind: string;
+          part_name: string | null;
+          instrument_group: string | null;
+          publisher: string | null;
+          editor: string | null;
+          plate_number: string | null;
+          edition_year: number | null;
+          copyright_status: string | null;
+          page_count: number | null;
+          file_sha256: string | null;
+          page_fingerprints: Json;
+          is_verified: boolean;
+          created_by_user_id: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: never;
+          work_id: number;
+          source?: string;
+          imslp_file_id?: string | null;
+          imslp_filename?: string | null;
+          imslp_page_url?: string | null;
+          score_kind?: string;
+          part_name?: string | null;
+          instrument_group?: string | null;
+          publisher?: string | null;
+          editor?: string | null;
+          plate_number?: string | null;
+          edition_year?: number | null;
+          copyright_status?: string | null;
+          page_count?: number | null;
+          file_sha256?: string | null;
+          page_fingerprints?: Json;
+          is_verified?: boolean;
+          created_by_user_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: never;
+          work_id?: number;
+          source?: string;
+          imslp_file_id?: string | null;
+          imslp_filename?: string | null;
+          imslp_page_url?: string | null;
+          score_kind?: string;
+          part_name?: string | null;
+          instrument_group?: string | null;
+          publisher?: string | null;
+          editor?: string | null;
+          plate_number?: string | null;
+          edition_year?: number | null;
+          copyright_status?: string | null;
+          page_count?: number | null;
+          file_sha256?: string | null;
+          page_fingerprints?: Json;
+          is_verified?: boolean;
+          created_by_user_id?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_files_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_ensembles: {
+        Row: {
+          id: number;
+          name: string;
+          ensemble_type: string;
+          invite_code: string;
+          created_by_user_id: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: never;
+          name: string;
+          ensemble_type?: string;
+          invite_code?: string;
+          created_by_user_id: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: never;
+          name?: string;
+          ensemble_type?: string;
+          invite_code?: string;
+          created_by_user_id?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      score_ensemble_members: {
+        Row: {
+          id: number;
+          ensemble_id: number;
+          user_id: string;
+          role: string;
+          instrument_label: string | null;
+          joined_at: string;
+        };
+        Insert: {
+          id?: never;
+          ensemble_id: number;
+          user_id: string;
+          role?: string;
+          instrument_label?: string | null;
+          joined_at?: string;
+        };
+        Update: {
+          id?: never;
+          ensemble_id?: number;
+          user_id?: string;
+          role?: string;
+          instrument_label?: string | null;
+          joined_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_ensemble_members_ensemble_id_fkey";
+            columns: ["ensemble_id"];
+            isOneToOne: false;
+            referencedRelation: "score_ensembles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_layers: {
+        Row: {
+          id: number;
+          score_file_id: number;
+          work_id: number;
+          owner_user_id: string | null;
+          author_name: string;
+          author_role: string | null;
+          title: string;
+          description: string | null;
+          layer_type: string;
+          instrument: string | null;
+          tradition_tag: string | null;
+          visibility: string;
+          ensemble_id: number | null;
+          share_code: string | null;
+          parent_layer_id: number | null;
+          version: number;
+          page_count_annotated: number;
+          mark_count: number;
+          upvotes: number;
+          fork_count: number;
+          is_locked: boolean;
+          coordinate_space: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: never;
+          score_file_id: number;
+          work_id: number;
+          owner_user_id?: string | null;
+          author_name: string;
+          author_role?: string | null;
+          title: string;
+          description?: string | null;
+          layer_type?: string;
+          instrument?: string | null;
+          tradition_tag?: string | null;
+          visibility?: string;
+          ensemble_id?: number | null;
+          share_code?: string | null;
+          parent_layer_id?: number | null;
+          version?: number;
+          page_count_annotated?: number;
+          mark_count?: number;
+          upvotes?: number;
+          fork_count?: number;
+          is_locked?: boolean;
+          coordinate_space?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: never;
+          score_file_id?: number;
+          work_id?: number;
+          owner_user_id?: string | null;
+          author_name?: string;
+          author_role?: string | null;
+          title?: string;
+          description?: string | null;
+          layer_type?: string;
+          instrument?: string | null;
+          tradition_tag?: string | null;
+          visibility?: string;
+          ensemble_id?: number | null;
+          share_code?: string | null;
+          parent_layer_id?: number | null;
+          version?: number;
+          page_count_annotated?: number;
+          mark_count?: number;
+          upvotes?: number;
+          fork_count?: number;
+          is_locked?: boolean;
+          coordinate_space?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_layers_score_file_id_fkey";
+            columns: ["score_file_id"];
+            isOneToOne: false;
+            referencedRelation: "score_files";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "score_layers_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "score_layers_ensemble_id_fkey";
+            columns: ["ensemble_id"];
+            isOneToOne: false;
+            referencedRelation: "score_ensembles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_layer_pages: {
+        Row: {
+          id: number;
+          layer_id: number;
+          page_number: number;
+          page_revision: number;
+          marks: Json;
+          strokes: Json;
+          mark_count: number;
+          updated_at: string;
+        };
+        Insert: {
+          id?: never;
+          layer_id: number;
+          page_number: number;
+          page_revision?: number;
+          marks?: Json;
+          strokes?: Json;
+          mark_count?: number;
+          updated_at?: string;
+        };
+        Update: {
+          id?: never;
+          layer_id?: number;
+          page_number?: number;
+          page_revision?: number;
+          marks?: Json;
+          strokes?: Json;
+          mark_count?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_layer_pages_layer_id_fkey";
+            columns: ["layer_id"];
+            isOneToOne: false;
+            referencedRelation: "score_layers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_editions: {
+        Row: {
+          id: number;
+          score_file_id: number;
+          work_id: number;
+          owner_user_id: string | null;
+          author_name: string;
+          title: string;
+          description: string | null;
+          instrument: string | null;
+          visibility: string;
+          ensemble_id: number | null;
+          share_code: string | null;
+          upvotes: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: never;
+          score_file_id: number;
+          work_id: number;
+          owner_user_id?: string | null;
+          author_name: string;
+          title: string;
+          description?: string | null;
+          instrument?: string | null;
+          visibility?: string;
+          ensemble_id?: number | null;
+          share_code?: string | null;
+          upvotes?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: never;
+          score_file_id?: number;
+          work_id?: number;
+          owner_user_id?: string | null;
+          author_name?: string;
+          title?: string;
+          description?: string | null;
+          instrument?: string | null;
+          visibility?: string;
+          ensemble_id?: number | null;
+          share_code?: string | null;
+          upvotes?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_editions_score_file_id_fkey";
+            columns: ["score_file_id"];
+            isOneToOne: false;
+            referencedRelation: "score_files";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "score_editions_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_edition_layers: {
+        Row: {
+          edition_id: number;
+          layer_id: number;
+          display_order: number;
+          default_visible: boolean;
+          color_override: string | null;
+        };
+        Insert: {
+          edition_id: number;
+          layer_id: number;
+          display_order?: number;
+          default_visible?: boolean;
+          color_override?: string | null;
+        };
+        Update: {
+          edition_id: number;
+          layer_id: number;
+          display_order?: number;
+          default_visible?: boolean;
+          color_override?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_edition_layers_edition_id_fkey";
+            columns: ["edition_id"];
+            isOneToOne: false;
+            referencedRelation: "score_editions";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "score_edition_layers_layer_id_fkey";
+            columns: ["layer_id"];
+            isOneToOne: false;
+            referencedRelation: "score_layers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      score_layer_votes: {
+        Row: {
+          layer_id: number;
+          user_id: string;
+          created_at: string;
+        };
+        Insert: {
+          layer_id: number;
+          user_id: string;
+          created_at?: string;
+        };
+        Update: {
+          layer_id: number;
+          user_id: string;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "score_layer_votes_layer_id_fkey";
+            columns: ["layer_id"];
+            isOneToOne: false;
+            referencedRelation: "score_layers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1815,6 +2235,30 @@ export type Database = {
           p_winner_id: number;
           p_loser_id: number;
           p_preferred_title?: string;
+        };
+        Returns: Json;
+      };
+      get_shared_score_layer: {
+        Args: { p_share_code: string };
+        Returns: Json;
+      };
+      fork_score_layer: {
+        Args: {
+          p_source_layer_id: number;
+          p_title?: string;
+          p_author_name?: string;
+          p_visibility?: string;
+        };
+        Returns: number;
+      };
+      toggle_score_layer_vote: {
+        Args: { p_layer_id: number };
+        Returns: Json;
+      };
+      join_score_ensemble: {
+        Args: {
+          p_invite_code: string;
+          p_instrument_label?: string;
         };
         Returns: Json;
       };
@@ -1916,6 +2360,16 @@ export type ConcertEventProposal =
 export type OperaDetails = Database["public"]["Tables"]["opera_details"]["Row"];
 export type OperaRole = Database["public"]["Tables"]["opera_roles"]["Row"];
 export type OperaNumber = Database["public"]["Tables"]["opera_numbers"]["Row"];
+export type ScoreFile = Database["public"]["Tables"]["score_files"]["Row"];
+export type ScoreEnsemble = Database["public"]["Tables"]["score_ensembles"]["Row"];
+export type ScoreEnsembleMember =
+  Database["public"]["Tables"]["score_ensemble_members"]["Row"];
+export type ScoreLayer = Database["public"]["Tables"]["score_layers"]["Row"];
+export type ScoreLayerPage =
+  Database["public"]["Tables"]["score_layer_pages"]["Row"];
+export type ScoreEdition = Database["public"]["Tables"]["score_editions"]["Row"];
+export type ScoreEditionLayer =
+  Database["public"]["Tables"]["score_edition_layers"]["Row"];
 export interface ActSynopsisItem {
   act_label: string;
   title?: string;
