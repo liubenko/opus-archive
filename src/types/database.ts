@@ -1069,6 +1069,11 @@ export type Database = {
       works: {
         Row: {
           apple_music_url: string | null;
+          arrangement_notes: string | null;
+          arrangement_type: string | null;
+          arranger_composer_id: number | null;
+          arranger_name: string | null;
+          arranger_performer_id: number | null;
           catalog_display: string | null;
           catalog_number: string | null;
           catalog_sort_key: string | null;
@@ -1088,6 +1093,7 @@ export type Database = {
           imslp_synced_at: string | null;
           imslp_url: string | null;
           instrumentation: string | null;
+          is_arrangement: boolean;
           is_popular: boolean;
           key_signature: string | null;
           mood_tags: string[];
@@ -1095,6 +1101,7 @@ export type Database = {
           multilingual_titles: Json;
           nickname: string | null;
           original_title: string | null;
+          original_work_id: number | null;
           premiere_date: string | null;
           premiere_location_text: string | null;
           program_roles: string[];
@@ -1108,6 +1115,11 @@ export type Database = {
         };
         Insert: {
           apple_music_url?: string | null;
+          arrangement_notes?: string | null;
+          arrangement_type?: string | null;
+          arranger_composer_id?: number | null;
+          arranger_name?: string | null;
+          arranger_performer_id?: number | null;
           catalog_display?: never;
           catalog_number?: string | null;
           catalog_sort_key?: string | null;
@@ -1127,6 +1139,7 @@ export type Database = {
           imslp_synced_at?: string | null;
           imslp_url?: string | null;
           instrumentation?: string | null;
+          is_arrangement?: boolean;
           is_popular?: boolean;
           key_signature?: string | null;
           mood_tags?: string[];
@@ -1134,6 +1147,7 @@ export type Database = {
           multilingual_titles?: Json;
           nickname?: string | null;
           original_title?: string | null;
+          original_work_id?: number | null;
           premiere_date?: string | null;
           premiere_location_text?: string | null;
           program_roles?: string[];
@@ -1147,6 +1161,11 @@ export type Database = {
         };
         Update: {
           apple_music_url?: string | null;
+          arrangement_notes?: string | null;
+          arrangement_type?: string | null;
+          arranger_composer_id?: number | null;
+          arranger_name?: string | null;
+          arranger_performer_id?: number | null;
           catalog_display?: never;
           catalog_number?: string | null;
           catalog_sort_key?: string | null;
@@ -1166,6 +1185,7 @@ export type Database = {
           imslp_synced_at?: string | null;
           imslp_url?: string | null;
           instrumentation?: string | null;
+          is_arrangement?: boolean;
           is_popular?: boolean;
           key_signature?: string | null;
           mood_tags?: string[];
@@ -1173,6 +1193,7 @@ export type Database = {
           multilingual_titles?: Json;
           nickname?: string | null;
           original_title?: string | null;
+          original_work_id?: number | null;
           premiere_date?: string | null;
           premiere_location_text?: string | null;
           program_roles?: string[];

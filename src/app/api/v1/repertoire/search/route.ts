@@ -69,6 +69,13 @@ export async function GET(req: NextRequest) {
     const popularOnly = sp.get("popularOnly") === "true";
     const imslpOnly = sp.get("imslpOnly") === "true";
 
+    const arrangementParam = sp.get("arrangement")?.trim() || null;
+    const arrangementFilter =
+      arrangementParam && arrangementParam !== "All"
+        ? arrangementParam
+        : parsed.arrangementFilter;
+    const arrangerQuery = sp.get("arranger")?.trim() || parsed.arrangerQuery;
+
     const annivRaw = sp.get("anniversaryYear");
     const anniversaryYear = annivRaw
       ? Number(annivRaw) || null
@@ -170,6 +177,26 @@ export async function GET(req: NextRequest) {
     if (keyQuery) reqQuery = reqQuery.ilike("key_signature", `%${keyQuery}%`);
     if (popularOnly) reqQuery = reqQuery.eq("is_popular", true);
     if (imslpOnly) reqQuery = reqQuery.not("imslp_url", "is", null);
+
+    if (arrangementFilter === "originals") {
+      reqQuery = reqQuery.eq("is_arrangement", false);
+    } else if (arrangementFilter === "arrangements") {
+      reqQuery = reqQuery.eq("is_arrangement", true);
+    } else if (
+      arrangementFilter &&
+      ["transcription", "orchestration", "reduction", "concert_edition", "arrangement"].includes(
+        arrangementFilter
+      )
+    ) {
+      reqQuery = reqQuery
+        .eq("is_arrangement", true)
+        .eq("arrangement_type", arrangementFilter);
+    }
+
+    if (arrangerQuery) {
+      const escArr = arrangerQuery.replace(/[%_,]/g, "");
+      reqQuery = reqQuery.ilike("arranger_name", `%${escArr}%`);
+    }
 
     if (instruments.length > 0) {
       reqQuery = reqQuery.contains("featured_instruments", instruments);

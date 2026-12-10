@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Globe2,
   MapPin,
+  GitBranch,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -33,6 +34,11 @@ import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
 import { SuggestWorkEditButton } from "@/components/SuggestWorkEditModal";
 import { WorkMovementsSection } from "@/components/WorkMovementsSection";
 import { WorkInstrumentationSection } from "@/components/WorkInstrumentationSection";
+import {
+  WorkArrangementsSection,
+  type LinkedArrangementItem,
+} from "@/components/WorkArrangementsSection";
+import { formatArrangementType } from "@/lib/natural-query";
 
 export const dynamic = "force-dynamic";
 
@@ -114,6 +120,10 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     instrumentationRes,
     recordingsRes,
     excerptsRes,
+    originalWorkRes,
+    arrangerComposerRes,
+    arrangerPerformerRes,
+    linkedArrangementsRes,
   ] = await Promise.all([
     supabase
       .from("work_movements")
@@ -162,7 +172,108 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       .select("id, slug, title, movement_label, measure_range, difficulty_level, instruments(name)")
       .eq("work_id", work.id)
       .order("created_at", { ascending: true }),
+    work.original_work_id
+      ? supabase
+          .from("works")
+          .select("id, slug, title, catalog_display, instrumentation, composers(name, slug)")
+          .eq("id", work.original_work_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    work.arranger_composer_id
+      ? supabase
+          .from("composers")
+          .select("name, slug")
+          .eq("id", work.arranger_composer_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    work.arranger_performer_id
+      ? supabase
+          .from("performers")
+          .select("name, slug")
+          .eq("id", work.arranger_performer_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    supabase
+      .from("works")
+      .select(
+        "id, slug, title, arrangement_type, arranger_name, instrumentation, key_signature, duration_minutes, arrangement_notes, arranger_composer_id, arranger_performer_id"
+      )
+      .eq("original_work_id", work.id)
+      .order("title", { ascending: true }),
   ]);
+
+  const originalWork = (originalWorkRes.data ?? null) as unknown as {
+    id: number;
+    slug: string | null;
+    title: string;
+    catalog_display: string | null;
+    instrumentation: string | null;
+    composers: { name: string; slug: string } | null;
+  } | null;
+  const arrangerComposer = (arrangerComposerRes.data ?? null) as {
+    name: string;
+    slug: string;
+  } | null;
+  const arrangerPerformer = (arrangerPerformerRes.data ?? null) as {
+    name: string;
+    slug: string;
+  } | null;
+
+  const rawLinkedArrs = (linkedArrangementsRes.data ?? []) as Array<{
+    id: number;
+    slug: string | null;
+    title: string;
+    arrangement_type: string | null;
+    arranger_name: string | null;
+    instrumentation: string | null;
+    key_signature: string | null;
+    duration_minutes: number | null;
+    arrangement_notes: string | null;
+    arranger_composer_id: number | null;
+    arranger_performer_id: number | null;
+  }>;
+
+  const arrCompIds = Array.from(
+    new Set(rawLinkedArrs.map((a) => a.arranger_composer_id).filter(Boolean) as number[])
+  );
+  const arrPerfIds = Array.from(
+    new Set(rawLinkedArrs.map((a) => a.arranger_performer_id).filter(Boolean) as number[])
+  );
+  const [arrCompsLookup, arrPerfsLookup] = await Promise.all([
+    arrCompIds.length > 0
+      ? supabase.from("composers").select("id, name, slug").in("id", arrCompIds)
+      : Promise.resolve({ data: [] }),
+    arrPerfIds.length > 0
+      ? supabase.from("performers").select("id, name, slug").in("id", arrPerfIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+  const arrCompById = new Map(
+    ((arrCompsLookup.data ?? []) as Array<{ id: number; name: string; slug: string }>).map(
+      (c) => [c.id, { name: c.name, slug: c.slug }]
+    )
+  );
+  const arrPerfById = new Map(
+    ((arrPerfsLookup.data ?? []) as Array<{ id: number; name: string; slug: string }>).map(
+      (p) => [p.id, { name: p.name, slug: p.slug }]
+    )
+  );
+  const linkedArrangements: LinkedArrangementItem[] = rawLinkedArrs.map((a) => ({
+    id: a.id,
+    slug: a.slug,
+    title: a.title,
+    arrangement_type: a.arrangement_type,
+    arranger_name: a.arranger_name,
+    instrumentation: a.instrumentation,
+    key_signature: a.key_signature,
+    duration_minutes: a.duration_minutes,
+    arrangement_notes: a.arrangement_notes,
+    arranger_composer: a.arranger_composer_id
+      ? arrCompById.get(a.arranger_composer_id) ?? null
+      : null,
+    arranger_performer: a.arranger_performer_id
+      ? arrPerfById.get(a.arranger_performer_id) ?? null
+      : null,
+  }));
 
   const workExcerpts = (excerptsRes.data ?? []) as unknown as {
     id: number;
@@ -285,6 +396,12 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                   {composer.era}
                 </span>
               )}
+              {work.is_arrangement && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-800/70">
+                  <GitBranch className="w-3 h-3" />
+                  {formatArrangementType(work.arrangement_type)}
+                </span>
+              )}
               {work.is_popular && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/70">
                   <Sparkles className="w-3 h-3" />
@@ -332,6 +449,64 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                   </span>
                 </div>
               </Link>
+            )}
+
+            {/* Arrangement / Transcription Provenance Card */}
+            {work.is_arrangement && (
+              <div className="mt-2 p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-900/60 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-stone-700 dark:text-stone-200">
+                  <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-200">
+                    <GitBranch className="w-3.5 h-3.5" />
+                    {formatArrangementType(work.arrangement_type)}
+                  </span>
+                  {work.arranger_name && (
+                    <span>
+                      Arranged / Edited by{" "}
+                      {arrangerComposer ? (
+                        <Link
+                          href={`/composers/${arrangerComposer.slug}`}
+                          className="font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
+                        >
+                          {work.arranger_name}
+                        </Link>
+                      ) : arrangerPerformer ? (
+                        <Link
+                          href={`/stage/artists/${arrangerPerformer.slug}`}
+                          className="font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
+                        >
+                          {work.arranger_name}
+                        </Link>
+                      ) : (
+                        <strong className="font-semibold text-stone-900 dark:text-stone-100">
+                          {work.arranger_name}
+                        </strong>
+                      )}
+                    </span>
+                  )}
+                </div>
+                {originalWork && (
+                  <p className="text-stone-600 dark:text-stone-300">
+                    Based on original work:{" "}
+                    <Link
+                      href={`/works/${originalWork.slug || originalWork.id}`}
+                      className="font-serif font-semibold text-stone-900 dark:text-[#f3efe6] hover:text-[#9a7432] dark:hover:text-[#d4af6a] underline decoration-stone-300 dark:decoration-stone-700 underline-offset-2"
+                    >
+                      {originalWork.title}
+                      {originalWork.catalog_display
+                        ? ` (${originalWork.catalog_display})`
+                        : ""}
+                    </Link>
+                    {originalWork.instrumentation
+                      ? ` · ${originalWork.instrumentation}`
+                      : ""}
+                  </p>
+                )}
+                {work.arrangement_notes && (
+                  <p className="text-stone-500 dark:text-stone-400 leading-relaxed">
+                    {work.arrangement_notes}
+                  </p>
+                )}
+              </div>
             )}
           </div>
 
@@ -538,6 +713,18 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
             {work.description}
           </p>
         </section>
+      )}
+
+      {/* Arrangements, Transcriptions & Editions */}
+      {!work.is_arrangement && (
+        <WorkArrangementsSection
+          originalWorkId={work.id}
+          originalWorkTitle={work.title}
+          originalInstrumentation={work.instrumentation}
+          originalKey={work.key_signature}
+          originalDuration={work.duration_minutes}
+          arrangements={linkedArrangements}
+        />
       )}
 
       {/* Listen & Reference Recordings */}

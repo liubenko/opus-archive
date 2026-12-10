@@ -24,6 +24,7 @@ import {
 } from "@/lib/cyrillic-search";
 import {
   buildWorksFinderUrl,
+  formatArrangementType,
   isNaturalDiscoveryQuery,
   parseNaturalQuery,
   type ParsedChip,
@@ -327,6 +328,12 @@ export function CatalogSearchBar() {
                             {w.form && (
                               <span className="text-[11px] text-stone-500 dark:text-stone-400">
                                 · {w.form}
+                              </span>
+                            )}
+                            {w.is_arrangement && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border border-indigo-200/70 dark:border-indigo-800/60 font-medium">
+                                {formatArrangementType(w.arrangement_type)}
+                                {w.arranger_name ? ` · Arr. ${w.arranger_name}` : ""}
                               </span>
                             )}
                             {w.key_signature && (

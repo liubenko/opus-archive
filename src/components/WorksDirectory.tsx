@@ -27,6 +27,7 @@ import {
   FORM_OPTIONS,
   MOOD_OPTIONS,
   PROGRAM_ROLE_OPTIONS,
+  formatArrangementType,
   parseNaturalQuery,
   type ParsedChip,
 } from "@/lib/natural-query";
@@ -81,6 +82,16 @@ const DURATION_PRESETS = [
   { label: "Sonata / Major (20–30 min)", value: "sonata" },
   { label: "Large Work (30–45 min)", value: "major" },
   { label: "Epic (45+ min)", value: "epic" },
+];
+
+const ARRANGEMENT_FILTER_OPTIONS = [
+  { label: "Originals & Arrangements", value: "All" },
+  { label: "Original Works Only", value: "originals" },
+  { label: "All Arrangements", value: "arrangements" },
+  { label: "Transcriptions", value: "transcription" },
+  { label: "Orchestrations", value: "orchestration" },
+  { label: "Reductions", value: "reduction" },
+  { label: "Concert Editions", value: "concert_edition" },
 ];
 
 const COMPOSER_SPOTLIGHT_OPTIONS = [
@@ -168,6 +179,7 @@ export function WorksDirectory({
   const [roleFilter, setRoleFilter] = useState("All");
   const [difficultyFilter, setDifficultyFilter] = useState("All");
   const [curatorialFilter, setCuratorialFilter] = useState("All");
+  const [arrangementFilter, setArrangementFilter] = useState("All");
   const [keyFilter, setKeyFilter] = useState("All");
   const [periodFilter, setPeriodFilter] = useState("All");
   const [unaccompaniedOnly, setUnaccompaniedOnly] = useState(false);
@@ -195,6 +207,7 @@ export function WorksDirectory({
     roleFilter !== "All" ||
     difficultyFilter !== "All" ||
     curatorialFilter !== "All" ||
+    arrangementFilter !== "All" ||
     keyFilter !== "All" ||
     periodFilter !== "All" ||
     unaccompaniedOnly ||
@@ -219,6 +232,7 @@ export function WorksDirectory({
     roleFilter,
     difficultyFilter,
     curatorialFilter,
+    arrangementFilter,
     keyFilter,
     periodFilter,
     unaccompaniedOnly,
@@ -253,6 +267,7 @@ export function WorksDirectory({
         if (roleFilter !== "All") sp.set("role", roleFilter);
         if (difficultyFilter !== "All") sp.set("difficulty", difficultyFilter);
         if (curatorialFilter !== "All") sp.set("tag", curatorialFilter);
+        if (arrangementFilter !== "All") sp.set("arrangement", arrangementFilter);
         if (keyFilter !== "All") sp.set("key", keyFilter);
         if (periodFilter !== "All") sp.set("period", periodFilter);
         if (unaccompaniedOnly) sp.set("unaccompanied", "true");
@@ -333,6 +348,7 @@ export function WorksDirectory({
     roleFilter,
     difficultyFilter,
     curatorialFilter,
+    arrangementFilter,
     keyFilter,
     periodFilter,
     unaccompaniedOnly,
@@ -370,6 +386,7 @@ export function WorksDirectory({
     setRoleFilter("All");
     setDifficultyFilter("All");
     setCuratorialFilter("All");
+    setArrangementFilter("All");
     setKeyFilter("All");
     setPeriodFilter("All");
     setUnaccompaniedOnly(false);
@@ -475,6 +492,13 @@ export function WorksDirectory({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <SelectMenu
+              value={arrangementFilter}
+              onChange={setArrangementFilter}
+              ariaLabel="Filter originals or arrangements"
+              options={ARRANGEMENT_FILTER_OPTIONS}
+            />
+
             <SelectMenu
               value={spotlightFilter}
               onChange={setSpotlightFilter}
@@ -849,11 +873,20 @@ export function WorksDirectory({
                             {work.instrumentation}
                           </span>
                         )}
-                        {(moods.length > 0 ||
+                        {(work.is_arrangement ||
+                          moods.length > 0 ||
                           roles.length > 0 ||
                           work.difficulty_grade ||
                           work.imslp_url) && (
                           <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {work.is_arrangement && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border border-indigo-200/70 dark:border-indigo-800/60 font-medium">
+                                {formatArrangementType(work.arrangement_type)}
+                                {work.arranger_name
+                                  ? ` · Arr. ${work.arranger_name}`
+                                  : ""}
+                              </span>
+                            )}
                             {roles.slice(0, 2).map((r) => (
                               <span
                                 key={r}

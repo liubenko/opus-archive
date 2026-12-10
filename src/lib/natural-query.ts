@@ -86,6 +86,31 @@ export const ENSEMBLE_SIZE_OPTIONS = [
   { value: "opera_stage", label: "Opera / Stage" },
 ] as const;
 
+export const ARRANGEMENT_TYPE_OPTIONS = [
+  { value: "transcription", label: "Transcription" },
+  { value: "orchestration", label: "Orchestration" },
+  { value: "reduction", label: "Piano / Ensemble Reduction" },
+  { value: "concert_edition", label: "Concert Edition" },
+  { value: "arrangement", label: "Arrangement" },
+] as const;
+
+export function formatArrangementType(type: string | null | undefined): string {
+  switch (type) {
+    case "transcription":
+      return "Transcription";
+    case "orchestration":
+      return "Orchestration";
+    case "reduction":
+      return "Reduction";
+    case "concert_edition":
+      return "Concert Edition";
+    case "arrangement":
+      return "Arrangement";
+    default:
+      return "Arrangement";
+  }
+}
+
 export interface ParsedChip {
   key: string;
   label: string;
@@ -102,9 +127,18 @@ export interface ParsedChip {
     | "difficulty"
     | "ensemble"
     | "key"
-    | "anniversary";
+    | "anniversary"
+    | "arrangement";
   value: string;
 }
+
+export type ArrangementFilterMode =
+  | "originals"
+  | "arrangements"
+  | "transcription"
+  | "orchestration"
+  | "reduction"
+  | "concert_edition";
 
 export interface ParsedRepertoireQuery {
   rawQuery: string;
@@ -127,6 +161,8 @@ export interface ParsedRepertoireQuery {
   keyQuery: string | null;
   anniversaryYear: number | null;
   livingOnly: boolean;
+  arrangementFilter: ArrangementFilterMode | null;
+  arrangerQuery: string | null;
   chips: ParsedChip[];
 }
 
@@ -329,6 +365,8 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
   let keyQuery: string | null = null;
   let anniversaryYear: number | null = null;
   let livingOnly = false;
+  let arrangementFilter: ArrangementFilterMode | null = null;
+  let arrangerQuery: string | null = null;
 
   // 1. Duration ranges: "20-30 min", "20 to 30 minutes", "under 10 min", "over 25 min", "around 20 min"
   const rangeMatch = working.match(
@@ -464,6 +502,107 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
       category: "tag",
       value: "living",
     });
+  }
+
+  // 3b. Arrangements, Transcriptions & Arranger credit
+  const arrangerMatch = working.match(
+    /\b(?:arranged|arr\.?|transcribed|orchestrated|edited)\s+by\s+([a-zA-ZÀ-ÿ'-]+(?:\s+[a-zA-ZÀ-ÿ'-]+)?)\b/i
+  );
+  if (arrangerMatch) {
+    arrangerQuery = arrangerMatch[1].trim();
+    arrangementFilter = /transcribed/i.test(arrangerMatch[0])
+      ? "transcription"
+      : /orchestrated/i.test(arrangerMatch[0])
+      ? "orchestration"
+      : "arrangements";
+    working = working.replace(arrangerMatch[0], " ");
+    chips.push({
+      key: `arranger-${arrangerQuery.toLowerCase()}`,
+      label: `Arr. ${arrangerQuery}`,
+      category: "arrangement",
+      value: arrangerQuery,
+    });
+  } else {
+    const origCheck = stripMatches(
+      working,
+      /\b(?:original works?(?:\s+only)?|originals?(?:\s+only)?|no arrangements?|without arrangements?|no transcriptions?)\b/gi
+    );
+    if (origCheck.matched) {
+      arrangementFilter = "originals";
+      working = origCheck.next;
+      chips.push({
+        key: "arr-originals",
+        label: "Original Works Only",
+        category: "arrangement",
+        value: "originals",
+      });
+    } else {
+      const transCheck = stripMatches(working, /\b(?:transcriptions?)\b/gi);
+      if (transCheck.matched) {
+        arrangementFilter = "transcription";
+        working = transCheck.next;
+        chips.push({
+          key: "arr-transcription",
+          label: "Transcriptions",
+          category: "arrangement",
+          value: "transcription",
+        });
+      } else {
+        const orchCheck = stripMatches(working, /\b(?:orchestrations?)\b/gi);
+        if (orchCheck.matched) {
+          arrangementFilter = "orchestration";
+          working = orchCheck.next;
+          chips.push({
+            key: "arr-orchestration",
+            label: "Orchestrations",
+            category: "arrangement",
+            value: "orchestration",
+          });
+        } else {
+          const redCheck = stripMatches(
+            working,
+            /\b(?:piano reductions?|reductions?)\b/gi
+          );
+          if (redCheck.matched) {
+            arrangementFilter = "reduction";
+            working = redCheck.next;
+            chips.push({
+              key: "arr-reduction",
+              label: "Reductions",
+              category: "arrangement",
+              value: "reduction",
+            });
+          } else {
+            const ceCheck = stripMatches(
+              working,
+              /\b(?:concert editions?)\b/gi
+            );
+            if (ceCheck.matched) {
+              arrangementFilter = "concert_edition";
+              working = ceCheck.next;
+              chips.push({
+                key: "arr-concert-edition",
+                label: "Concert Editions",
+                category: "arrangement",
+                value: "concert_edition",
+              });
+            } else {
+              const arrCheck = stripMatches(working, /\b(?:arrangements?)\b/gi);
+              if (arrCheck.matched) {
+                arrangementFilter = "arrangements";
+                working = arrCheck.next;
+                chips.push({
+                  key: "arr-all",
+                  label: "Arrangements",
+                  category: "arrangement",
+                  value: "arrangements",
+                });
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   // 4. Unaccompanied / solo / duo / chamber hints
@@ -708,6 +847,8 @@ export function parseNaturalQuery(rawInput: string): ParsedRepertoireQuery {
     keyQuery,
     anniversaryYear,
     livingOnly,
+    arrangementFilter,
+    arrangerQuery,
     chips,
   };
 }
@@ -728,7 +869,9 @@ export function isNaturalDiscoveryQuery(parsed: ParsedRepertoireQuery): boolean 
     parsed.difficulty ||
     parsed.unaccompanied ||
     parsed.anniversaryYear !== null ||
-    parsed.livingOnly
+    parsed.livingOnly ||
+    parsed.arrangementFilter !== null ||
+    parsed.arrangerQuery !== null
   ) {
     return true;
   }
