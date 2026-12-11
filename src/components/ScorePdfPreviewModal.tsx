@@ -373,6 +373,9 @@ export function ScorePdfPreviewModal({
     cursor: [number, number];
   } | null>(null);
 
+  // Active drag-to-erase state (single undo step per erase stroke)
+  const [erasingActive, setErasingActive] = useState(false);
+
   // Multi-select, marquee box, group drag, and slur apex reshape
   const [selectedMarkIds, setSelectedMarkIds] = useState<Set<string>>(new Set());
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -1057,6 +1060,32 @@ export function ScorePdfPreviewModal({
         Math.abs(m.x - newMark.x) < 0.014 &&
         Math.abs(m.y - newMark.y) < Math.max(0.055, sp * 5.2);
 
+      // Collect marks from OTHER visible layers at this exact X so new marks don't collide with them
+      const otherVisibleMarks: OverlayMark[] = [];
+      for (const layer of layers) {
+        if (!visibleLayerIds.has(layer.id) || layer.id === activeEditLayerId) continue;
+        const ob = layerPagesById[layer.id]?.[canonicalPage];
+        if (!ob) continue;
+        for (const m of ob.marks) {
+          if (m.type !== "slur" && m.type !== "whiteout" && Math.abs(m.x - newMark.x) < 0.014) {
+            otherVisibleMarks.push(m);
+          }
+        }
+      }
+
+      const avoidOtherLayers = (candidateY: number): number => {
+        let y = candidateY;
+        let tries = 0;
+        while (
+          tries < 3 &&
+          otherVisibleMarks.some((m) => Math.abs(m.y - y) < stackStep * 0.78)
+        ) {
+          y = placement === "below_staff" ? y + stackStep : y - stackStep;
+          tries++;
+        }
+        return Number(Math.max(0.01, Math.min(0.99, y)).toFixed(4));
+      };
+
       mutateActivePage((b) => {
         const nextMarks = b.marks.slice();
 
@@ -1074,6 +1103,7 @@ export function ScorePdfPreviewModal({
               Math.max(0.01, Math.min(targetY, existingFinger.y - stackStep)).toFixed(4)
             );
           }
+          targetY = avoidOtherLayers(targetY);
 
           const finalMark = { ...newMark, y: targetY };
           if (existingBowIdx >= 0) {
@@ -1102,13 +1132,14 @@ export function ScorePdfPreviewModal({
               y: nextMarks[existingFingerIdx].y,
             };
           } else {
-            nextMarks.push(newMark);
+            const safeMark = { ...newMark, y: avoidOtherLayers(newMark.y) };
+            nextMarks.push(safeMark);
             if (existingBowIdx >= 0) {
               const bow = nextMarks[existingBowIdx];
-              if (bow.y > newMark.y - stackStep * 0.85) {
+              if (bow.y > safeMark.y - stackStep * 0.85) {
                 nextMarks[existingBowIdx] = {
                   ...bow,
-                  y: Number(Math.max(0.01, newMark.y - stackStep).toFixed(4)),
+                  y: Number(Math.max(0.01, safeMark.y - stackStep).toFixed(4)),
                 };
               }
             }
@@ -1120,7 +1151,16 @@ export function ScorePdfPreviewModal({
         return { ...b, marks: nextMarks };
       }, opts);
     },
-    [markScale, SVG_H, mutateActivePage]
+    [
+      markScale,
+      SVG_H,
+      mutateActivePage,
+      layers,
+      visibleLayerIds,
+      activeEditLayerId,
+      layerPagesById,
+      canonicalPage,
+    ]
   );
 
   // ---- Pointer Handlers ----
@@ -1136,7 +1176,72 @@ export function ScorePdfPreviewModal({
       return;
     }
 
-    if (tool === "eraser") return;
+    if (tool === "eraser") {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      pushHistorySnapshot();
+      setErasingActive(true);
+      // Erase any mark or stroke on the active editable layer under the pointer
+      const hitRadX = 0.018;
+      const hitRadY = 0.018;
+      const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+      const hitMark = bucket.marks.some(
+        (m) =>
+          (Math.abs(m.x - nx) <= hitRadX && Math.abs(m.y - ny) <= hitRadY) ||
+          (typeof m.x2 === "number" &&
+            typeof m.y2 === "number" &&
+            nx >= Math.min(m.x, m.x2) - 0.01 &&
+            nx <= Math.max(m.x, m.x2) + 0.01 &&
+            ny >= Math.min(m.y, m.y2) - 0.015 &&
+            ny <= Math.max(m.y, m.y2) + 0.015)
+      );
+      const hitStroke = bucket.strokes.some((s) =>
+        s.points.some(([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY)
+      );
+      if (hitMark || hitStroke) {
+        mutateActivePage(
+          (b) => ({
+            ...b,
+            marks: b.marks.filter(
+              (m) =>
+                !(
+                  (Math.abs(m.x - nx) <= hitRadX && Math.abs(m.y - ny) <= hitRadY) ||
+                  (typeof m.x2 === "number" &&
+                    typeof m.y2 === "number" &&
+                    nx >= Math.min(m.x, m.x2) - 0.01 &&
+                    nx <= Math.max(m.x, m.x2) + 0.01 &&
+                    ny >= Math.min(m.y, m.y2) - 0.015 &&
+                    ny <= Math.max(m.y, m.y2) + 0.015)
+                )
+            ),
+            strokes: b.strokes.filter(
+              (s) =>
+                !s.points.some(
+                  ([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY
+                )
+            ),
+          }),
+          { recordHistory: false }
+        );
+      } else {
+        // Check if the user clicked a mark on a different (read-only) visible layer and explain clearly!
+        for (const layer of layers) {
+          if (!visibleLayerIds.has(layer.id) || layer.id === activeEditLayerId) continue;
+          const otherBucket = layerPagesById[layer.id]?.[canonicalPage];
+          if (!otherBucket) continue;
+          const hitOther = otherBucket.marks.some(
+            (m) => Math.abs(m.x - nx) <= hitRadX && Math.abs(m.y - ny) <= hitRadY
+          );
+          if (hitOther) {
+            setStatusToast(
+              `That mark belongs to another layer ("${layer.title}"). Switch "Drawing on" to it, hide it in the Layers sidebar (eye icon), or Fork it to edit.`
+            );
+            break;
+          }
+        }
+      }
+      return;
+    }
 
     e.preventDefault();
     const snapped = snapToNote
@@ -1311,6 +1416,40 @@ export function ScorePdfPreviewModal({
 
   function handleOverlayPointerMove(e: React.PointerEvent<SVGSVGElement>) {
     const [nx, ny] = getNormalizedCoords(e);
+
+    // 0. Drag-to-erase on active editable layer
+    if (erasingActive) {
+      const hitRadX = 0.018;
+      const hitRadY = 0.018;
+      mutateActivePage(
+        (b) => {
+          const nextMarks = b.marks.filter(
+            (m) =>
+              !(
+                (Math.abs(m.x - nx) <= hitRadX && Math.abs(m.y - ny) <= hitRadY) ||
+                (typeof m.x2 === "number" &&
+                  typeof m.y2 === "number" &&
+                  nx >= Math.min(m.x, m.x2) - 0.01 &&
+                  nx <= Math.max(m.x, m.x2) + 0.01 &&
+                  ny >= Math.min(m.y, m.y2) - 0.015 &&
+                  ny <= Math.max(m.y, m.y2) + 0.015)
+              )
+          );
+          const nextStrokes = b.strokes.filter(
+            (s) =>
+              !s.points.some(
+                ([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY
+              )
+          );
+          if (nextMarks.length === b.marks.length && nextStrokes.length === b.strokes.length) {
+            return b;
+          }
+          return { ...b, marks: nextMarks, strokes: nextStrokes };
+        },
+        { recordHistory: false }
+      );
+      return;
+    }
 
     // 1. Slur apex reshape + top/bottom notehead anchor flip
     if (draggingSlurId) {
@@ -1602,6 +1741,10 @@ export function ScorePdfPreviewModal({
   }
 
   function handleOverlayPointerUp() {
+    if (erasingActive) {
+      setErasingActive(false);
+      return;
+    }
     if (draggingSlurId) {
       setDraggingSlurId(null);
       return;
