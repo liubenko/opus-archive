@@ -16,6 +16,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   GitFork,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import type { ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
 import type {
@@ -704,6 +706,8 @@ export function ScorePdfPreviewModal({
         setTool("eraser");
       } else if (k === "n") {
         setSnapToNote((v) => !v);
+      } else if (k === "l") {
+        setShowSidebar((v) => !v);
       }
     };
 
@@ -2844,10 +2848,19 @@ export function ScorePdfPreviewModal({
           <button
             type="button"
             onClick={() => setShowSidebar((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-800/80 hover:bg-stone-700 text-xs font-medium text-stone-200 cursor-pointer"
+            title={showSidebar ? "Hide Layers panel (L)" : "Show Layers panel (L)"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+              showSidebar
+                ? "bg-amber-950/50 border-amber-700/60 text-[#e3c27d] hover:bg-amber-950/80"
+                : "bg-stone-800/80 border-stone-700 text-stone-200 hover:bg-stone-700"
+            }`}
           >
-            <Layers className="w-3.5 h-3.5 text-[#d4af6a]" />
-            Layers ({visibleLayerIds.size})
+            {showSidebar ? (
+              <PanelLeftClose className="w-3.5 h-3.5 text-[#d4af6a]" />
+            ) : (
+              <PanelLeftOpen className="w-3.5 h-3.5 text-[#d4af6a]" />
+            )}
+            <span>Layers ({visibleLayerIds.size})</span>
           </button>
 
           <div className="min-w-0">
@@ -3035,13 +3048,24 @@ export function ScorePdfPreviewModal({
       )}
 
       {/* Main Split Workspace */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {showSidebar && (
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
+        {showSidebar ? (
           <aside className="w-72 sm:w-80 shrink-0 bg-[#151310] border-r border-stone-800 overflow-y-auto p-4 space-y-5">
             <div className="space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#d4af6a]" />
-                Overlay Alignment
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#d4af6a]" />
+                  Overlay Alignment
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSidebar(false)}
+                  title="Hide panel (L)"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-stone-400 hover:text-stone-100 hover:bg-stone-800 transition-colors cursor-pointer"
+                >
+                  <PanelLeftClose className="w-3.5 h-3.5" />
+                  <span>Hide</span>
+                </button>
               </div>
 
               <div className="rounded-xl bg-stone-900/80 border border-stone-800 p-3 space-y-3 text-xs">
@@ -3247,6 +3271,15 @@ export function ScorePdfPreviewModal({
               </div>
             )}
           </aside>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowSidebar(true)}
+            title="Show Layers & Alignment panel (L)"
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1 pl-1.5 pr-2 py-3 rounded-r-xl bg-[#191613]/95 hover:bg-[#24201b] border border-l-0 border-stone-700/80 text-[11px] font-medium text-[#e3c27d] shadow-xl cursor-pointer transition-colors"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          </button>
         )}
 
         {/* Right Canvas Area */}
