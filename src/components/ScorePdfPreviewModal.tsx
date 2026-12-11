@@ -47,6 +47,11 @@ import {
   type PdfSweepMode,
   type PdfToolMode,
 } from "@/components/ScorePdfToolbar";
+import {
+  NoteHoverPulseReticle,
+  PlacementRipple,
+  QuickGestureRadialHud,
+} from "@/components/QuickGestureRadialHud";
 
 // Minimal pdfjs-dist runtime types so pdfjs-dist is only dynamically imported client-side
 interface PdfViewport {
@@ -366,6 +371,14 @@ export function ScorePdfPreviewModal({
     nx: number;
     ny: number;
     snappedNote: DetectedPdfNote | null;
+  } | null>(null);
+
+  // Brief confirmation ripple whenever a gesture drops a mark
+  const [dropRipple, setDropRipple] = useState<{
+    id: number;
+    leftPct: number;
+    topPct: number;
+    color: string;
   } | null>(null);
 
   // Active Sweep drag (either Flip existing ⊓↔∨ OR Paint alternating ⊓ ∨)
@@ -1910,6 +1923,16 @@ export function ScorePdfPreviewModal({
           scale: 1,
         };
         upsertNoteMark(mark, gestureDrag.snappedNote, res.placement);
+        const rippleId = Date.now();
+        setDropRipple({
+          id: rippleId,
+          leftPct: pos.x * 100,
+          topPct: pos.y * 100,
+          color: res.color,
+        });
+        window.setTimeout(() => {
+          setDropRipple((prev) => (prev?.id === rippleId ? null : prev));
+        }, 360);
       }
       setGestureDrag(null);
       return;
@@ -3290,324 +3313,255 @@ export function ScorePdfPreviewModal({
               </div>
 
               <div
-                className="relative shadow-2xl rounded-sm overflow-hidden bg-white select-none"
+                className="relative select-none"
                 style={{ width: canvasDims.w, height: canvasDims.h }}
               >
-                <canvas
-                  ref={canvasRef}
+                <div
+                  className="relative shadow-2xl rounded-sm overflow-hidden bg-white"
                   style={{ width: canvasDims.w, height: canvasDims.h }}
-                  className="block"
-                />
-
-                <svg
-                  ref={svgRef}
-                  width={canvasDims.w}
-                  height={canvasDims.h}
-                  viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                  onPointerDown={handleOverlayPointerDown}
-                  onPointerMove={handleOverlayPointerMove}
-                  onPointerUp={handleOverlayPointerUp}
-                  onPointerLeave={() => {
-                    if (!gestureDrag && !draftSlur && !draftStroke && !draftSpanner && !sweepState) {
-                      setHoveredSnapNote(null);
-                    }
-                  }}
-                  className="absolute inset-0 touch-none"
-                  style={{
-                    opacity: overlayOpacity,
-                    cursor:
-                      tool === "select"
-                        ? "default"
-                        : tool === "eraser"
-                          ? "not-allowed"
-                          : "crosshair",
-                  }}
                 >
-                  {/* Pass 1 (Bottom): Whiteout Masking Tape — ALWAYS underneath new markings! */}
-                  {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
-                    <g key={`whiteout-${key}`}>
-                      {bucket.marks
-                        .filter((m) => m.type === "whiteout")
-                        .map((mk) => renderMarkSvg(mk, fallback, key))}
-                    </g>
-                  ))}
+                  <canvas
+                    ref={canvasRef}
+                    style={{ width: canvasDims.w, height: canvasDims.h }}
+                    className="block"
+                  />
 
-                  {/* Pass 2 (Foreground): Freehand Strokes & Musical Marks */}
-                  {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
-                    <g key={`fg-${key}`}>
-                      {bucket.strokes.map((st) => renderStrokeSvg(st, key))}
-                      {bucket.marks
-                        .filter((m) => m.type !== "whiteout")
-                        .map((mk) => renderMarkSvg(mk, fallback, key))}
-                    </g>
-                  ))}
-
-                  {/* Magnetic Notehead Hover Reticle */}
-                  {hoveredSnapNote && !gestureDrag && !sweepState && (
-                    <g
-                      transform={`translate(${hoveredSnapNote.x * SVG_W}, ${hoveredSnapNote.y * SVG_H})`}
-                      className="pointer-events-none"
-                    >
-                      <circle
-                        r={12}
-                        fill="rgba(212, 175, 106, 0.22)"
-                        stroke="#9a7432"
-                        strokeWidth={1.8}
-                        strokeDasharray="3 2"
-                      />
-                      <circle r={2.5} fill="#9a7432" />
-                    </g>
-                  )}
-
-                  {/* Active Sweep Trail + Live Counter/Next Badge */}
-                  {sweepState && sweepState.trail.length > 1 && (
-                    <g className="pointer-events-none">
-                      <path
-                        d={sweepState.trail
-                          .map(
-                            ([x, y], i) =>
-                              `${i === 0 ? "M" : "L"} ${(x * SVG_W).toFixed(1)} ${(y * SVG_H).toFixed(1)}`
-                          )
-                          .join(" ")}
-                        fill="none"
-                        stroke={sweepState.mode === "flip" ? "#f59e0b" : "#d4af6a"}
-                        strokeWidth={3.2}
-                        strokeOpacity={0.6}
-                        strokeLinecap="round"
-                        strokeDasharray="6 4"
-                      />
-                      <g
-                        transform={`translate(${sweepState.cursor[0] * SVG_W + 14}, ${sweepState.cursor[1] * SVG_H - 18})`}
-                      >
-                        <rect
-                          x={0}
-                          y={-11}
-                          width={sweepState.mode === "flip" ? 86 : 64}
-                          height={20}
-                          rx={6}
-                          fill="#1a1816"
-                          fillOpacity={0.92}
-                          stroke="#d4af6a"
-                          strokeWidth={1}
-                        />
-                        <text
-                          x={sweepState.mode === "flip" ? 43 : 32}
-                          y={-0.5}
-                          fill="#e3c27d"
-                          fontSize={10.5}
-                          fontWeight={700}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fontFamily="ui-monospace, monospace"
-                        >
-                          {sweepState.mode === "flip"
-                            ? `Flipped: ${sweepState.flippedCount}`
-                            : `Next: ${sweepState.nextBow === "down_bow" ? "⊓" : "∨"}`}
-                        </text>
+                  <svg
+                    ref={svgRef}
+                    width={canvasDims.w}
+                    height={canvasDims.h}
+                    viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                    onPointerDown={handleOverlayPointerDown}
+                    onPointerMove={handleOverlayPointerMove}
+                    onPointerUp={handleOverlayPointerUp}
+                    onPointerLeave={() => {
+                      if (!gestureDrag && !draftSlur && !draftStroke && !draftSpanner && !sweepState) {
+                        setHoveredSnapNote(null);
+                      }
+                    }}
+                    className="absolute inset-0 touch-none"
+                    style={{
+                      opacity: overlayOpacity,
+                      cursor:
+                        tool === "select"
+                          ? "default"
+                          : tool === "eraser"
+                            ? "not-allowed"
+                            : "crosshair",
+                    }}
+                  >
+                    {/* Pass 1 (Bottom): Whiteout Masking Tape — ALWAYS underneath new markings! */}
+                    {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
+                      <g key={`whiteout-${key}`}>
+                        {bucket.marks
+                          .filter((m) => m.type === "whiteout")
+                          .map((mk) => renderMarkSvg(mk, fallback, key))}
                       </g>
-                    </g>
-                  )}
+                    ))}
 
-                  {/* Active Marquee Selection Box */}
-                  {marqueeBox && (
-                    <rect
-                      x={Math.min(marqueeBox.x, marqueeBox.x2) * SVG_W}
-                      y={Math.min(marqueeBox.y, marqueeBox.y2) * SVG_H}
-                      width={Math.abs(marqueeBox.x2 - marqueeBox.x) * SVG_W}
-                      height={Math.abs(marqueeBox.y2 - marqueeBox.y) * SVG_H}
-                      fill="rgba(212, 175, 106, 0.14)"
-                      stroke="#d4af6a"
-                      strokeWidth={1.5}
-                      strokeDasharray="5 3"
-                      className="pointer-events-none"
-                    />
-                  )}
+                    {/* Pass 2 (Foreground): Freehand Strokes & Musical Marks */}
+                    {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
+                      <g key={`fg-${key}`}>
+                        {bucket.strokes.map((st) => renderStrokeSvg(st, key))}
+                        {bucket.marks
+                          .filter((m) => m.type !== "whiteout")
+                          .map((mk) => renderMarkSvg(mk, fallback, key))}
+                      </g>
+                    ))}
 
-                  {/* Active Draft Slur */}
-                  {draftSlur &&
-                    renderMarkSvg(
-                      {
-                        id: "draft-slur",
-                        type: "slur",
-                        x: draftSlur.x,
-                        y: draftSlur.y,
-                        x2: draftSlur.x2,
-                        y2: draftSlur.y2,
-                        curveHeight: -0.022,
-                        color: inkColor,
-                      },
-                      inkColor,
-                      "scratch"
+                    {/* Active Sweep Trail + Live Counter/Next Badge */}
+                    {sweepState && sweepState.trail.length > 1 && (
+                      <g className="pointer-events-none">
+                        <path
+                          d={sweepState.trail
+                            .map(
+                              ([x, y], i) =>
+                                `${i === 0 ? "M" : "L"} ${(x * SVG_W).toFixed(1)} ${(y * SVG_H).toFixed(1)}`
+                            )
+                            .join(" ")}
+                          fill="none"
+                          stroke={sweepState.mode === "flip" ? "#f59e0b" : "#d4af6a"}
+                          strokeWidth={3.2}
+                          strokeOpacity={0.6}
+                          strokeLinecap="round"
+                          strokeDasharray="6 4"
+                        />
+                        <g
+                          transform={`translate(${sweepState.cursor[0] * SVG_W + 14}, ${sweepState.cursor[1] * SVG_H - 18})`}
+                        >
+                          <rect
+                            x={0}
+                            y={-11}
+                            width={sweepState.mode === "flip" ? 86 : 64}
+                            height={20}
+                            rx={6}
+                            fill="#1a1816"
+                            fillOpacity={0.92}
+                            stroke="#d4af6a"
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={sweepState.mode === "flip" ? 43 : 32}
+                            y={-0.5}
+                            fill="#e3c27d"
+                            fontSize={10.5}
+                            fontWeight={700}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontFamily="ui-monospace, monospace"
+                          >
+                            {sweepState.mode === "flip"
+                              ? `Flipped: ${sweepState.flippedCount}`
+                              : `Next: ${sweepState.nextBow === "down_bow" ? "⊓" : "∨"}`}
+                          </text>
+                        </g>
+                      </g>
                     )}
 
-                  {/* Active Draft Spanner / Whiteout / Cut Box */}
-                  {draftSpanner &&
-                    renderMarkSvg(
-                      {
-                        id: "draft-spanner",
-                        type: draftSpanner.type,
-                        x: draftSpanner.x,
-                        y: draftSpanner.y,
-                        x2: draftSpanner.x2,
-                        y2: draftSpanner.y2,
-                        text: draftSpanner.text,
-                        color:
-                          draftSpanner.type === "cut_box"
-                            ? "#b91c1c"
-                            : draftSpanner.type === "string_span"
-                              ? "#1d4ed8"
-                              : inkColor,
-                      },
-                      inkColor,
-                      "scratch"
+                    {/* Active Marquee Selection Box */}
+                    {marqueeBox && (
+                      <rect
+                        x={Math.min(marqueeBox.x, marqueeBox.x2) * SVG_W}
+                        y={Math.min(marqueeBox.y, marqueeBox.y2) * SVG_H}
+                        width={Math.abs(marqueeBox.x2 - marqueeBox.x) * SVG_W}
+                        height={Math.abs(marqueeBox.y2 - marqueeBox.y) * SVG_H}
+                        fill="rgba(212, 175, 106, 0.14)"
+                        stroke="#d4af6a"
+                        strokeWidth={1.5}
+                        strokeDasharray="5 3"
+                        className="pointer-events-none"
+                      />
                     )}
 
-                  {/* Active Draft Freehand Stroke */}
-                  {draftStroke && renderStrokeSvg(draftStroke, "scratch")}
+                    {/* Active Draft Slur */}
+                    {draftSlur &&
+                      renderMarkSvg(
+                        {
+                          id: "draft-slur",
+                          type: "slur",
+                          x: draftSlur.x,
+                          y: draftSlur.y,
+                          x2: draftSlur.x2,
+                          y2: draftSlur.y2,
+                          curveHeight: -0.022,
+                          color: inkColor,
+                        },
+                        inkColor,
+                        "scratch"
+                      )}
 
-                  {/* Live Radial HUD for Quick Gesture */}
-                  {gestureDrag &&
-                    (() => {
-                      const dx = gestureDrag.curClientX - gestureDrag.startClientX;
-                      const dy = gestureDrag.curClientY - gestureDrag.startClientY;
-                      const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                      const gx = gestureDrag.nx * SVG_W;
-                      const gy = gestureDrag.ny * SVG_H;
-                      const targetPos = gp.active
-                        ? computeSnappedPlacement(
-                            gestureDrag.nx,
-                            gestureDrag.ny,
-                            gestureDrag.snappedNote,
-                            gp.placement
-                          )
-                        : null;
+                    {/* Active Draft Spanner / Whiteout / Cut Box */}
+                    {draftSpanner &&
+                      renderMarkSvg(
+                        {
+                          id: "draft-spanner",
+                          type: draftSpanner.type,
+                          x: draftSpanner.x,
+                          y: draftSpanner.y,
+                          x2: draftSpanner.x2,
+                          y2: draftSpanner.y2,
+                          text: draftSpanner.text,
+                          color:
+                            draftSpanner.type === "cut_box"
+                              ? "#b91c1c"
+                              : draftSpanner.type === "string_span"
+                                ? "#1d4ed8"
+                                : inkColor,
+                        },
+                        inkColor,
+                        "scratch"
+                      )}
 
-                      return (
-                        <g className="pointer-events-none">
-                          {targetPos && (
-                            <>
-                              <line
-                                x1={gx}
-                                y1={gy}
-                                x2={targetPos.x * SVG_W}
-                                y2={targetPos.y * SVG_H}
-                                stroke="#9a7432"
-                                strokeWidth={1.3}
-                                strokeDasharray="3 3"
-                              />
-                              <circle
-                                cx={targetPos.x * SVG_W}
-                                cy={targetPos.y * SVG_H}
-                                r={4}
-                                fill={gp.color}
-                                fillOpacity={0.35}
-                                stroke={gp.color}
-                                strokeWidth={1.2}
-                              />
-                            </>
-                          )}
+                    {/* Active Draft Freehand Stroke */}
+                    {draftStroke && renderStrokeSvg(draftStroke, "scratch")}
 
-                          <g transform={`translate(${gx}, ${gy})`}>
-                            <circle
-                              r={24}
-                              fill="rgba(26, 24, 22, 0.08)"
-                              stroke="#9a7432"
-                              strokeWidth={1.4}
+                    {/* Live Ghost Mark Preview at exact snapped landing spot while dragging Quick Gesture */}
+                    {gestureDrag &&
+                      (() => {
+                        const dx = gestureDrag.curClientX - gestureDrag.startClientX;
+                        const dy = gestureDrag.curClientY - gestureDrag.startClientY;
+                        const gp = resolvePdfGesture(gestureProfile, dx, dy);
+                        if (!gp.active) return null;
+                        const targetPos = computeSnappedPlacement(
+                          gestureDrag.nx,
+                          gestureDrag.ny,
+                          gestureDrag.snappedNote,
+                          gp.placement
+                        );
+                        return (
+                          <g className="pointer-events-none" opacity={0.62}>
+                            <line
+                              x1={gestureDrag.nx * SVG_W}
+                              y1={gestureDrag.ny * SVG_H}
+                              x2={targetPos.x * SVG_W}
+                              y2={targetPos.y * SVG_H}
+                              stroke="#d4af6a"
+                              strokeWidth={1.2}
                               strokeDasharray="3 3"
                             />
-                            {!gp.active ? (
-                              <g
-                                fontSize={10.5}
-                                fontWeight={700}
-                                fontFamily="ui-monospace, monospace"
-                                textAnchor="middle"
-                                dominantBaseline="central"
-                              >
-                                <text y={-32} fill="#1d4ed8">
-                                  {gestureProfile === "strings" ? "↑ ∨" : "↑ ✳"}
-                                </text>
-                                <text y={32} fill="#b91c1c">
-                                  {gestureProfile === "strings" ? "↓ ⊓" : "↓ Ped."}
-                                </text>
-                                <text x={38} fill="#1d4ed8">
-                                  {gestureProfile === "strings" ? "→ 1–4" : "→ 1–5"}
-                                </text>
-                                <text x={-38} fill="#7e22ce">
-                                  {gestureProfile === "strings" ? "← ϙ" : "← 1–5"}
-                                </text>
-                              </g>
-                            ) : (
-                              <>
-                                <text
-                                  textAnchor="middle"
-                                  dominantBaseline="central"
-                                  fill={gp.color}
-                                  stroke="#fffdf9"
-                                  strokeWidth={4}
-                                  paintOrder="stroke"
-                                  fontSize={22 * markScale}
-                                  fontWeight={800}
-                                  fontFamily={
-                                    gp.markType === "fingering" || gp.markType === "thumb"
-                                      ? "ui-monospace, monospace"
-                                      : "Georgia, serif"
-                                  }
-                                >
-                                  {gp.symbol}
-                                </text>
-
-                                {gp.fingerIndex && gp.maxFingers && (
-                                  <g
-                                    transform={`translate(${
-                                      gp.direction === "left" ? -gp.maxFingers * 22 - 22 : 24
-                                    }, -12)`}
-                                  >
-                                    <rect
-                                      x={0}
-                                      y={0}
-                                      width={gp.maxFingers * 22 + 8}
-                                      height={24}
-                                      rx={8}
-                                      fill="#1a1816"
-                                      fillOpacity={0.94}
-                                      stroke="#d4af6a"
-                                      strokeWidth={1}
-                                    />
-                                    {Array.from({ length: gp.maxFingers }).map((_, idx) => {
-                                      const num = idx + 1;
-                                      const active = num === gp.fingerIndex;
-                                      return (
-                                        <g key={num} transform={`translate(${4 + idx * 22}, 2)`}>
-                                          <rect
-                                            width={20}
-                                            height={20}
-                                            rx={5}
-                                            fill={active ? "#d4af6a" : "transparent"}
-                                          />
-                                          <text
-                                            x={10}
-                                            y={10.5}
-                                            textAnchor="middle"
-                                            dominantBaseline="central"
-                                            fontSize={11}
-                                            fontWeight={700}
-                                            fontFamily="ui-monospace, monospace"
-                                            fill={active ? "#1a1816" : "#a8a29e"}
-                                          >
-                                            {num}
-                                          </text>
-                                        </g>
-                                      );
-                                    })}
-                                  </g>
-                                )}
-                              </>
+                            {renderMarkSvg(
+                              {
+                                id: "gesture-ghost",
+                                type: gp.markType,
+                                x: targetPos.x,
+                                y: targetPos.y,
+                                text:
+                                  gp.markType === "down_bow" || gp.markType === "up_bow"
+                                    ? undefined
+                                    : gp.symbol,
+                                color: gp.color,
+                                scale: 1,
+                              },
+                              gp.color,
+                              "scratch"
                             )}
                           </g>
-                        </g>
-                      );
-                    })()}
-                </svg>
+                        );
+                      })()}
+                  </svg>
+                </div>
+
+                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle (Zoom-Independent!) */}
+                {hoveredSnapNote && !gestureDrag && !sweepState && (
+                  <NoteHoverPulseReticle
+                    leftPct={hoveredSnapNote.x * 100}
+                    topPct={hoveredSnapNote.y * 100}
+                  />
+                )}
+
+                {/* Golden Placement Confirmation Ripple */}
+                {dropRipple && (
+                  <PlacementRipple
+                    key={dropRipple.id}
+                    leftPct={dropRipple.leftPct}
+                    topPct={dropRipple.topPct}
+                    color={dropRipple.color}
+                  />
+                )}
+
+                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel (Zoom-Independent!) */}
+                {gestureDrag &&
+                  (() => {
+                    const dx = gestureDrag.curClientX - gestureDrag.startClientX;
+                    const dy = gestureDrag.curClientY - gestureDrag.startClientY;
+                    const gp = resolvePdfGesture(gestureProfile, dx, dy);
+                    return (
+                      <QuickGestureRadialHud
+                        leftPct={gestureDrag.nx * 100}
+                        topPct={gestureDrag.ny * 100}
+                        profile={gestureProfile}
+                        direction={gp.direction}
+                        active={gp.active}
+                        dx={dx}
+                        dy={dy}
+                        symbol={gp.symbol}
+                        label={gp.label}
+                        accentColor={gp.color}
+                        fingerIndex={gp.fingerIndex}
+                        maxFingers={gp.maxFingers}
+                      />
+                    );
+                  })()}
               </div>
             </div>
           )}

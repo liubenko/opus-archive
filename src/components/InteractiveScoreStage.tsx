@@ -41,6 +41,10 @@ import {
 import type { Json, MusicTerm } from "@/types/database";
 import { supabase } from "@/lib/supabase";
 import {
+  NoteHoverPulseReticle,
+  QuickGestureRadialHud,
+} from "@/components/QuickGestureRadialHud";
+import {
   CATEGORY_LABELS,
   HIGHLIGHTER_COLORS,
   INK_COLORS,
@@ -3710,47 +3714,6 @@ export function InteractiveScoreStage({
                   );
                 })}
 
-              {/* Pass 6: Magnetic Notehead Target Ring while hovering in Quick Gesture mode */}
-              {editorActive &&
-                activeTool === "gesture" &&
-                !gestureDrag &&
-                hoveredSnapNote && (
-                  <g
-                    transform={`translate(${hoveredSnapNote.svgX}, ${hoveredSnapNote.svgY})`}
-                    className="pointer-events-none"
-                  >
-                    <circle
-                      r={13}
-                      fill="rgba(212, 175, 106, 0.18)"
-                      stroke="#9a7432"
-                      strokeWidth={1.6}
-                      strokeDasharray="3 2"
-                    />
-                    <g transform="translate(0, 22)">
-                      <rect
-                        x={-30}
-                        y={-9}
-                        width={60}
-                        height={17}
-                        rx={5}
-                        fill="#1a1816"
-                        fillOpacity={0.9}
-                      />
-                      <text
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill="#d4af6a"
-                        fontSize={9}
-                        fontWeight={700}
-                        fontFamily="ui-monospace, monospace"
-                      >
-                        {hoveredSnapNote.pitchName} · m.
-                        {hoveredSnapNote.measureNumber}
-                      </text>
-                    </g>
-                  </g>
-                )}
-
               {/* Live preview of Freehand / Highlighter stroke */}
               {activeStrokePoints && activeStrokePoints.length > 0 && (
                 <path
@@ -3780,141 +3743,37 @@ export function InteractiveScoreStage({
                   strokeWidth,
                   activeTool === "slur" ? defaultSlurCurve : undefined
                 )}
-
-              {/* Live Radial HUD for Directional Quick Gesture (Strings & Piano!) */}
-              {gestureDrag && gesturePreview && (
-                <g
-                  transform={`translate(${gestureDrag.svgX}, ${gestureDrag.svgY})`}
-                  className="pointer-events-none"
-                >
-                  {/* Subtle target reticle at initial click point */}
-                  <circle
-                    r={24}
-                    fill="rgba(26, 24, 22, 0.08)"
-                    stroke="#9a7432"
-                    strokeWidth={1.2}
-                    strokeDasharray="3 3"
-                  />
-                  {/* Directional guides when idle */}
-                  {!gesturePreview.active ? (
-                    <g
-                      fontSize={10}
-                      fontWeight={700}
-                      fontFamily="ui-monospace, monospace"
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                    >
-                      <text y={-32} fill="#1d4ed8">
-                        {gestureProfile === "strings" ? "↑ ∨" : "↑ ✳"}
-                      </text>
-                      <text y={32} fill="#b91c1c">
-                        {gestureProfile === "strings" ? "↓ ⊓" : "↓ Ped."}
-                      </text>
-                      <text x={38} fill="#1d4ed8">
-                        {gestureProfile === "strings" ? "→ 1–4" : "→ 1–5"}
-                      </text>
-                      <text x={-38} fill="#7e22ce">
-                        {gestureProfile === "strings" ? "← ϙ" : "← 1–5"}
-                      </text>
-                    </g>
-                  ) : (
-                    <>
-                      {/* Live symbol preview directly on target note */}
-                      <text
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill={gesturePreview.color}
-                        stroke="#fffdf9"
-                        strokeWidth={4}
-                        paintOrder="stroke"
-                        fontSize={22 * markScale}
-                        fontWeight={800}
-                        fontFamily={
-                          gesturePreview.type === "fingering"
-                            ? "ui-monospace, monospace"
-                            : "Georgia, serif"
-                        }
-                      >
-                        {gesturePreview.symbol}
-                      </text>
-
-                      {/* Tactile Finger Stepper Rail when dragging horizontally */}
-                      {gesturePreview.fingerIndex && gesturePreview.maxFingers && (
-                        <g
-                          transform={`translate(${
-                            gesturePreview.direction === "left" ? -96 : 24
-                          }, -14)`}
-                        >
-                          <rect
-                            x={0}
-                            y={0}
-                            width={gesturePreview.maxFingers * 22 + 8}
-                            height={24}
-                            rx={8}
-                            fill="#1a1816"
-                            fillOpacity={0.94}
-                            stroke="#d4af6a"
-                            strokeWidth={1}
-                          />
-                          {Array.from({
-                            length: gesturePreview.maxFingers,
-                          }).map((_, idx) => {
-                            const num = idx + 1;
-                            const active = num === gesturePreview.fingerIndex;
-                            return (
-                              <g
-                                key={num}
-                                transform={`translate(${15 + idx * 22}, 12)`}
-                              >
-                                {active && (
-                                  <circle
-                                    r={9}
-                                    fill={gesturePreview.color}
-                                  />
-                                )}
-                                <text
-                                  textAnchor="middle"
-                                  dominantBaseline="central"
-                                  fontSize={11}
-                                  fontWeight={700}
-                                  fill={active ? "#ffffff" : "#a8a29e"}
-                                  fontFamily="ui-monospace, monospace"
-                                >
-                                  {num}
-                                </text>
-                              </g>
-                            );
-                          })}
-                        </g>
-                      )}
-
-                      {/* Compact action pill label */}
-                      <g transform="translate(0, -34)">
-                        <rect
-                          x={-48}
-                          y={-10}
-                          width={96}
-                          height={20}
-                          rx={6}
-                          fill="#1a1816"
-                          fillOpacity={0.92}
-                        />
-                        <text
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fill="#f3efe6"
-                          fontSize={9.5}
-                          fontWeight={600}
-                          fontFamily="system-ui, sans-serif"
-                        >
-                          {gesturePreview.label}
-                        </text>
-                      </g>
-                    </>
-                  )}
-                </g>
-              )}
             </svg>
+
+            {/* Animated Golden Hover Pulse Reticle (Quick Gesture mode — Excerpts Studio) */}
+            {editorActive &&
+              activeTool === "gesture" &&
+              !gestureDrag &&
+              hoveredSnapNote && (
+                <NoteHoverPulseReticle
+                  leftPct={(hoveredSnapNote.svgX / Math.max(1, vbW)) * 100}
+                  topPct={(hoveredSnapNote.svgY / Math.max(1, vbH)) * 100}
+                  badgeText={`${hoveredSnapNote.pitchName} · m.${hoveredSnapNote.measureNumber}`}
+                />
+              )}
+
+            {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel (Excerpts Studio) */}
+            {gestureDrag && gesturePreview && (
+              <QuickGestureRadialHud
+                leftPct={(gestureDrag.svgX / Math.max(1, vbW)) * 100}
+                topPct={(gestureDrag.svgY / Math.max(1, vbH)) * 100}
+                profile={gestureProfile}
+                direction={gesturePreview.direction}
+                active={gesturePreview.active}
+                dx={gestureDrag.curClientX - gestureDrag.startClientX}
+                dy={gestureDrag.curClientY - gestureDrag.startClientY}
+                symbol={gesturePreview.symbol}
+                label={gesturePreview.label}
+                accentColor={gesturePreview.color}
+                fingerIndex={gesturePreview.fingerIndex}
+                maxFingers={gesturePreview.maxFingers}
+              />
+            )}
 
             {/* Floating Ghost Fingering Rationale Tooltip */}
             {showFingerSuggestions &&
