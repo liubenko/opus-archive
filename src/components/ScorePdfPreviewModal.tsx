@@ -299,6 +299,11 @@ export function ScorePdfPreviewModal({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageOffset, setPageOffset] = useState(0);
   const [zoom, setZoom] = useState(1.1);
+  const [renderedZoom, setRenderedZoom] = useState(1.1);
+  const [basePageSize, setBasePageSize] = useState<{ w: number; h: number }>({
+    w: 760,
+    h: 1074,
+  });
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [canvasDims, setCanvasDims] = useState<{ w: number; h: number }>({
@@ -413,7 +418,10 @@ export function ScorePdfPreviewModal({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const pdfDocRef = useRef<PdfDocumentProxy | null>(null);
 
@@ -638,6 +646,21 @@ export function ScorePdfPreviewModal({
       if (meta && k === "d" && selectedMarkIds.size > 0) {
         e.preventDefault();
         handleDuplicateSelected();
+        return;
+      }
+      if (meta && (k === "=" || k === "+")) {
+        e.preventDefault();
+        setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))));
+        return;
+      }
+      if (meta && k === "-") {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.5, Number((z / 1.15).toFixed(3))));
+        return;
+      }
+      if (meta && k === "0") {
+        e.preventDefault();
+        setZoom(1.1);
         return;
       }
       if ((e.key === "Backspace" || e.key === "Delete") && selectedMarkIds.size > 0) {
@@ -868,6 +891,83 @@ export function ScorePdfPreviewModal({
     };
   }, []);
 
+  // Instant CSS dimensions during active pinch-to-zoom, plus 70ms debounced high-DPI canvas re-render
+  useEffect(() => {
+    setCanvasDims({
+      w: Math.max(120, Math.round(basePageSize.w * zoom)),
+      h: Math.max(120, Math.round(basePageSize.h * zoom)),
+    });
+    const timer = window.setTimeout(() => {
+      setRenderedZoom(zoom);
+    }, 70);
+    return () => window.clearTimeout(timer);
+  }, [zoom, basePageSize]);
+
+  // Smooth macOS trackpad pinch-to-zoom (Ctrl+wheel) & Safari gesture events with focal-point preservation
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!isOpen || !container) return;
+
+    const applyZoomAroundClientPoint = (nextZoomRaw: number, clientX: number, clientY: number) => {
+      const prevZoom = zoomRef.current;
+      const nextZoom = Math.max(0.5, Math.min(3.0, Number(nextZoomRaw.toFixed(3))));
+      if (Math.abs(nextZoom - prevZoom) < 0.002) return;
+
+      const rect = container.getBoundingClientRect();
+      const relX = clientX - rect.left;
+      const relY = clientY - rect.top;
+      const contentX = container.scrollLeft + relX;
+      const contentY = container.scrollTop + relY;
+      const ratio = nextZoom / prevZoom;
+
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+
+      requestAnimationFrame(() => {
+        container.scrollLeft = Math.max(0, contentX * ratio - relX);
+        container.scrollTop = Math.max(0, contentY * ratio - relY);
+      });
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      // macOS / Windows trackpad pinch sends wheel events with ctrlKey = true
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      // Clamp extreme deltas from mouse wheels so zoom stays smooth and controlled
+      const clampedDelta = Math.max(-60, Math.min(60, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0065);
+      applyZoomAroundClientPoint(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+
+    // Safari macOS / iPadOS native pinch gesture events
+    let gestureBaseZoom = zoomRef.current;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureBaseZoom = zoomRef.current;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
+      if (typeof ge.scale === "number" && ge.scale > 0) {
+        const rect = container.getBoundingClientRect();
+        applyZoomAroundClientPoint(
+          gestureBaseZoom * ge.scale,
+          ge.clientX ?? rect.left + rect.width / 2,
+          ge.clientY ?? rect.top + rect.height / 2
+        );
+      }
+    };
+
+    container.addEventListener("wheel", onWheel, { passive: false });
+    container.addEventListener("gesturestart", onGestureStart, { passive: false });
+    container.addEventListener("gesturechange", onGestureChange, { passive: false });
+    return () => {
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("gesturestart", onGestureStart);
+      container.removeEventListener("gesturechange", onGestureChange);
+    };
+  }, [isOpen, pdfDoc]);
+
   // Render active PDF page onto high-DPI canvas & run notehead detection once per page
   useEffect(() => {
     if (
@@ -894,18 +994,20 @@ export function ScorePdfPreviewModal({
         if (cancelled || !canvasRef.current) return;
 
         const baseVp = page.getViewport({ scale: 1 });
-        const cssScale = (760 / Math.max(1, baseVp.width)) * zoom;
-        const cssViewport = page.getViewport({ scale: cssScale });
+        const normScale = 760 / Math.max(1, baseVp.width);
+        const normW = Math.round(baseVp.width * normScale);
+        const normH = Math.round(baseVp.height * normScale);
+        setBasePageSize((prev) =>
+          prev.w === normW && prev.h === normH ? prev : { w: normW, h: normH }
+        );
+
+        const cssScale = normScale * renderedZoom;
         const dpr = Math.min(2.5, window.devicePixelRatio || 1);
         const renderViewport = page.getViewport({ scale: cssScale * dpr });
 
         const canvas = canvasRef.current;
         canvas.width = Math.floor(renderViewport.width);
         canvas.height = Math.floor(renderViewport.height);
-        setCanvasDims({
-          w: Math.floor(cssViewport.width),
-          h: Math.floor(cssViewport.height),
-        });
 
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
@@ -943,7 +1045,7 @@ export function ScorePdfPreviewModal({
         renderTaskRef.current = null;
       }
     };
-  }, [pdfDoc, currentPage, numPages, zoom, loadingPdf]);
+  }, [pdfDoc, currentPage, numPages, renderedZoom, loadingPdf]);
 
   // Active page affine transform (if Tier 2 matched cropped ink_box)
   const activeTransform = useMemo(() => {
@@ -2792,7 +2894,7 @@ export function ScorePdfPreviewModal({
               <div className="inline-flex items-center rounded-lg border border-stone-700 bg-stone-900 overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
                   className="px-2 py-1.5 hover:bg-stone-800 cursor-pointer"
                   aria-label="Zoom out"
                 >
@@ -2803,7 +2905,7 @@ export function ScorePdfPreviewModal({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+                  onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))))}
                   className="px-2 py-1.5 hover:bg-stone-800 cursor-pointer"
                   aria-label="Zoom in"
                 >
@@ -3126,6 +3228,7 @@ export function ScorePdfPreviewModal({
 
         {/* Right Canvas Area */}
         <div
+          ref={scrollContainerRef}
           className="flex-1 overflow-auto bg-[#0b0a09] flex flex-col items-center p-4 sm:p-6"
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
