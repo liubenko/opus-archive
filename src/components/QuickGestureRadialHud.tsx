@@ -19,6 +19,8 @@ export interface QuickGestureRadialHudProps {
   accentColor: string;
   fingerIndex?: number;
   maxFingers?: number;
+  /** Optional recognized pitch label of the snapped notehead (e.g. "E♭3", "B♮3") */
+  notePitch?: string;
 }
 
 const CX = 76;
@@ -122,6 +124,7 @@ export function QuickGestureRadialHud({
   accentColor,
   fingerIndex,
   maxFingers,
+  notePitch,
 }: QuickGestureRadialHudProps) {
   // Clamp live elastic joystick tether cleanly inside the wheel radius
   const dist = Math.hypot(dx, dy);
@@ -379,6 +382,11 @@ export function QuickGestureRadialHud({
             backdropFilter: "blur(8px)",
           }}
         >
+          {notePitch && (
+            <span className="font-mono text-[10.5px] font-extrabold text-[#e3c27d] pr-1.5 border-r border-stone-700/80">
+              {notePitch}
+            </span>
+          )}
           {active && (
             <span
               className="w-2 h-2 rounded-full shrink-0"

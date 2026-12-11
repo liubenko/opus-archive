@@ -22,6 +22,12 @@ export interface DetectedPdfStaff {
   /** Normalized 0..1 horizontal span of the staff */
   xStart: number;
   xEnd: number;
+  /** Normalized 0..1 X positions of detected vertical barlines on this staff */
+  barlines?: number[];
+  /** Visually inferred clef at the start of this staff */
+  detectedClef?: "bass" | "tenor" | "alto" | "treble";
+  /** Confidence (0..1) of the visual clef classification */
+  clefConfidence?: number;
 }
 
 export interface DetectedPdfNote {
@@ -41,6 +47,10 @@ export interface DetectedPdfNote {
   /** Approximate half-steps on staff from bottom line (0 = line 1, 8 = line 5) */
   staffSlot: number;
   kind?: "solid" | "hollow" | "cue";
+  /** Visually detected in-measure accidental immediately left of the notehead */
+  detectedAccidental?: "sharp" | "flat" | "natural";
+  /** Confidence (0..1) of the visual accidental classification */
+  accidentalConfidence?: number;
 }
 
 export interface PageNotationMap {
@@ -558,10 +568,263 @@ export function analyzeInkBuffer(
     }
   }
 
+  // ------------------------------------------------------------------
+  // Pass 5: Detect Barlines & Staff-Start Clefs per Staff
+  // ------------------------------------------------------------------
+  const barlinesPxByStaff: number[][] = [];
+  for (let si = 0; si < stavesPx.length; si++) {
+    const st = stavesPx[si];
+    const sp = st.staffSpace;
+    const spanH = Math.max(1, st.bottomY - st.topY + 1);
+    const maxBarWidth = Math.max(4, Math.round(sp * 0.48));
+    const barXs: number[] = [];
+
+    let x = Math.max(0, Math.round(st.xStart + sp * 2.2));
+    const xMax = Math.min(W - 2, Math.round(st.xEnd - sp * 0.3));
+    while (x <= xMax) {
+      let colInk = 0;
+      for (let y = st.topY; y <= st.bottomY; y++) {
+        colInk += rawInk[y * W + x];
+      }
+      if (colInk / spanH >= 0.86) {
+        let xEndRun = x;
+        while (xEndRun + 1 <= xMax && xEndRun - x < maxBarWidth + 2) {
+          let nextInk = 0;
+          for (let y = st.topY; y <= st.bottomY; y++) {
+            nextInk += rawInk[y * W + (xEndRun + 1)];
+          }
+          if (nextInk / spanH >= 0.82) xEndRun++;
+          else break;
+        }
+        const width = xEndRun - x + 1;
+        if (width <= maxBarWidth) {
+          // Verify clear paper on at least one side in staff spaces (reject solid blocks)
+          const leftSide = Math.max(0, x - 2);
+          const rightSide = Math.min(W - 1, xEndRun + 2);
+          let leftSpaceInk = 0;
+          let rightSpaceInk = 0;
+          const probeYs = [
+            Math.round(st.topY + sp * 0.5),
+            Math.round(st.topY + sp * 1.5),
+            Math.round(st.topY + sp * 2.5),
+            Math.round(st.topY + sp * 3.5),
+          ];
+          for (const py of probeYs) {
+            if (py >= 0 && py < H) {
+              leftSpaceInk += cleanInk[py * W + leftSide];
+              rightSpaceInk += cleanInk[py * W + rightSide];
+            }
+          }
+          if (leftSpaceInk <= 2 || rightSpaceInk <= 2) {
+            barXs.push((x + xEndRun) * 0.5);
+            x = xEndRun + Math.max(4, Math.round(sp * 1.1));
+            continue;
+          }
+        }
+        x = xEndRun + 1;
+        continue;
+      }
+      x++;
+    }
+
+    barlinesPxByStaff.push(barXs);
+    staves[si].barlines = barXs.map((bx) => Number((bx / W).toFixed(5)));
+
+    // Visual Clef Heuristic at left start of staff
+    const cx0 = st.xStart + sp * 0.12;
+    const cx1 = Math.min(st.xEnd, st.xStart + sp * 3.15);
+    const aboveStaff = rectDensity(cx0, st.topY - sp * 1.85, cx1, st.topY - sp * 0.28);
+    const belowStaff = rectDensity(cx0, st.bottomY + sp * 0.28, cx1, st.bottomY + sp * 1.75);
+    const upperHalf = rectDensity(cx0, st.topY, cx1, st.topY + sp * 2.15);
+    const lowerHalf = rectDensity(cx0, st.topY + sp * 2.15, cx1, st.bottomY);
+    const leftBar = rectDensity(cx0, st.topY + sp * 0.1, cx0 + sp * 0.95, st.bottomY - sp * 0.1);
+
+    if (aboveStaff >= 0.08 && belowStaff >= 0.07) {
+      staves[si].detectedClef = "treble";
+      staves[si].clefConfidence = 0.85;
+    } else if (
+      aboveStaff < 0.06 &&
+      belowStaff < 0.06 &&
+      upperHalf >= 0.15 &&
+      upperHalf > lowerHalf * 1.45
+    ) {
+      staves[si].detectedClef = "bass";
+      staves[si].clefConfidence = 0.82;
+    } else if (
+      aboveStaff < 0.05 &&
+      belowStaff < 0.05 &&
+      leftBar >= 0.34 &&
+      upperHalf >= 0.15 &&
+      lowerHalf >= 0.15 &&
+      Math.abs(upperHalf - lowerHalf) < 0.14
+    ) {
+      const pinchLine4 = rectDensity(
+        cx0 + sp * 1.0,
+        st.topY + sp * 0.65,
+        cx1,
+        st.topY + sp * 1.35
+      );
+      const pinchLine3 = rectDensity(
+        cx0 + sp * 1.0,
+        st.topY + sp * 1.65,
+        cx1,
+        st.topY + sp * 2.35
+      );
+      if (pinchLine4 < pinchLine3 * 0.85) {
+        staves[si].detectedClef = "tenor";
+        staves[si].clefConfidence = 0.74;
+      } else {
+        staves[si].detectedClef = "alto";
+        staves[si].clefConfidence = 0.72;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Pass 6: Local In-Measure Accidental Detection (♯, ♭, ♮) Left of Noteheads
+  // ------------------------------------------------------------------
+  const falseCueIds = new Set<string>();
+
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    if (n.kind === "cue") continue;
+    const st = stavesPx[n.staffIndex];
+    if (!st) continue;
+    const sp = st.staffSpace;
+    const cx = n.x * W;
+    const cy = n.y * H;
+
+    // Skip clef/key-signature zone at the very start of the staff
+    if (cx < st.xStart + sp * 3.4) continue;
+
+    let ax0 = Math.max(0, Math.round(cx - sp * 2.45));
+    const ax1 = Math.max(ax0 + 2, Math.round(cx - sp * 0.88));
+    const ay0 = Math.max(0, Math.round(cy - sp * 1.85));
+    const ay1 = Math.min(H - 1, Math.round(cy + sp * 1.75));
+
+    // Clip left edge past any barline sitting in the search window
+    const barXs = barlinesPxByStaff[n.staffIndex] ?? [];
+    for (const bx of barXs) {
+      if (bx >= ax0 - 2 && bx <= ax1) {
+        ax0 = Math.min(ax1 - 2, Math.round(bx + Math.max(2, sp * 0.28)));
+      }
+    }
+    if (ax1 - ax0 < Math.max(3, sp * 0.42)) continue;
+
+    // Guard: skip if another REAL (solid/hollow) notehead sits inside or overlaps this left strip
+    let blockedByPrevNote = false;
+    for (let j = 0; j < notes.length; j++) {
+      if (j === i || notes[j].staffIndex !== n.staffIndex || notes[j].kind === "cue") continue;
+      const ox = notes[j].x * W;
+      const oy = notes[j].y * H;
+      if (ox >= ax0 - sp * 0.55 && ox <= cx - sp * 0.35 && Math.abs(oy - cy) <= sp * 2.1) {
+        blockedByPrevNote = true;
+        break;
+      }
+    }
+    if (blockedByPrevNote) continue;
+
+    // Find tight ink bounding box inside [ax0..ax1, ay0..ay1]
+    let minX = ax1;
+    let maxX = ax0;
+    let minY = ay1;
+    let maxY = ay0;
+    let inkCount = 0;
+    for (let y = ay0; y <= ay1; y++) {
+      const off = y * W;
+      for (let x = ax0; x <= ax1; x++) {
+        if (cleanInk[off + x]) {
+          inkCount++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    if (
+      inkCount < Math.max(8, sp * sp * 0.28) ||
+      bw < sp * 0.45 ||
+      bw > sp * 1.55 ||
+      bh < sp * 1.3 ||
+      bh > sp * 3.5
+    ) {
+      continue;
+    }
+
+    // Accidental MUST have a solid core/belly right at the notehead's Y height (rejects stems/fermatas!)
+    const centerBandD = rectDensity(minX, cy - sp * 0.5, maxX + 1, cy + sp * 0.5);
+    if (centerBandD < 0.22) continue;
+
+    // Reject a bare thin vertical line/stem (accidentals have real horizontal width in both halves)
+    const midX = (minX + maxX) * 0.5;
+    const centerLeft = rectDensity(minX, cy - sp * 0.5, midX, cy + sp * 0.5);
+    const centerRight = rectDensity(midX, cy - sp * 0.5, maxX + 1, cy + sp * 0.5);
+    if (centerLeft < 0.14 || centerRight < 0.14) continue;
+
+    const topExt = cy - minY;
+    const botExt = maxY - cy;
+
+    // Quadrant densities relative to the glyph's horizontal midpoint & notehead center Y
+    const topLeft = rectDensity(minX, Math.max(ay0, cy - sp * 1.75), midX, cy - sp * 0.25);
+    const topRight = rectDensity(midX, Math.max(ay0, cy - sp * 1.75), maxX + 1, cy - sp * 0.25);
+    const botLeft = rectDensity(minX, cy + sp * 0.25, midX, Math.min(ay1 + 1, cy + sp * 1.65));
+    const botRight = rectDensity(midX, cy + sp * 0.25, maxX + 1, Math.min(ay1 + 1, cy + sp * 1.65));
+
+    if (
+      topExt >= sp * 0.8 &&
+      botExt <= sp * 0.72 &&
+      topLeft >= 0.14 &&
+      topLeft > topRight * 1.35 &&
+      topLeft > botRight * 1.45
+    ) {
+      n.detectedAccidental = "flat";
+      n.accidentalConfidence = 0.78;
+    } else if (
+      topLeft >= 0.14 &&
+      botRight >= 0.14 &&
+      topLeft > topRight * 1.35 &&
+      botRight > botLeft * 1.35 &&
+      topExt >= sp * 0.65 &&
+      botExt >= sp * 0.58
+    ) {
+      n.detectedAccidental = "natural";
+      n.accidentalConfidence = 0.82;
+    } else if (
+      topExt >= sp * 0.7 &&
+      botExt >= sp * 0.7 &&
+      topLeft >= 0.12 &&
+      topRight >= 0.12 &&
+      botLeft >= 0.12 &&
+      botRight >= 0.12
+    ) {
+      n.detectedAccidental = "sharp";
+      n.accidentalConfidence = 0.76;
+    }
+
+    if (n.detectedAccidental) {
+      // Remove any spurious cue-note false positive sitting inside this accidental glyph!
+      for (let j = 0; j < notes.length; j++) {
+        if (notes[j].kind !== "cue" || notes[j].staffIndex !== n.staffIndex) continue;
+        const ox = notes[j].x * W;
+        const oy = notes[j].y * H;
+        if (ox >= minX - 4 && ox <= maxX + 4 && oy >= minY - 4 && oy <= maxY + 4) {
+          falseCueIds.add(notes[j].id);
+        }
+      }
+    }
+  }
+
+  const finalNotes =
+    falseCueIds.size > 0 ? notes.filter((n) => !falseCueIds.has(n.id)) : notes;
+
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
   return {
     staves,
-    notes,
+    notes: finalNotes,
     analysisMs: Math.round(now - t0),
   };
 }

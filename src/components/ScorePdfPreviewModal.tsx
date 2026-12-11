@@ -18,8 +18,12 @@ import {
   GitFork,
   PanelLeftClose,
   PanelLeftOpen,
+  Wand2,
+  Check,
+  Brain,
 } from "lucide-react";
-import type { ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
+import { supabase } from "@/lib/supabase";
+import type { Json, ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
 import type {
   OverlayMark,
   OverlayMarkType,
@@ -39,6 +43,29 @@ import {
   type DetectedPdfNote,
   type PageNotationMap,
 } from "@/lib/pdf-note-snap";
+import {
+  CLEF_META,
+  KEY_SIGNATURE_OPTIONS,
+  buildCelloSolverInputFromPdfNotes,
+  formatKeyBadge,
+  inferDefaultClef,
+  parseWorkKeySignature,
+  playSubtlePitchPreview,
+  resolvePagePitches,
+  type PdfClefType,
+  type StaffMusicContext,
+} from "@/lib/pdf-pitch-recognition";
+import {
+  CELLO_STYLE_PRESETS,
+  DEFAULT_CELLO_WEIGHTS,
+  learnCelloProfileFromAnnotations,
+  parseCelloWeights,
+  solveCelloFingerings,
+  type CelloFingeringSuggestion,
+  type CelloFingeringWeights,
+  type CelloStylePresetId,
+} from "@/lib/cello-fingering";
+import type { ScoreAnnotation } from "@/lib/excerpts";
 import {
   SCORE_STAMP_PRESETS,
   type ScoreStampPreset,
@@ -94,6 +121,7 @@ interface ScorePdfPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   workId: number;
+  workKeySignature?: string | null;
   initialFile?: File | null;
   layers: PreviewLayerItem[];
   scoreFiles: ScoreFile[];
@@ -293,6 +321,7 @@ export function ScorePdfPreviewModal({
   isOpen,
   onClose,
   workId,
+  workKeySignature,
   initialFile,
   layers,
   scoreFiles,
@@ -363,6 +392,35 @@ export function ScorePdfPreviewModal({
   // Per-page detected staves & noteheads
   const [notationByPage, setNotationByPage] = useState<Record<number, PageNotationMap>>({});
   const [hoveredSnapNote, setHoveredSnapNote] = useState<DetectedPdfNote | null>(null);
+
+  // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides
+  const [staffOverridesByPage, setStaffOverridesByPage] = useState<
+    Record<number, Record<number, Partial<StaffMusicContext>>>
+  >({});
+  const [editingStaffChip, setEditingStaffChip] = useState<number | null>(null);
+  const [applyStaffBelow, setApplyStaffBelow] = useState(true);
+  const [audioPitchPreview, setAudioPitchPreview] = useState(false);
+
+  // Algorithmic Cello Fingering Suggestions (Adaptive Profile + Passage / Whole-Page Ghost Previews)
+  const [showWholePageSuggestions, setShowWholePageSuggestions] = useState(false);
+  const [suggestedNoteIdsByPage, setSuggestedNoteIdsByPage] = useState<
+    Record<number, Set<string>>
+  >({});
+  const [suggestDragBox, setSuggestDragBox] = useState<{
+    x: number;
+    y: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [hoveredGhostId, setHoveredGhostId] = useState<string | null>(null);
+  const [celloPreset, setCelloPreset] = useState<CelloStylePresetId>("orchestral");
+  const [celloWeights, setCelloWeights] = useState<CelloFingeringWeights>({
+    ...DEFAULT_CELLO_WEIGHTS,
+  });
+  const [learnedWeights, setLearnedWeights] = useState<CelloFingeringWeights>({
+    ...DEFAULT_CELLO_WEIGHTS,
+  });
+  const [learnedSamplesCount, setLearnedSamplesCount] = useState(0);
 
   // Active Quick Gesture drag
   const [gestureDrag, setGestureDrag] = useState<{
@@ -450,6 +508,203 @@ export function ScorePdfPreviewModal({
   const pageAspect = canvasDims.w / Math.max(1, canvasDims.h);
   const SVG_W = 1000;
   const SVG_H = Math.round(SVG_W / Math.max(0.4, pageAspect));
+
+  // Load adaptive Cello fingering profile (shared with Orchestral Excerpts Studio!)
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    try {
+      const saved = window.localStorage.getItem("opus_cello_fingering_profile_v1");
+      if (saved) {
+        const parsed = JSON.parse(saved) as { weights?: unknown; samplesCount?: number };
+        const w = parseCelloWeights(parsed.weights);
+        setLearnedWeights(w);
+        if (typeof parsed.samplesCount === "number" && parsed.samplesCount > 0) {
+          setLearnedSamplesCount(parsed.samplesCount);
+          setCelloWeights(w);
+          setCelloPreset("learned");
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    if (userId) {
+      supabase
+        .from("user_fingering_profiles")
+        .select("weights, samples_count")
+        .eq("user_id", userId)
+        .eq("instrument_slug", "cello")
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!active || !data) return;
+          const w = parseCelloWeights(data.weights);
+          setLearnedWeights(w);
+          setLearnedSamplesCount(data.samples_count ?? 0);
+          if ((data.samples_count ?? 0) > 0) {
+            setCelloWeights(w);
+            setCelloPreset("learned");
+          }
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [isOpen, userId]);
+
+  const persistLearnedCelloProfile = useCallback(
+    async (weights: CelloFingeringWeights, samplesCount: number) => {
+      try {
+        window.localStorage.setItem(
+          "opus_cello_fingering_profile_v1",
+          JSON.stringify({ weights, samplesCount })
+        );
+      } catch {
+        // ignore
+      }
+      if (userId) {
+        await supabase.from("user_fingering_profiles").upsert(
+          {
+            user_id: userId,
+            instrument_slug: "cello",
+            weights: weights as unknown as Json,
+            samples_count: samplesCount,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,instrument_slug" }
+        );
+      }
+    },
+    [userId]
+  );
+
+  const handleSelectCelloPreset = useCallback(
+    (preset: CelloStylePresetId) => {
+      setCelloPreset(preset);
+      if (preset === "learned") {
+        setCelloWeights(learnedWeights);
+      } else {
+        setCelloWeights(CELLO_STYLE_PRESETS[preset].weights);
+      }
+    },
+    [learnedWeights]
+  );
+
+  // Close open staff chip menu when switching pages
+  useEffect(() => {
+    setEditingStaffChip(null);
+    setHoveredGhostId(null);
+  }, [currentPage]);
+
+  // Seed default key signature from Opus Archive work metadata + clef from part/filename
+  const defaultKeyFifths = useMemo(
+    () => parseWorkKeySignature(workKeySignature),
+    [workKeySignature]
+  );
+  const defaultClef = useMemo(
+    () =>
+      inferDefaultClef(
+        matchStatus?.scoreFile?.instrument_group ?? matchStatus?.scoreFile?.part_name,
+        pdfFile?.name
+      ),
+    [matchStatus, pdfFile]
+  );
+
+  // Flattened visible marks on the current canonical page (used for cautionary accidentals, slurs & pinned fingerings)
+  const allVisiblePageMarks = useMemo(() => {
+    const out: OverlayMark[] = [];
+    for (const layer of layers) {
+      if (!visibleLayerIds.has(layer.id)) continue;
+      const b = layerPagesById[layer.id]?.[canonicalPage];
+      if (b) out.push(...b.marks);
+    }
+    const sb = scratchPages[canonicalPage];
+    if (sb) out.push(...sb.marks);
+    return out;
+  }, [layers, visibleLayerIds, layerPagesById, scratchPages, canonicalPage]);
+
+  // Local OMR pitch resolution for every detected notehead on the current page
+  const { staffContexts, pitchesByNoteId } = useMemo(
+    () =>
+      resolvePagePitches(
+        currentNotation,
+        defaultClef,
+        defaultKeyFifths,
+        staffOverridesByPage[currentPage] ?? {},
+        allVisiblePageMarks
+      ),
+    [
+      currentNotation,
+      defaultClef,
+      defaultKeyFifths,
+      staffOverridesByPage,
+      currentPage,
+      allVisiblePageMarks,
+    ]
+  );
+
+  // Optional subtle Web Audio pitch preview when hovering a newly recognized notehead
+  useEffect(() => {
+    if (!audioPitchPreview || !hoveredSnapNote || gestureDrag || sweepState) return;
+    const pitch = pitchesByNoteId[hoveredSnapNote.id];
+    if (pitch) {
+      playSubtlePitchPreview(pitch.midi);
+    }
+  }, [audioPitchPreview, hoveredSnapNote, gestureDrag, sweepState, pitchesByNoteId]);
+
+  const handleUpdateStaffMusic = useCallback(
+    (staffIndex: number, patch: Partial<StaffMusicContext>) => {
+      setStaffOverridesByPage((prev) => {
+        const pageMap = { ...(prev[currentPage] ?? {}) };
+        const totalStaves = currentNotation?.staves.length ?? staffIndex + 1;
+        const endIdx = applyStaffBelow ? totalStaves - 1 : staffIndex;
+        for (let si = staffIndex; si <= endIdx; si++) {
+          pageMap[si] = { ...(pageMap[si] ?? {}), ...patch };
+        }
+        return { ...prev, [currentPage]: pageMap };
+      });
+    },
+    [currentPage, currentNotation, applyStaffBelow]
+  );
+
+  const handleSuggestStaff = useCallback(
+    (staffIndex: number) => {
+      if (!currentNotation) return;
+      const staffNoteIds = currentNotation.notes
+        .filter((n) => n.staffIndex === staffIndex && n.kind !== "cue")
+        .map((n) => n.id);
+      if (staffNoteIds.length === 0) return;
+
+      setShowWholePageSuggestions(false);
+      setSuggestedNoteIdsByPage((prev) => {
+        const existing = prev[currentPage];
+        const alreadyExact =
+          existing &&
+          existing.size === staffNoteIds.length &&
+          staffNoteIds.every((id) => existing.has(id));
+        const next = { ...prev };
+        if (alreadyExact) {
+          delete next[currentPage];
+        } else {
+          next[currentPage] = new Set(staffNoteIds);
+        }
+        return next;
+      });
+      setEditingStaffChip(null);
+    },
+    [currentNotation, currentPage]
+  );
+
+  const handleClearSuggestions = useCallback(() => {
+    setShowWholePageSuggestions(false);
+    setSuggestedNoteIdsByPage((prev) => {
+      if (!prev[currentPage]) return prev;
+      const next = { ...prev };
+      delete next[currentPage];
+      return next;
+    });
+    setHoveredGhostId(null);
+  }, [currentPage]);
 
   const getActiveBucket = useCallback(
     (layerKey: number | "scratch", page: number): PageDataBucket => {
@@ -636,6 +891,14 @@ export function ScorePdfPreviewModal({
         document.activeElement?.tagName === "SELECT";
 
       if (e.key === "Escape") {
+        if (editingStaffChip !== null) {
+          setEditingStaffChip(null);
+          return;
+        }
+        if (suggestDragBox) {
+          setSuggestDragBox(null);
+          return;
+        }
         if (selectedMarkIds.size > 0) {
           setSelectedMarkIds(new Set());
           return;
@@ -708,6 +971,10 @@ export function ScorePdfPreviewModal({
         setSnapToNote((v) => !v);
       } else if (k === "l") {
         setShowSidebar((v) => !v);
+      } else if (k === "f") {
+        setShowWholePageSuggestions((v) => !v);
+      } else if (k === "a") {
+        setAudioPitchPreview((v) => !v);
       }
     };
 
@@ -721,6 +988,8 @@ export function ScorePdfPreviewModal({
     onClose,
     numPages,
     selectedMarkIds,
+    editingStaffChip,
+    suggestDragBox,
     handleUndo,
     handleRedo,
     handleDuplicateSelected,
@@ -786,6 +1055,10 @@ export function ScorePdfPreviewModal({
       setMatchStatus(null);
       setComputedFingerprints([]);
       setNotationByPage({});
+      setStaffOverridesByPage({});
+      setSuggestedNoteIdsByPage({});
+      setEditingStaffChip(null);
+      setHoveredGhostId(null);
       setHoveredSnapNote(null);
       setSelectedMarkIds(new Set());
 
@@ -1282,9 +1555,219 @@ export function ScorePdfPreviewModal({
     ]
   );
 
+  // ---- Algorithmic Cello Fingering Suggestions (Per-Staff / Passage / Whole-Page Viterbi DP) ----
+  const activeGhostSuggestions = useMemo(() => {
+    const pageSet = suggestedNoteIdsByPage[currentPage];
+    if (!currentNotation || (!showWholePageSuggestions && (!pageSet || pageSet.size === 0))) {
+      return [] as Array<{
+        suggestion: CelloFingeringSuggestion;
+        note: DetectedPdfNote;
+        pitchName: string;
+        x: number;
+        y: number;
+      }>;
+    }
+
+    const chosenNotes = showWholePageSuggestions
+      ? currentNotation.notes
+      : currentNotation.notes.filter((n) => pageSet?.has(n.id));
+
+    // Group by staff so paired orchestral staves (e.g. Cello + Double Bass) solve cleanly without false cross-staff jumps
+    const byStaff = new Map<number, DetectedPdfNote[]>();
+    for (const n of chosenNotes) {
+      const list = byStaff.get(n.staffIndex) ?? [];
+      list.push(n);
+      byStaff.set(n.staffIndex, list);
+    }
+
+    const results: Array<{
+      suggestion: CelloFingeringSuggestion;
+      note: DetectedPdfNote;
+      pitchName: string;
+      x: number;
+      y: number;
+    }> = [];
+
+    const staffIndices = Array.from(byStaff.keys()).sort((a, b) => a - b);
+    for (const si of staffIndices) {
+      const staffNotes = byStaff.get(si) ?? [];
+      const { extractedNotes, pinnedByNoteId, noteById } = buildCelloSolverInputFromPdfNotes(
+        staffNotes,
+        pitchesByNoteId,
+        allVisiblePageMarks,
+        SVG_W,
+        SVG_H
+      );
+      if (extractedNotes.length === 0) continue;
+      const solved = solveCelloFingerings(extractedNotes, pinnedByNoteId, celloWeights);
+      for (const sug of solved) {
+        if (sug.isPinned) continue; // Already inked by the user!
+        const note = noteById[sug.noteId];
+        if (!note) continue;
+        const pos = computeSnappedPlacement(note.x, note.y, note, "above_finger");
+        const pitchName = pitchesByNoteId[note.id]?.pitchName ?? sug.noteId;
+        results.push({ suggestion: sug, note, pitchName, x: pos.x, y: pos.y });
+      }
+    }
+
+    return results;
+  }, [
+    currentNotation,
+    currentPage,
+    showWholePageSuggestions,
+    suggestedNoteIdsByPage,
+    pitchesByNoteId,
+    allVisiblePageMarks,
+    SVG_W,
+    SVG_H,
+    celloWeights,
+    computeSnappedPlacement,
+  ]);
+
+  const handleAcceptSingleSuggestion = useCallback(
+    (sug: CelloFingeringSuggestion, note: DetectedPdfNote) => {
+      const pos = computeSnappedPlacement(note.x, note.y, note, "above_finger");
+      const isThumb = sug.finger === "ϙ";
+      upsertNoteMark(
+        {
+          id: uid("sug"),
+          type: isThumb ? "thumb" : "fingering",
+          x: pos.x,
+          y: pos.y,
+          text: sug.finger,
+          color: "#1d4ed8",
+          scale: 1,
+        },
+        note,
+        "above_finger"
+      );
+      const rippleId = Date.now();
+      setDropRipple({
+        id: rippleId,
+        leftPct: pos.x * 100,
+        topPct: pos.y * 100,
+        color: "#10b981",
+      });
+      window.setTimeout(() => {
+        setDropRipple((prev) => (prev?.id === rippleId ? null : prev));
+      }, 360);
+      setHoveredGhostId(null);
+    },
+    [computeSnappedPlacement, upsertNoteMark]
+  );
+
+  const handleAcceptAllSuggestions = useCallback(() => {
+    if (activeGhostSuggestions.length === 0) return;
+    pushHistorySnapshot();
+    const count = activeGhostSuggestions.length;
+    for (const item of activeGhostSuggestions) {
+      const isThumb = item.suggestion.finger === "ϙ";
+      upsertNoteMark(
+        {
+          id: uid("sug"),
+          type: isThumb ? "thumb" : "fingering",
+          x: item.x,
+          y: item.y,
+          text: item.suggestion.finger,
+          color: "#1d4ed8",
+          scale: 1,
+        },
+        item.note,
+        "above_finger",
+        { recordHistory: false }
+      );
+    }
+    handleClearSuggestions();
+    setStatusToast(`Accepted ${count} cello fingering suggestion${count === 1 ? "" : "s"} on p.${canonicalPage}.`);
+  }, [
+    activeGhostSuggestions,
+    pushHistorySnapshot,
+    upsertNoteMark,
+    handleClearSuggestions,
+    canonicalPage,
+  ]);
+
+  const handleLearnFromPage = useCallback(() => {
+    if (!currentNotation || currentNotation.notes.length === 0) {
+      setStatusToast("No detected notes on this page to learn from yet.");
+      return;
+    }
+    const { extractedNotes, pinnedByNoteId } = buildCelloSolverInputFromPdfNotes(
+      currentNotation.notes,
+      pitchesByNoteId,
+      allVisiblePageMarks,
+      SVG_W,
+      SVG_H
+    );
+
+    const syntheticAnns: ScoreAnnotation[] = [];
+    for (const en of extractedNotes) {
+      const pin = pinnedByNoteId[en.noteId];
+      if (!pin?.finger) continue;
+      syntheticAnns.push({
+        id: `pdf-learn-${en.noteId}`,
+        type: "fingering",
+        text: pin.finger,
+        x: en.svgX,
+        y: en.svgY,
+        anchor: {
+          measureIndex: en.measureIndex,
+          noteIndex: en.noteIndex,
+          relX: 0,
+          staffSpacesY: 0,
+        },
+      });
+    }
+
+    if (syntheticAnns.length === 0) {
+      setStatusToast("Add a few manual fingerings with Quick Gesture first, then click Learn to adapt your cello profile.");
+      return;
+    }
+
+    const learned = learnCelloProfileFromAnnotations(
+      extractedNotes,
+      syntheticAnns,
+      learnedWeights,
+      learnedSamplesCount
+    );
+    if (learned.learnedNotesDelta === 0) {
+      setStatusToast("No matching note-bound fingerings found to learn from.");
+      return;
+    }
+
+    setLearnedWeights(learned.weights);
+    setLearnedSamplesCount(learned.samplesCount);
+    setCelloWeights(learned.weights);
+    setCelloPreset("learned");
+    persistLearnedCelloProfile(learned.weights, learned.samplesCount);
+
+    const summaryText =
+      learned.summary.length > 0 ? ` (${learned.summary.join(", ")})` : "";
+    setStatusToast(
+      `Adapted your cello profile from ${learned.learnedNotesDelta} fingering${learned.learnedNotesDelta === 1 ? "" : "s"}${summaryText}.`
+    );
+  }, [
+    currentNotation,
+    pitchesByNoteId,
+    allVisiblePageMarks,
+    SVG_W,
+    SVG_H,
+    learnedWeights,
+    learnedSamplesCount,
+    persistLearnedCelloProfile,
+  ]);
+
   // ---- Pointer Handlers ----
   function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
     const [nx, ny] = getNormalizedCoords(e);
+    if (editingStaffChip !== null) setEditingStaffChip(null);
+
+    if (tool === "suggest_range") {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setSuggestDragBox({ x: nx, y: ny, x2: nx, y2: ny });
+      return;
+    }
 
     if (tool === "select") {
       if (e.target === svgRef.current) {
@@ -1369,6 +1852,10 @@ export function ScorePdfPreviewModal({
 
     if (tool === "gesture") {
       e.currentTarget.setPointerCapture(e.pointerId);
+      if (audioPitchPreview && snapped) {
+        const pitch = pitchesByNoteId[snapped.id];
+        if (pitch) playSubtlePitchPreview(pitch.midi, true);
+      }
       setGestureDrag({
         startClientX: e.clientX,
         startClientY: e.clientY,
@@ -1678,6 +2165,12 @@ export function ScorePdfPreviewModal({
       return;
     }
 
+    // 3b. Passage drag-select box for Algorithmic Cello Fingering Suggestions
+    if (suggestDragBox) {
+      setSuggestDragBox((prev) => (prev ? { ...prev, x2: nx, y2: ny } : null));
+      return;
+    }
+
     // 4. Quick Gesture drag
     if (gestureDrag) {
       setGestureDrag((prev) =>
@@ -1870,6 +2363,39 @@ export function ScorePdfPreviewModal({
     }
     if (groupDrag) {
       setGroupDrag(null);
+      return;
+    }
+    if (suggestDragBox) {
+      const minX = Math.min(suggestDragBox.x, suggestDragBox.x2) - 0.01;
+      const maxX = Math.max(suggestDragBox.x, suggestDragBox.x2) + 0.01;
+      const minY = Math.min(suggestDragBox.y, suggestDragBox.y2) - 0.015;
+      const maxY = Math.max(suggestDragBox.y, suggestDragBox.y2) + 0.015;
+      if (currentNotation && (maxX - minX > 0.025 || maxY - minY > 0.025)) {
+        const picked = currentNotation.notes
+          .filter(
+            (n) =>
+              n.kind !== "cue" &&
+              n.x >= minX &&
+              n.x <= maxX &&
+              n.y >= minY &&
+              n.y <= maxY
+          )
+          .map((n) => n.id);
+        if (picked.length > 0) {
+          setShowWholePageSuggestions(false);
+          setSuggestedNoteIdsByPage((prev) => ({
+            ...prev,
+            [currentPage]: new Set(picked),
+          }));
+          setTool("gesture");
+          setStatusToast(
+            `Suggested cello fingerings for ${picked.length} note${picked.length === 1 ? "" : "s"} — click any emerald ghost to accept or drag Quick Gesture to pin your own.`
+          );
+        } else {
+          setStatusToast("No detected noteheads inside that box — drag directly across the notes.");
+        }
+      }
+      setSuggestDragBox(null);
       return;
     }
     if (marqueeBox) {
@@ -2996,7 +3522,45 @@ export function ScorePdfPreviewModal({
           onFlipSelectedBowings={handleFlipSelectedBowings}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
+          audioPitchPreview={audioPitchPreview}
+          onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
+          showWholePageSuggestions={showWholePageSuggestions}
+          onToggleWholePageSuggestions={() => {
+            setShowWholePageSuggestions((v) => !v);
+            setSuggestedNoteIdsByPage((prev) => {
+              if (!prev[currentPage]) return prev;
+              const next = { ...prev };
+              delete next[currentPage];
+              return next;
+            });
+          }}
+          activeSuggestionCount={activeGhostSuggestions.length}
+          celloPreset={celloPreset}
+          learnedSamplesCount={learnedSamplesCount}
+          onSelectCelloPreset={handleSelectCelloPreset}
+          onAcceptAllSuggestions={handleAcceptAllSuggestions}
+          onClearSuggestions={handleClearSuggestions}
+          onLearnFromPage={handleLearnFromPage}
         />
+      )}
+
+      {/* Contextual Help Strip for Passage Fingering Selection Mode */}
+      {pdfDoc && tool === "suggest_range" && (
+        <div className="px-4 py-1.5 bg-emerald-950/50 border-b border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-2 text-emerald-200">
+            <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              <strong>Passage Fingering Select:</strong> Click and drag a box over any measures or staff to preview emerald cello fingering suggestions.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTool("gesture")}
+            className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-[10.5px] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
       )}
 
       {/* Contextual Help Strip for Sweep Mode so behavior is 100% obvious */}
@@ -3341,9 +3905,48 @@ export function ScorePdfPreviewModal({
                   canonical p.{canonicalPage}
                 </span>
                 <span className="hidden md:inline text-stone-500">
-                  · G Gesture · W Sweep ⊓∨ · S Slur · M Mask · V Select/Dup (⌘D) · ⌘Z Undo
+                  · G Gesture · F Suggest · A Pitch Audio · W Sweep · S Slur · ⌘Z Undo
                 </span>
               </div>
+
+              {/* Floating Emerald Cello Suggestions Bar (appears whenever ghost fingerings are visible) */}
+              {activeGhostSuggestions.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl bg-[#111e18]/95 border border-emerald-700/60 shadow-lg text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+                    <Wand2 className="w-3.5 h-3.5" />
+                    {activeGhostSuggestions.length} cello suggestion
+                    {activeGhostSuggestions.length === 1 ? "" : "s"}
+                  </span>
+                  <span className="text-stone-500">·</span>
+                  <span className="text-[11px] text-stone-400 hidden sm:inline">
+                    Click any emerald numeral to accept 1 note, or Quick-Gesture to pin &amp; re-solve
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAcceptAllSuggestions}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                    Accept All ({activeGhostSuggestions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLearnFromPage}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[#e3c27d] text-[11px] font-medium cursor-pointer"
+                    title="Adapt your personal cello profile from your manual fingerings on this page"
+                  >
+                    <Brain className="w-3 h-3" />
+                    Learn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearSuggestions}
+                    className="px-2 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-stone-200 text-[11px] cursor-pointer"
+                  >
+                    Hide
+                  </button>
+                </div>
+              )}
 
               <div
                 className="relative select-none"
@@ -3401,6 +4004,99 @@ export function ScorePdfPreviewModal({
                           .map((mk) => renderMarkSvg(mk, fallback, key))}
                       </g>
                     ))}
+
+                    {/* Pass 3: Algorithmic Cello Ghost Fingering Suggestions (Click 1 to Accept!) */}
+                    {activeGhostSuggestions.length > 0 && (
+                      <g>
+                        {activeGhostSuggestions.map((item) => {
+                          const gx = item.x * SVG_W;
+                          const gy = item.y * SVG_H;
+                          const s = markScale;
+                          const isHovered = hoveredGhostId === item.note.id;
+                          return (
+                            <g
+                              key={`ghost-${item.note.id}`}
+                              transform={`translate(${gx}, ${gy})`}
+                              style={{ cursor: "pointer" }}
+                              onPointerDown={(ev) => ev.stopPropagation()}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                handleAcceptSingleSuggestion(item.suggestion, item.note);
+                              }}
+                              onMouseEnter={() => setHoveredGhostId(item.note.id)}
+                              onMouseLeave={() =>
+                                setHoveredGhostId((prev) =>
+                                  prev === item.note.id ? null : prev
+                                )
+                              }
+                            >
+                              <rect
+                                x={-9 * s}
+                                y={-9.5 * s}
+                                width={18 * s}
+                                height={19 * s}
+                                rx={5 * s}
+                                fill={isHovered ? "rgba(16, 185, 129, 0.28)" : "rgba(16, 185, 129, 0.14)"}
+                                stroke={isHovered ? "#059669" : "rgba(16, 185, 129, 0.55)"}
+                                strokeWidth={isHovered ? 1.5 : 0.9}
+                                strokeDasharray={isHovered ? undefined : "2.5 2"}
+                              />
+                              <text
+                                x={0}
+                                y={0.5}
+                                fill="#047857"
+                                fontSize={12.5 * s}
+                                fontWeight={800}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontFamily="ui-sans-serif, system-ui, sans-serif"
+                                style={{
+                                  paintOrder: "stroke",
+                                  stroke: "#ffffff",
+                                  strokeWidth: 2.6,
+                                }}
+                              >
+                                {item.suggestion.finger}
+                              </text>
+                              {item.suggestion.showStringHint && (
+                                <text
+                                  x={0}
+                                  y={-12 * s}
+                                  fill="#059669"
+                                  fontSize={8.5 * s}
+                                  fontWeight={800}
+                                  textAnchor="middle"
+                                  dominantBaseline="central"
+                                  fontFamily="Georgia, serif"
+                                  style={{
+                                    paintOrder: "stroke",
+                                    stroke: "#ffffff",
+                                    strokeWidth: 2.2,
+                                  }}
+                                >
+                                  {item.suggestion.stringName}
+                                </text>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </g>
+                    )}
+
+                    {/* Active Passage Selection Drag Box for Fingering Suggestions */}
+                    {suggestDragBox && (
+                      <rect
+                        x={Math.min(suggestDragBox.x, suggestDragBox.x2) * SVG_W}
+                        y={Math.min(suggestDragBox.y, suggestDragBox.y2) * SVG_H}
+                        width={Math.abs(suggestDragBox.x2 - suggestDragBox.x) * SVG_W}
+                        height={Math.abs(suggestDragBox.y2 - suggestDragBox.y) * SVG_H}
+                        fill="rgba(16, 185, 129, 0.16)"
+                        stroke="#10b981"
+                        strokeWidth={1.8}
+                        strokeDasharray="6 3"
+                        className="pointer-events-none"
+                      />
+                    )}
 
                     {/* Active Sweep Trail + Live Counter/Next Badge */}
                     {sweepState && sweepState.trail.length > 1 && (
@@ -3554,11 +4250,193 @@ export function ScorePdfPreviewModal({
                   </svg>
                 </div>
 
-                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle (Zoom-Independent!) */}
+                {/* Per-Staff Left-Margin Clef / Key / Suggest Chips (1-click OMR override!) */}
+                {snapToNote &&
+                  currentNotation &&
+                  currentNotation.staves.length > 0 &&
+                  !gestureDrag &&
+                  !sweepState && (
+                    <div className="pointer-events-none absolute inset-0 z-20">
+                      {currentNotation.staves.map((st) => {
+                        const ctx = staffContexts[st.index] ?? {
+                          clef: defaultClef,
+                          keyFifths: defaultKeyFifths,
+                        };
+                        const clefMeta = CLEF_META[ctx.clef];
+                        const midYPct = ((st.topY + st.bottomY) / 2) * 100;
+                        const isOpenChip = editingStaffChip === st.index;
+                        const isStaffOverridden = Boolean(
+                          staffOverridesByPage[currentPage]?.[st.index]
+                        );
+                        return (
+                          <div
+                            key={`staff-chip-${st.index}`}
+                            style={{ top: `${midYPct}%`, left: 4 }}
+                            className="pointer-events-auto absolute -translate-y-1/2 flex items-center gap-0.5 group"
+                          >
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setEditingStaffChip((prev) =>
+                                  prev === st.index ? null : st.index
+                                );
+                              }}
+                              title={`Staff ${st.index + 1}: ${clefMeta.label} · Key ${formatKeyBadge(ctx.keyFifths)} (Click to override clef or key)`}
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold shadow border transition-all cursor-pointer ${
+                                isOpenChip || isStaffOverridden
+                                  ? "bg-[#1a1714]/95 border-[#d4af6a]/80 text-[#e3c27d]"
+                                  : "bg-[#1a1714]/80 border-stone-700/80 text-stone-200 opacity-70 hover:opacity-100 hover:border-[#d4af6a]/70"
+                              }`}
+                            >
+                              <span className="text-[11px] leading-none">{clefMeta.symbol}</span>
+                              {(st.index === 0 || isStaffOverridden || isOpenChip) && (
+                                <span className="font-mono text-[9px] opacity-90">
+                                  {formatKeyBadge(ctx.keyFifths)}
+                                </span>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                handleSuggestStaff(st.index);
+                              }}
+                              title={`Suggest cello fingerings for Staff ${st.index + 1}`}
+                              className="p-0.5 rounded-md bg-[#112019]/90 border border-emerald-700/70 text-emerald-300 opacity-0 group-hover:opacity-100 hover:bg-emerald-700 hover:text-white transition-all cursor-pointer shadow"
+                            >
+                              <Wand2 className="w-2.5 h-2.5" />
+                            </button>
+
+                            {/* Inline Clef & Key Override Popover */}
+                            {isOpenChip && (
+                              <div
+                                onClick={(ev) => ev.stopPropagation()}
+                                className="absolute left-full top-1/2 -translate-y-1/2 ml-1.5 z-50 w-56 rounded-xl bg-[#191613]/95 backdrop-blur-md border border-stone-700 shadow-2xl p-2.5 space-y-2.5 text-[11px] text-stone-200"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#e3c27d]">
+                                    Staff {st.index + 1} · Clef &amp; Key
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingStaffChip(null)}
+                                    className="text-stone-400 hover:text-stone-100 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-4 gap-1">
+                                  {(["bass", "tenor", "alto", "treble"] as PdfClefType[]).map(
+                                    (cKey) => (
+                                      <button
+                                        key={cKey}
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateStaffMusic(st.index, { clef: cKey })
+                                        }
+                                        className={`py-1 px-1 rounded-md border text-center cursor-pointer transition-colors ${
+                                          ctx.clef === cKey
+                                            ? "bg-[#d4af6a] border-[#d4af6a] text-stone-950 font-bold"
+                                            : "bg-stone-900 border-stone-700 hover:border-stone-500 text-stone-300"
+                                        }`}
+                                      >
+                                        <div className="text-xs leading-none">
+                                          {CLEF_META[cKey].symbol}
+                                        </div>
+                                        <div className="text-[9px] mt-0.5">
+                                          {CLEF_META[cKey].short}
+                                        </div>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="text-[10px] text-stone-400 block">
+                                    Key Signature
+                                  </label>
+                                  <select
+                                    value={ctx.keyFifths}
+                                    onChange={(ev) =>
+                                      handleUpdateStaffMusic(st.index, {
+                                        keyFifths: Number(ev.target.value),
+                                      })
+                                    }
+                                    className="w-full px-2 py-1 rounded-md bg-stone-900 border border-stone-700 text-[11px] text-stone-100"
+                                  >
+                                    {KEY_SIGNATURE_OPTIONS.map((opt) => (
+                                      <option key={opt.fifths} value={opt.fifths}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <label className="flex items-center gap-1.5 text-[10px] text-stone-400 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={applyStaffBelow}
+                                    onChange={(ev) => setApplyStaffBelow(ev.target.checked)}
+                                    className="accent-[#d4af6a]"
+                                  />
+                                  <span>Apply to this staff &amp; staves below</span>
+                                </label>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleSuggestStaff(st.index)}
+                                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Wand2 className="w-3 h-3" />
+                                  Suggest Fingerings (Staff {st.index + 1})
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {/* Hovered Ghost Fingering Pedagogical Rationale Tooltip */}
+                {hoveredGhostId &&
+                  (() => {
+                    const hit = activeGhostSuggestions.find(
+                      (g) => g.note.id === hoveredGhostId
+                    );
+                    if (!hit) return null;
+                    return (
+                      <div
+                        style={{
+                          left: `${hit.x * 100}%`,
+                          top: `${Math.max(3, hit.y * 100 - 3.5)}%`,
+                        }}
+                        className="pointer-events-none absolute z-40 -translate-x-1/2 -translate-y-full px-2.5 py-1.5 rounded-lg bg-[#101c16]/95 border border-emerald-600/70 shadow-xl whitespace-nowrap text-[10.5px] text-stone-100 space-y-0.5"
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <span className="font-mono text-[#e3c27d]">{hit.pitchName}</span>
+                          <span className="text-stone-500">→</span>
+                          <span className="text-emerald-300">
+                            Finger {hit.suggestion.finger} ({hit.suggestion.stringName} string)
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-stone-300">
+                          {hit.suggestion.rationale} ·{" "}
+                          <span className="text-emerald-400">Click to accept</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle + Recognized Pitch Badge */}
                 {hoveredSnapNote && !gestureDrag && !sweepState && (
                   <NoteHoverPulseReticle
                     leftPct={hoveredSnapNote.x * 100}
                     topPct={hoveredSnapNote.y * 100}
+                    badgeText={pitchesByNoteId[hoveredSnapNote.id]?.pitchName}
                   />
                 )}
 
@@ -3572,12 +4450,15 @@ export function ScorePdfPreviewModal({
                   />
                 )}
 
-                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel (Zoom-Independent!) */}
+                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel + Recognized Pitch Pill */}
                 {gestureDrag &&
                   (() => {
                     const dx = gestureDrag.curClientX - gestureDrag.startClientX;
                     const dy = gestureDrag.curClientY - gestureDrag.startClientY;
                     const gp = resolvePdfGesture(gestureProfile, dx, dy);
+                    const gesturePitch = gestureDrag.snappedNote
+                      ? pitchesByNoteId[gestureDrag.snappedNote.id]?.pitchName
+                      : undefined;
                     return (
                       <QuickGestureRadialHud
                         leftPct={gestureDrag.nx * 100}
@@ -3592,6 +4473,7 @@ export function ScorePdfPreviewModal({
                         accentColor={gp.color}
                         fingerIndex={gp.fingerIndex}
                         maxFingers={gp.maxFingers}
+                        notePitch={gesturePitch}
                       />
                     );
                   })()}

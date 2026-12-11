@@ -841,7 +841,11 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
 
       {/* IMSLP Sheet Music Editions */}
       {work.imslp_url && (
-        <WorkImslpEditions workId={work.id} imslpUrl={work.imslp_url} />
+        <WorkImslpEditions
+          workId={work.id}
+          imslpUrl={work.imslp_url}
+          workKeySignature={work.key_signature}
+        />
       )}
 
       {/* Live Performances on World Stage */}

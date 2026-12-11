@@ -118,6 +118,7 @@ interface LocalMatchSummary {
 interface WorkImslpEditionsProps {
   workId: number;
   imslpUrl: string;
+  workKeySignature?: string | null;
 }
 
 const LAYER_TYPE_META: Record<
@@ -172,6 +173,7 @@ async function computeFileSha256Hex(file: File): Promise<string> {
 export function WorkImslpEditions({
   workId,
   imslpUrl,
+  workKeySignature,
 }: WorkImslpEditionsProps) {
   const [editions, setEditions] = useState<ImslpEdition[]>([]);
   const [scoreFiles, setScoreFiles] = useState<ScoreFileWithCount[]>([]);
@@ -1306,6 +1308,7 @@ export function WorkImslpEditions({
         isOpen={previewOpen}
         onClose={() => setPreviewOpen(false)}
         workId={workId}
+        workKeySignature={workKeySignature}
         initialFile={selectedLocalPdf}
         layers={layers}
         scoreFiles={scoreFiles}

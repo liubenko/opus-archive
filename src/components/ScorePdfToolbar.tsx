@@ -20,7 +20,17 @@ import {
   Copy,
   Trash2,
   ArrowLeftRight,
+  Wand2,
+  Volume2,
+  VolumeX,
+  Check,
+  Brain,
+  ScanSearch,
 } from "lucide-react";
+import {
+  CELLO_STYLE_PRESETS,
+  type CelloStylePresetId,
+} from "@/lib/cello-fingering";
 import {
   SCORE_STAMP_PRESETS,
   STRING_SPAN_LABELS,
@@ -42,7 +52,8 @@ export type PdfToolMode =
   | "pen"
   | "highlighter"
   | "select"
-  | "eraser";
+  | "eraser"
+  | "suggest_range";
 
 export type PdfGestureProfile = "strings" | "piano";
 export type PdfSweepMode = "flip" | "paint_down" | "paint_up";
@@ -92,6 +103,18 @@ interface ScorePdfToolbarProps {
   onFlipSelectedBowings: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  // Pitch audio preview & Cello algorithmic fingering suggestions
+  audioPitchPreview: boolean;
+  onToggleAudioPitchPreview: () => void;
+  showWholePageSuggestions: boolean;
+  onToggleWholePageSuggestions: () => void;
+  activeSuggestionCount: number;
+  celloPreset: CelloStylePresetId;
+  learnedSamplesCount: number;
+  onSelectCelloPreset: (preset: CelloStylePresetId) => void;
+  onAcceptAllSuggestions: () => void;
+  onClearSuggestions: () => void;
+  onLearnFromPage: () => void;
 }
 
 const SPANNER_TOOLS: {
@@ -139,8 +162,21 @@ export function ScorePdfToolbar({
   onFlipSelectedBowings,
   onDuplicateSelected,
   onDeleteSelected,
+  audioPitchPreview,
+  onToggleAudioPitchPreview,
+  showWholePageSuggestions,
+  onToggleWholePageSuggestions,
+  activeSuggestionCount,
+  celloPreset,
+  learnedSamplesCount,
+  onSelectCelloPreset,
+  onAcceptAllSuggestions,
+  onClearSuggestions,
+  onLearnFromPage,
 }: ScorePdfToolbarProps) {
-  const [openPopover, setOpenPopover] = useState<"stamps" | "spanners" | "color" | null>(null);
+  const [openPopover, setOpenPopover] = useState<
+    "stamps" | "spanners" | "color" | "fingerings" | null
+  >(null);
   const [stampTab, setStampTab] = useState<StampCategory>("strings");
   const [customStampText, setCustomStampText] = useState("");
   const [customRehearsal, setCustomRehearsal] = useState("A");
@@ -400,7 +436,7 @@ export function ScorePdfToolbar({
           <button
             type="button"
             onClick={onToggleSnap}
-            title="Magnetic Notehead Snap (N)"
+            title="Magnetic Notehead Snap & Pitch Recognition (N)"
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
               snapToNote
                 ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
@@ -413,6 +449,54 @@ export function ScorePdfToolbar({
               <span className="font-mono text-[10px] opacity-80">
                 {detectedNoteCount}
               </span>
+            )}
+          </button>
+
+          {/* Algorithmic Cello Fingering Suggestions Trigger */}
+          <button
+            type="button"
+            onClick={() =>
+              setOpenPopover((p) => (p === "fingerings" ? null : "fingerings"))
+            }
+            title="Cello Algorithmic Fingering Suggestions (F): Suggest for a passage, staff, or whole page"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
+              showWholePageSuggestions ||
+              tool === "suggest_range" ||
+              activeSuggestionCount > 0 ||
+              openPopover === "fingerings"
+                ? "bg-emerald-950/80 border-emerald-600/70 text-emerald-300"
+                : "bg-stone-800/80 border-stone-700/80 text-stone-300 hover:bg-stone-700"
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Suggest</span>
+            {activeSuggestionCount > 0 && (
+              <span className="font-mono text-[10px] px-1 rounded bg-emerald-500/25 text-emerald-200">
+                {activeSuggestionCount}
+              </span>
+            )}
+            <ChevronDown className="w-3 h-3 opacity-75" />
+          </button>
+
+          {/* Optional Subtle Audio Pitch Preview Toggle */}
+          <button
+            type="button"
+            onClick={onToggleAudioPitchPreview}
+            title={
+              audioPitchPreview
+                ? "Audio Pitch Preview ON — softly plays recognized note pitch on hover/gesture (A)"
+                : "Audio Pitch Preview OFF — click to hear recognized pitches when hovering notes (A)"
+            }
+            className={`p-1.5 rounded-md border cursor-pointer transition-colors ${
+              audioPitchPreview
+                ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
+                : "bg-stone-900 border-stone-700/70 text-stone-400 hover:text-stone-200"
+            }`}
+          >
+            {audioPitchPreview ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5" />
             )}
           </button>
 
@@ -714,6 +798,151 @@ export function ScorePdfToolbar({
                 [Box]
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ---- Floating Popover: Cello Algorithmic Fingering Suggestions ---- */}
+      {openPopover === "fingerings" && (
+        <div className="absolute left-4 sm:left-[420px] top-full mt-1.5 z-50 w-[330px] rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <Wand2 className="w-3.5 h-3.5" />
+              Cello Fingering Engine
+            </div>
+            <span className="text-[10px] text-stone-400">
+              100% local OMR + Viterbi DP
+            </span>
+          </div>
+
+          {/* Scope Triggers: Passage vs Whole Page */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool("suggest_range");
+                setOpenPopover(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                tool === "suggest_range"
+                  ? "bg-emerald-600 border-emerald-500 text-white"
+                  : "bg-stone-900 border-stone-700 hover:border-emerald-600/70 text-stone-200"
+              }`}
+            >
+              <ScanSearch className="w-3.5 h-3.5" />
+              <span>Select Passage</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onToggleWholePageSuggestions();
+                setOpenPopover(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                showWholePageSuggestions
+                  ? "bg-emerald-600 border-emerald-500 text-white"
+                  : "bg-stone-900 border-stone-700 hover:border-emerald-600/70 text-stone-200"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{showWholePageSuggestions ? "Whole Page: ON" : "Whole Page"}</span>
+            </button>
+          </div>
+
+          <p className="text-[10.5px] text-stone-400 leading-snug">
+            Drag a passage box, click any staff&apos;s left-margin <strong className="text-emerald-300">✦</strong> wand, or toggle Whole Page. Manual Quick-Gesture fingerings automatically pin &amp; re-solve around your choices.
+          </p>
+
+          {/* Style Presets */}
+          <div className="space-y-1.5 pt-2 border-t border-stone-800">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              Ergonomic Style Profile
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {learnedSamplesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onSelectCelloPreset("learned")}
+                  className={`px-2 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                    celloPreset === "learned"
+                      ? "bg-emerald-950/80 border-emerald-500 text-emerald-200"
+                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-300"
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-1">
+                    <Brain className="w-3 h-3 text-emerald-400" />
+                    My Learned Style
+                  </div>
+                  <div className="text-[9.5px] text-stone-400">
+                    {learnedSamplesCount} notes learned
+                  </div>
+                </button>
+              )}
+              {(
+                Object.entries(CELLO_STYLE_PRESETS) as [
+                  Exclude<CelloStylePresetId, "learned">,
+                  (typeof CELLO_STYLE_PRESETS)["orchestral"],
+                ][]
+              ).map(([id, meta]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onSelectCelloPreset(id)}
+                  className={`px-2 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                    celloPreset === id
+                      ? "bg-emerald-950/80 border-emerald-500 text-emerald-200"
+                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-300"
+                  }`}
+                >
+                  <div className="font-semibold">{meta.name}</div>
+                  <div className="text-[9.5px] text-stone-400 line-clamp-1">
+                    {meta.description}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Actions: Accept All / Learn / Clear */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-800">
+            {activeSuggestionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onAcceptAllSuggestions();
+                  setOpenPopover(null);
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Accept All ({activeSuggestionCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onLearnFromPage();
+                setOpenPopover(null);
+              }}
+              title="Update your adaptive cello profile from your manual fingerings on this page"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer"
+            >
+              <Brain className="w-3 h-3" />
+              Learn
+            </button>
+            {activeSuggestionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearSuggestions();
+                  setOpenPopover(null);
+                }}
+                className="px-2 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-[11px] text-stone-400 hover:text-stone-200 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
           </div>
         </div>
       )}
