@@ -44,6 +44,7 @@ import {
 import {
   ScorePdfToolbar,
   type PdfGestureProfile,
+  type PdfSweepMode,
   type PdfToolMode,
 } from "@/components/ScorePdfToolbar";
 
@@ -332,7 +333,7 @@ export function ScorePdfPreviewModal({
   // Editing tools & state
   const [tool, setTool] = useState<PdfToolMode>("gesture");
   const [gestureProfile, setGestureProfile] = useState<PdfGestureProfile>("strings");
-  const [sweepStartBow, setSweepStartBow] = useState<"down_bow" | "up_bow">("down_bow");
+  const [sweepMode, setSweepMode] = useState<PdfSweepMode>("flip");
   const [activeStamp, setActiveStamp] = useState<ScoreStampPreset>(SCORE_STAMP_PRESETS[0]);
   const [stringSpanLabel, setStringSpanLabel] = useState("sul D");
   const [snapToNote, setSnapToNote] = useState(true);
@@ -362,11 +363,14 @@ export function ScorePdfPreviewModal({
     snappedNote: DetectedPdfNote | null;
   } | null>(null);
 
-  // Active Sweep-Alternate Bowings drag
+  // Active Sweep drag (either Flip existing ⊓↔∨ OR Paint alternating ⊓ ∨)
   const [sweepState, setSweepState] = useState<{
+    mode: PdfSweepMode;
     nextBow: "down_bow" | "up_bow";
-    visitedNoteIds: Set<string>;
+    visitedIds: Set<string>;
+    flippedCount: number;
     trail: [number, number][];
+    cursor: [number, number];
   } | null>(null);
 
   // Multi-select, marquee box, group drag, and slur apex reshape
@@ -531,6 +535,30 @@ export function ScorePdfPreviewModal({
       marks: b.marks.filter((m) => !toRemove.has(m.id)),
     }));
     setSelectedMarkIds(new Set());
+  }, [selectedMarkIds, mutateActivePage]);
+
+  const handleFlipSelectedBowings = useCallback(() => {
+    if (selectedMarkIds.size === 0) return;
+    const targets = new Set(selectedMarkIds);
+    let flipped = 0;
+    mutateActivePage((b) => ({
+      ...b,
+      marks: b.marks.map((m) => {
+        if (!targets.has(m.id)) return m;
+        if (m.type === "down_bow") {
+          flipped++;
+          return { ...m, type: "up_bow", color: m.color === "#b91c1c" ? "#1d4ed8" : m.color };
+        }
+        if (m.type === "up_bow") {
+          flipped++;
+          return { ...m, type: "down_bow", color: m.color === "#1d4ed8" ? "#b91c1c" : m.color };
+        }
+        return m;
+      }),
+    }));
+    if (flipped > 0) {
+      setStatusToast(`Reversed ${flipped} bowing${flipped === 1 ? "" : "s"} (⊓ ↔ ∨).`);
+    }
   }, [selectedMarkIds, mutateActivePage]);
 
   const handleDuplicateSelected = useCallback(() => {
@@ -1133,9 +1161,38 @@ export function ScorePdfPreviewModal({
       e.currentTarget.setPointerCapture(e.pointerId);
       pushHistorySnapshot();
       const visited = new Set<string>();
-      let nextBow: "down_bow" | "up_bow" = sweepStartBow;
+      let flippedCount = 0;
+      let nextBow: "down_bow" | "up_bow" =
+        sweepMode === "paint_up" ? "up_bow" : "down_bow";
 
-      if (snapped) {
+      if (sweepMode === "flip") {
+        // Flip any existing bowing on the active editable layer near the sweep point
+        const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+        const hitIds: string[] = [];
+        for (const m of bucket.marks) {
+          if (m.type !== "down_bow" && m.type !== "up_bow") continue;
+          if (Math.abs(m.x - nx) <= 0.022 && Math.abs(m.y - ny) <= 0.045) {
+            hitIds.push(m.id);
+            visited.add(m.id);
+          }
+        }
+        if (hitIds.length > 0) {
+          flippedCount = hitIds.length;
+          const hitSet = new Set(hitIds);
+          mutateActivePage(
+            (b) => ({
+              ...b,
+              marks: b.marks.map((m) => {
+                if (!hitSet.has(m.id)) return m;
+                return m.type === "down_bow"
+                  ? { ...m, type: "up_bow", color: m.color === "#b91c1c" ? "#1d4ed8" : m.color }
+                  : { ...m, type: "down_bow", color: m.color === "#1d4ed8" ? "#b91c1c" : m.color };
+              }),
+            }),
+            { recordHistory: false }
+          );
+        }
+      } else if (snapped) {
         visited.add(snapped.id);
         const pos = computeSnappedPlacement(nx, ny, snapped, "above_bow");
         upsertNoteMark(
@@ -1155,9 +1212,12 @@ export function ScorePdfPreviewModal({
       }
 
       setSweepState({
+        mode: sweepMode,
         nextBow,
-        visitedNoteIds: visited,
+        visitedIds: visited,
+        flippedCount,
         trail: [[nx, ny]],
+        cursor: [nx, ny],
       });
       return;
     }
@@ -1368,11 +1428,64 @@ export function ScorePdfPreviewModal({
       return;
     }
 
-    // 5. Sweep-Alternate Bowings across detected noteheads!
+    // 5. Sweep Bowings: Flip existing bowings (⊓↔∨) OR Paint alternating bowings across noteheads
     if (sweepState) {
+      if (sweepState.mode === "flip") {
+        const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+        const newHits: string[] = [];
+        for (const m of bucket.marks) {
+          if (m.type !== "down_bow" && m.type !== "up_bow") continue;
+          if (sweepState.visitedIds.has(m.id)) continue;
+          // Generous vertical corridor so sweeping either along the bowings OR along the staff flips cleanly!
+          if (Math.abs(m.x - nx) <= 0.022 && Math.abs(m.y - ny) <= 0.055) {
+            newHits.push(m.id);
+          }
+        }
+        if (newHits.length > 0) {
+          const nextVisited = new Set(sweepState.visitedIds);
+          for (const id of newHits) nextVisited.add(id);
+          const hitSet = new Set(newHits);
+          mutateActivePage(
+            (b) => ({
+              ...b,
+              marks: b.marks.map((m) => {
+                if (!hitSet.has(m.id)) return m;
+                return m.type === "down_bow"
+                  ? { ...m, type: "up_bow", color: m.color === "#b91c1c" ? "#1d4ed8" : m.color }
+                  : { ...m, type: "down_bow", color: m.color === "#1d4ed8" ? "#b91c1c" : m.color };
+              }),
+            }),
+            { recordHistory: false }
+          );
+          setSweepState({
+            ...sweepState,
+            visitedIds: nextVisited,
+            flippedCount: sweepState.flippedCount + newHits.length,
+            trail: [...sweepState.trail.slice(-50), [nx, ny]],
+            cursor: [nx, ny],
+          });
+        } else {
+          const last = sweepState.trail[sweepState.trail.length - 1];
+          setSweepState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  cursor: [nx, ny],
+                  trail:
+                    !last || Math.hypot(nx - last[0], ny - last[1]) > 0.006
+                      ? [...prev.trail.slice(-50), [nx, ny]]
+                      : prev.trail,
+                }
+              : null
+          );
+        }
+        return;
+      }
+
+      // Paint mode: alternate ⊓ ∨ across detected noteheads
       const near = findNearestPdfNote(currentNotation, nx, ny, pageAspect);
-      if (near && !sweepState.visitedNoteIds.has(near.id)) {
-        const nextVisited = new Set(sweepState.visitedNoteIds);
+      if (near && !sweepState.visitedIds.has(near.id)) {
+        const nextVisited = new Set(sweepState.visitedIds);
         nextVisited.add(near.id);
         const bowToPlace = sweepState.nextBow;
         const pos = computeSnappedPlacement(nx, ny, near, "above_bow");
@@ -1390,17 +1503,27 @@ export function ScorePdfPreviewModal({
           { recordHistory: false }
         );
         setSweepState({
+          ...sweepState,
           nextBow: bowToPlace === "down_bow" ? "up_bow" : "down_bow",
-          visitedNoteIds: nextVisited,
+          visitedIds: nextVisited,
+          flippedCount: sweepState.flippedCount + 1,
           trail: [...sweepState.trail, [near.x, near.y]],
+          cursor: [nx, ny],
         });
       } else {
         const last = sweepState.trail[sweepState.trail.length - 1];
-        if (!last || Math.hypot(nx - last[0], ny - last[1]) > 0.008) {
-          setSweepState((prev) =>
-            prev ? { ...prev, trail: [...prev.trail.slice(-40), [nx, ny]] } : null
-          );
-        }
+        setSweepState((prev) =>
+          prev
+            ? {
+                ...prev,
+                cursor: [nx, ny],
+                trail:
+                  !last || Math.hypot(nx - last[0], ny - last[1]) > 0.008
+                    ? [...prev.trail.slice(-40), [nx, ny]]
+                    : prev.trail,
+              }
+            : null
+        );
       }
       return;
     }
@@ -1464,7 +1587,7 @@ export function ScorePdfPreviewModal({
     // 9. Hover magnetic reticle
     const snapFriendly =
       tool === "gesture" ||
-      tool === "sweep_bow" ||
+      (tool === "sweep_bow" && sweepMode !== "flip") ||
       tool === "slur" ||
       tool === "shift" ||
       (tool === "stamp" && activeStamp.placement !== "exact") ||
@@ -1510,6 +1633,11 @@ export function ScorePdfPreviewModal({
       return;
     }
     if (sweepState) {
+      if (sweepState.mode === "flip" && sweepState.flippedCount === 0) {
+        setStatusToast(
+          "No existing bowings on your active layer under that sweep — mark bowings first, or switch Sweep to Paint (⊓∨)."
+        );
+      }
       setSweepState(null);
       return;
     }
@@ -2407,6 +2535,13 @@ export function ScorePdfPreviewModal({
     ((scratchPages[canonicalPage]?.marks.length ?? 0) +
       (scratchPages[canonicalPage]?.strokes.length ?? 0));
 
+  const activeBucketForSelection = getActiveBucket(activeEditLayerId, canonicalPage);
+  const selectedHasBowings =
+    selectedMarkIds.size > 0 &&
+    activeBucketForSelection.marks.some(
+      (m) => selectedMarkIds.has(m.id) && (m.type === "down_bow" || m.type === "up_bow")
+    );
+
   // Separate Whiteout masks (rendered underneath!) from foreground marks across all visible layers
   const visibleLayerBuckets: { key: number | "scratch"; fallback: string; bucket: PageDataBucket }[] = [];
   for (const layer of layers) {
@@ -2553,10 +2688,8 @@ export function ScorePdfPreviewModal({
           onSelectTool={setTool}
           gestureProfile={gestureProfile}
           onChangeGestureProfile={setGestureProfile}
-          sweepStartBow={sweepStartBow}
-          onToggleSweepStartBow={() =>
-            setSweepStartBow((b) => (b === "down_bow" ? "up_bow" : "down_bow"))
-          }
+          sweepMode={sweepMode}
+          onChangeSweepMode={setSweepMode}
           activeStamp={activeStamp}
           onSelectStamp={setActiveStamp}
           stringSpanLabel={stringSpanLabel}
@@ -2578,9 +2711,45 @@ export function ScorePdfPreviewModal({
           canonicalPage={canonicalPage}
           onSavePage={handleSaveActivePage}
           selectedCount={selectedMarkIds.size}
+          selectedHasBowings={selectedHasBowings}
+          onFlipSelectedBowings={handleFlipSelectedBowings}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
         />
+      )}
+
+      {/* Contextual Help Strip for Sweep Mode so behavior is 100% obvious */}
+      {pdfDoc && tool === "sweep_bow" && (
+        <div className="px-4 py-1.5 bg-[#171411] border-b border-stone-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-stone-400 font-medium">Sweep Mode:</span>
+            {(
+              [
+                { id: "flip", label: "Flip Existing (⊓ ↔ ∨)" },
+                { id: "paint_down", label: "Paint Alternating (⊓ → ∨)" },
+                { id: "paint_up", label: "Paint Alternating (∨ → ⊓)" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSweepMode(opt.id)}
+                className={`px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
+                  sweepMode === opt.id
+                    ? "bg-[#d4af6a] text-stone-950"
+                    : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-stone-400">
+            {sweepMode === "flip"
+              ? "Click & drag across any marked bars to invert every existing ⊓ ↔ ∨ in one stroke."
+              : "Click & drag across noteheads to stamp alternating bowings automatically."}
+          </span>
+        </div>
       )}
 
       {/* Toast Banner */}
@@ -2944,23 +3113,53 @@ export function ScorePdfPreviewModal({
                     </g>
                   )}
 
-                  {/* Active Sweep-Alternate Bowing Trail */}
+                  {/* Active Sweep Trail + Live Counter/Next Badge */}
                   {sweepState && sweepState.trail.length > 1 && (
-                    <path
-                      d={sweepState.trail
-                        .map(
-                          ([x, y], i) =>
-                            `${i === 0 ? "M" : "L"} ${(x * SVG_W).toFixed(1)} ${(y * SVG_H).toFixed(1)}`
-                        )
-                        .join(" ")}
-                      fill="none"
-                      stroke="#d4af6a"
-                      strokeWidth={3}
-                      strokeOpacity={0.55}
-                      strokeLinecap="round"
-                      strokeDasharray="6 4"
-                      className="pointer-events-none"
-                    />
+                    <g className="pointer-events-none">
+                      <path
+                        d={sweepState.trail
+                          .map(
+                            ([x, y], i) =>
+                              `${i === 0 ? "M" : "L"} ${(x * SVG_W).toFixed(1)} ${(y * SVG_H).toFixed(1)}`
+                          )
+                          .join(" ")}
+                        fill="none"
+                        stroke={sweepState.mode === "flip" ? "#f59e0b" : "#d4af6a"}
+                        strokeWidth={3.2}
+                        strokeOpacity={0.6}
+                        strokeLinecap="round"
+                        strokeDasharray="6 4"
+                      />
+                      <g
+                        transform={`translate(${sweepState.cursor[0] * SVG_W + 14}, ${sweepState.cursor[1] * SVG_H - 18})`}
+                      >
+                        <rect
+                          x={0}
+                          y={-11}
+                          width={sweepState.mode === "flip" ? 86 : 64}
+                          height={20}
+                          rx={6}
+                          fill="#1a1816"
+                          fillOpacity={0.92}
+                          stroke="#d4af6a"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={sweepState.mode === "flip" ? 43 : 32}
+                          y={-0.5}
+                          fill="#e3c27d"
+                          fontSize={10.5}
+                          fontWeight={700}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontFamily="ui-monospace, monospace"
+                        >
+                          {sweepState.mode === "flip"
+                            ? `Flipped: ${sweepState.flippedCount}`
+                            : `Next: ${sweepState.nextBow === "down_bow" ? "⊓" : "∨"}`}
+                        </text>
+                      </g>
+                    </g>
                   )}
 
                   {/* Active Marquee Selection Box */}

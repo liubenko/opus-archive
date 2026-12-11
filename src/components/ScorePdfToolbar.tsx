@@ -19,6 +19,7 @@ import {
   MoveHorizontal,
   Copy,
   Trash2,
+  ArrowLeftRight,
 } from "lucide-react";
 import {
   SCORE_STAMP_PRESETS,
@@ -44,6 +45,7 @@ export type PdfToolMode =
   | "eraser";
 
 export type PdfGestureProfile = "strings" | "piano";
+export type PdfSweepMode = "flip" | "paint_down" | "paint_up";
 
 const INK_PALETTE = [
   { label: "Crimson", hex: "#b91c1c" },
@@ -63,8 +65,8 @@ interface ScorePdfToolbarProps {
   onSelectTool: (t: PdfToolMode) => void;
   gestureProfile: PdfGestureProfile;
   onChangeGestureProfile: (p: PdfGestureProfile) => void;
-  sweepStartBow: "down_bow" | "up_bow";
-  onToggleSweepStartBow: () => void;
+  sweepMode: PdfSweepMode;
+  onChangeSweepMode: (m: PdfSweepMode) => void;
   activeStamp: ScoreStampPreset;
   onSelectStamp: (preset: ScoreStampPreset) => void;
   stringSpanLabel: string;
@@ -86,6 +88,8 @@ interface ScorePdfToolbarProps {
   canonicalPage: number;
   onSavePage: () => void;
   selectedCount: number;
+  selectedHasBowings: boolean;
+  onFlipSelectedBowings: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
 }
@@ -108,8 +112,8 @@ export function ScorePdfToolbar({
   onSelectTool,
   gestureProfile,
   onChangeGestureProfile,
-  sweepStartBow,
-  onToggleSweepStartBow,
+  sweepMode,
+  onChangeSweepMode,
   activeStamp,
   onSelectStamp,
   stringSpanLabel,
@@ -131,6 +135,8 @@ export function ScorePdfToolbar({
   canonicalPage,
   onSavePage,
   selectedCount,
+  selectedHasBowings,
+  onFlipSelectedBowings,
   onDuplicateSelected,
   onDeleteSelected,
 }: ScorePdfToolbarProps) {
@@ -200,7 +206,7 @@ export function ScorePdfToolbar({
             </button>
           </div>
 
-          {/* Sweep-Alternate Bowings */}
+          {/* Sweep Bowings: Flip Existing (⊓↔∨) or Paint Alternating (⊓∨ / ∨⊓) */}
           <div className="inline-flex items-center rounded-md overflow-hidden border border-stone-700/80">
             <button
               type="button"
@@ -208,30 +214,44 @@ export function ScorePdfToolbar({
                 onSelectTool("sweep_bow");
                 setOpenPopover(null);
               }}
-              title="Sweep-Alternate Bowings (W): Drag across notes to auto-alternate ⊓ ∨ ⊓ ∨"
+              title={
+                sweepMode === "flip"
+                  ? "Sweep Flip (W): Drag across existing bowings to reverse every ⊓ ↔ ∨"
+                  : "Sweep Paint (W): Drag across notes to stamp alternating bowings"
+              }
               className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium cursor-pointer transition-colors ${
                 tool === "sweep_bow"
                   ? "bg-[#d4af6a] text-stone-950"
                   : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
               }`}
             >
-              <Sparkles className="w-3 h-3" />
-              <span>Sweep</span>
+              {sweepMode === "flip" ? (
+                <ArrowLeftRight className="w-3 h-3" />
+              ) : (
+                <Sparkles className="w-3 h-3" />
+              )}
+              <span>{sweepMode === "flip" ? "Flip ⊓↔∨" : "Sweep"}</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 onSelectTool("sweep_bow");
-                onToggleSweepStartBow();
+                const next: PdfSweepMode =
+                  sweepMode === "flip"
+                    ? "paint_down"
+                    : sweepMode === "paint_down"
+                      ? "paint_up"
+                      : "flip";
+                onChangeSweepMode(next);
               }}
-              title="Toggle starting bow direction (Down-first vs Up-first)"
+              title="Cycle sweep mode: Flip existing (⊓↔∨) → Paint Down-first (⊓∨) → Paint Up-first (∨⊓)"
               className={`px-1.5 py-1 text-[10px] font-mono font-bold border-l border-stone-700/70 cursor-pointer ${
                 tool === "sweep_bow"
                   ? "bg-[#c19c55] text-stone-950"
                   : "bg-stone-900 text-stone-400 hover:text-stone-200"
               }`}
             >
-              {sweepStartBow === "down_bow" ? "⊓∨" : "∨⊓"}
+              {sweepMode === "flip" ? "↔" : sweepMode === "paint_down" ? "⊓∨" : "∨⊓"}
             </button>
           </div>
 
@@ -440,6 +460,17 @@ export function ScorePdfToolbar({
           {selectedCount > 0 && (
             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/70 border border-amber-700/70 text-[11px] text-[#e3c27d]">
               <span className="font-mono font-semibold">{selectedCount}</span>
+              {selectedHasBowings && (
+                <button
+                  type="button"
+                  onClick={onFlipSelectedBowings}
+                  title="Reverse every selected bowing (⊓ ↔ ∨)"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-800/60 hover:bg-amber-700/70 text-white font-medium cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  Flip
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onDuplicateSelected}
