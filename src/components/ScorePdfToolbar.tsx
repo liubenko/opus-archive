@@ -115,6 +115,9 @@ interface ScorePdfToolbarProps {
   onAcceptAllSuggestions: () => void;
   onClearSuggestions: () => void;
   onLearnFromPage: () => void;
+  aiReadingPassage: boolean;
+  canAiVerifySelection: boolean;
+  onAiVerifyPassage: () => void;
 }
 
 const SPANNER_TOOLS: {
@@ -173,6 +176,9 @@ export function ScorePdfToolbar({
   onAcceptAllSuggestions,
   onClearSuggestions,
   onLearnFromPage,
+  aiReadingPassage,
+  canAiVerifySelection,
+  onAiVerifyPassage,
 }: ScorePdfToolbarProps) {
   const [openPopover, setOpenPopover] = useState<
     "stamps" | "spanners" | "color" | "fingerings" | null
@@ -811,7 +817,7 @@ export function ScorePdfToolbar({
               Cello Fingering Engine
             </div>
             <span className="text-[10px] text-stone-400">
-              100% local OMR + Viterbi DP
+              Hybrid Local + AI Vision
             </span>
           </div>
 
@@ -850,8 +856,37 @@ export function ScorePdfToolbar({
             </button>
           </div>
 
+          {/* Optional AI Vision Verification for Selected Passage */}
+          <button
+            type="button"
+            disabled={aiReadingPassage}
+            onClick={() => {
+              if (canAiVerifySelection) {
+                onAiVerifyPassage();
+                setOpenPopover(null);
+              } else {
+                onSelectTool("suggest_range");
+                setOpenPopover(null);
+              }
+            }}
+            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/70 text-[#e3c27d] text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+          >
+            {aiReadingPassage ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {aiReadingPassage
+                ? "AI Vision reading passage..."
+                : canAiVerifySelection
+                  ? "AI Verify Selected Passage (Sends Crop Only)"
+                  : "Select a Passage to AI-Verify Pitches & Slurs"}
+            </span>
+          </button>
+
           <p className="text-[10.5px] text-stone-400 leading-snug">
-            Drag a passage box, click any staff&apos;s left-margin <strong className="text-emerald-300">✦</strong> wand, or toggle Whole Page. Manual Quick-Gesture fingerings automatically pin &amp; re-solve around your choices.
+            Local CV snaps instantly. For messy 19th-c. scans or tricky accidentals, drag a passage and click <strong className="text-[#e3c27d]">AI Verify</strong> — only that cropped strip is read. Hover + <kbd className="px-1 rounded bg-stone-800 text-stone-300">Alt+↑/↓</kbd> nudges any pitch.
           </p>
 
           {/* Style Presets */}

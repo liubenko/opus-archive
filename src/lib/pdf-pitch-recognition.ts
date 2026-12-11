@@ -20,6 +20,15 @@ export interface StaffMusicContext {
   keyFifths: number;
 }
 
+export interface AiNoteOverride {
+  isNote: boolean;
+  pitch?: string | null;
+  midi?: number | null;
+  slurredFromPrev?: boolean;
+  tiedFromPrev?: boolean;
+  aiVerified?: boolean;
+}
+
 export interface ResolvedPdfPitch {
   noteId: string;
   midi: number;
@@ -33,6 +42,13 @@ export interface ResolvedPdfPitch {
   alter: -1 | 0 | 1;
   /** True when pitch was altered by an in-measure accidental (visual or cautionary mark) */
   hasLocalAccidental: boolean;
+  /** True when verified/corrected by AI Vision passage reader */
+  aiVerified?: boolean;
+  /** True when AI Vision or user flagged this candidate as a non-note artifact */
+  suppressed?: boolean;
+  /** Printed slur/tie detected by AI Vision */
+  aiSlurredFromPrev?: boolean;
+  aiTiedFromPrev?: boolean;
   /** Whether the pitch is within standard playable cello range (C2=36 .. E6=88) */
   inCelloRange: boolean;
   measureIndex: number;
@@ -213,7 +229,8 @@ export function resolvePagePitches(
   defaultKeyFifths: number,
   staffOverrides: Record<number, Partial<StaffMusicContext>>,
   visibleMarks: OverlayMark[] = [],
-  noteAccidentalOverrides: Record<string, PdfAccidentalKind | "none"> = {}
+  noteAccidentalOverrides: Record<string, PdfAccidentalKind | "none"> = {},
+  aiNoteOverrides: Record<string, AiNoteOverride> = {}
 ): {
   staffContexts: Record<number, StaffMusicContext>;
   pitchesByNoteId: Record<string, ResolvedPdfPitch>;
@@ -342,6 +359,54 @@ export function resolvePagePitches(
       const pitchName = `${letter}${showNatural ? "♮" : symUni}${octave}`;
       const asciiPitchName = `${letter}${symAscii}${octave}`;
 
+      const aiOv = aiNoteOverrides[note.id];
+      if (aiOv) {
+        if (!aiOv.isNote) {
+          pitchesByNoteId[note.id] = {
+            noteId: note.id,
+            midi,
+            pitchName,
+            asciiPitchName,
+            letter,
+            octave,
+            alter,
+            hasLocalAccidental,
+            aiVerified: true,
+            suppressed: true,
+            inCelloRange: false,
+            measureIndex: globalMeasureOffset + localBar,
+            noteIndexInMeasure: noteIdxInBar,
+            clef: ctx.clef,
+            keyFifths: ctx.keyFifths,
+          };
+          continue;
+        }
+        if (typeof aiOv.midi === "number" && aiOv.pitch) {
+          const ascii = aiOv.pitch.replace(/♭/g, "b").replace(/♯/g, "#").replace(/♮/g, "");
+          pitchesByNoteId[note.id] = {
+            noteId: note.id,
+            midi: aiOv.midi,
+            pitchName: aiOv.pitch,
+            asciiPitchName: ascii,
+            letter,
+            octave: Math.floor(aiOv.midi / 12) - 1,
+            alter,
+            hasLocalAccidental,
+            aiVerified: aiOv.aiVerified !== false,
+            suppressed: false,
+            aiSlurredFromPrev: Boolean(aiOv.slurredFromPrev),
+            aiTiedFromPrev: Boolean(aiOv.tiedFromPrev),
+            inCelloRange: aiOv.midi >= 36 && aiOv.midi <= 87,
+            measureIndex: globalMeasureOffset + localBar,
+            noteIndexInMeasure: noteIdxInBar,
+            clef: ctx.clef,
+            keyFifths: ctx.keyFifths,
+          };
+          noteIdxInBar++;
+          continue;
+        }
+      }
+
       pitchesByNoteId[note.id] = {
         noteId: note.id,
         midi,
@@ -383,10 +448,9 @@ export function buildCelloSolverInputFromPdfNotes(
 } {
   // Sort reading order: staff top-to-bottom, then left-to-right within staff
   const sorted = notes
-    .filter((n) => n.kind !== "cue")
     .filter((n) => {
       const p = pitchesByNoteId[n.id];
-      return Boolean(p && p.inCelloRange);
+      return Boolean(p && !p.suppressed && p.inCelloRange);
     })
     .sort((a, b) => a.staffIndex - b.staffIndex || a.x - b.x || a.y - b.y);
 
@@ -434,8 +498,8 @@ export function buildCelloSolverInputFromPdfNotes(
       midi: pitch.midi,
       pitchName: pitch.asciiPitchName,
       durationBeats: n.kind === "hollow" ? 2.0 : 0.75,
-      slurredFromPrev,
-      tiedFromPrev: false,
+      slurredFromPrev: slurredFromPrev || Boolean(pitch.aiSlurredFromPrev),
+      tiedFromPrev: Boolean(pitch.aiTiedFromPrev),
       svgX: n.x * svgW,
       svgY: n.y * svgH,
       noteTopY: (n.y - n.h / 2) * svgH,
@@ -464,6 +528,119 @@ export function buildCelloSolverInputFromPdfNotes(
   }
 
   return { extractedNotes, pinnedByNoteId, noteById };
+}
+
+/**
+ * Crops the tight bounding box around a selected set of notes on the PDF `<canvas>`,
+ * draws clean numbered crimson marker pins (#1, #2, #3...) directly under each candidate
+ * notehead, and exports a crisp JPEG data URL for optional AI Vision verification.
+ */
+export function buildAnnotatedPassageCrop(
+  canvas: HTMLCanvasElement,
+  notes: DetectedPdfNote[],
+  staves: DetectedPdfStaff[]
+): {
+  imageDataUrl: string;
+  orderedNotes: DetectedPdfNote[];
+} | null {
+  if (!canvas || canvas.width < 60 || canvas.height < 60 || notes.length === 0) {
+    return null;
+  }
+
+  const orderedNotes = notes
+    .slice()
+    .sort((a, b) => a.staffIndex - b.staffIndex || a.x - b.x || a.y - b.y)
+    .slice(0, 48);
+
+  const W = canvas.width;
+  const H = canvas.height;
+
+  // Include parent staves so the AI clearly sees the clef & key signature on the left!
+  const staffIds = new Set(orderedNotes.map((n) => n.staffIndex));
+  const parentStaves = staves.filter((s) => staffIds.has(s.index));
+
+  const minNoteX = Math.min(...orderedNotes.map((n) => n.x));
+  const maxNoteX = Math.max(...orderedNotes.map((n) => n.x));
+  const staffStart =
+    parentStaves.length > 0 ? Math.min(...parentStaves.map((s) => s.xStart)) : minNoteX;
+  const staffTop =
+    parentStaves.length > 0
+      ? Math.min(...parentStaves.map((s) => s.topY - s.staffSpace * 3.2))
+      : Math.min(...orderedNotes.map((n) => n.y)) - 0.04;
+  const staffBot =
+    parentStaves.length > 0
+      ? Math.max(...parentStaves.map((s) => s.bottomY + s.staffSpace * 3.8))
+      : Math.max(...orderedNotes.map((n) => n.y)) + 0.05;
+
+  // Include left clef margin when notes are on a single staff (or within 45% of left edge)
+  const includeClef = parentStaves.length === 1 || minNoteX - staffStart < 0.45;
+  const cropX0 = Math.max(0, Math.floor((includeClef ? staffStart - 0.015 : minNoteX - 0.04) * W));
+  const cropX1 = Math.min(W, Math.ceil((maxNoteX + 0.045) * W));
+  const cropY0 = Math.max(0, Math.floor(staffTop * H));
+  const cropY1 = Math.min(H, Math.ceil(staffBot * H));
+
+  const rawW = Math.max(40, cropX1 - cropX0);
+  const rawH = Math.max(40, cropY1 - cropY0);
+
+  // Cap max crop width to 1280px so payload stays light & fast while keeping staff lines razor sharp
+  const scale = Math.min(1.35, 1280 / rawW);
+  const outW = Math.max(80, Math.round(rawW * scale));
+  const outH = Math.max(80, Math.round(rawH * scale));
+
+  const off = document.createElement("canvas");
+  off.width = outW;
+  off.height = outH;
+  const ctx = off.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(canvas, cropX0, cropY0, rawW, rawH, 0, 0, outW, outH);
+
+  // Draw crisp numbered marker pins (#1..#N) below each candidate notehead
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i < orderedNotes.length; i++) {
+    const n = orderedNotes[i];
+    const nx = (n.x * W - cropX0) * scale;
+    const ny = (n.y * H - cropY0) * scale;
+    const spPx = Math.max(8, n.staffSpace * H * scale);
+
+    // Subtle red ring around the candidate notehead center
+    ctx.strokeStyle = "rgba(220, 38, 38, 0.85)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(nx, ny, Math.max(5, spPx * 0.58), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Leader line + numbered badge cleanly below the staff bottom so it never covers ink!
+    const staffBotPx = (n.staffBottomY * H - cropY0) * scale;
+    const stagger = (i % 2) * 14;
+    const badgeY = Math.min(outH - 10, Math.max(ny + spPx * 1.4, staffBotPx + spPx * 1.45) + stagger);
+
+    ctx.strokeStyle = "rgba(220, 38, 38, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(nx, ny + Math.max(5, spPx * 0.58));
+    ctx.lineTo(nx, badgeY - 7);
+    ctx.stroke();
+
+    const label = String(i + 1);
+    const pillW = label.length > 1 ? 18 : 14;
+    ctx.fillStyle = "#b91c1c";
+    ctx.beginPath();
+    ctx.roundRect(nx - pillW / 2, badgeY - 7, pillW, 14, 4);
+    ctx.fill();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 9.5px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillText(label, nx, badgeY + 0.5);
+  }
+
+  return {
+    imageDataUrl: off.toDataURL("image/jpeg", 0.9),
+    orderedNotes,
+  };
 }
 
 // ---------------------------------------------------------------------------

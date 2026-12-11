@@ -46,12 +46,14 @@ import {
 import {
   CLEF_META,
   KEY_SIGNATURE_OPTIONS,
+  buildAnnotatedPassageCrop,
   buildCelloSolverInputFromPdfNotes,
   formatKeyBadge,
   inferDefaultClef,
   parseWorkKeySignature,
   playSubtlePitchPreview,
   resolvePagePitches,
+  type AiNoteOverride,
   type PdfClefType,
   type StaffMusicContext,
 } from "@/lib/pdf-pitch-recognition";
@@ -59,6 +61,7 @@ import {
   CELLO_STYLE_PRESETS,
   DEFAULT_CELLO_WEIGHTS,
   learnCelloProfileFromAnnotations,
+  midiToPitchName,
   parseCelloWeights,
   solveCelloFingerings,
   type CelloFingeringSuggestion,
@@ -121,6 +124,7 @@ interface ScorePdfPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   workId: number;
+  workTitle?: string | null;
   workKeySignature?: string | null;
   initialFile?: File | null;
   layers: PreviewLayerItem[];
@@ -321,6 +325,7 @@ export function ScorePdfPreviewModal({
   isOpen,
   onClose,
   workId,
+  workTitle,
   workKeySignature,
   initialFile,
   layers,
@@ -393,10 +398,14 @@ export function ScorePdfPreviewModal({
   const [notationByPage, setNotationByPage] = useState<Record<number, PageNotationMap>>({});
   const [hoveredSnapNote, setHoveredSnapNote] = useState<DetectedPdfNote | null>(null);
 
-  // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides
+  // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides + Hybrid AI Vision Overrides
   const [staffOverridesByPage, setStaffOverridesByPage] = useState<
     Record<number, Record<number, Partial<StaffMusicContext>>>
   >({});
+  const [aiOverridesByPage, setAiOverridesByPage] = useState<
+    Record<number, Record<string, AiNoteOverride>>
+  >({});
+  const [aiReadingPassage, setAiReadingPassage] = useState(false);
   const [editingStaffChip, setEditingStaffChip] = useState<number | null>(null);
   const [applyStaffBelow, setApplyStaffBelow] = useState(true);
   const [audioPitchPreview, setAudioPitchPreview] = useState(false);
@@ -623,7 +632,7 @@ export function ScorePdfPreviewModal({
     return out;
   }, [layers, visibleLayerIds, layerPagesById, scratchPages, canonicalPage]);
 
-  // Local OMR pitch resolution for every detected notehead on the current page
+  // Local OMR pitch resolution + AI Vision / manual pitch overrides for every detected notehead
   const { staffContexts, pitchesByNoteId } = useMemo(
     () =>
       resolvePagePitches(
@@ -631,13 +640,16 @@ export function ScorePdfPreviewModal({
         defaultClef,
         defaultKeyFifths,
         staffOverridesByPage[currentPage] ?? {},
-        allVisiblePageMarks
+        allVisiblePageMarks,
+        {},
+        aiOverridesByPage[currentPage] ?? {}
       ),
     [
       currentNotation,
       defaultClef,
       defaultKeyFifths,
       staffOverridesByPage,
+      aiOverridesByPage,
       currentPage,
       allVisiblePageMarks,
     ]
@@ -671,7 +683,7 @@ export function ScorePdfPreviewModal({
     (staffIndex: number) => {
       if (!currentNotation) return;
       const staffNoteIds = currentNotation.notes
-        .filter((n) => n.staffIndex === staffIndex && n.kind !== "cue")
+        .filter((n) => n.staffIndex === staffIndex && !pitchesByNoteId[n.id]?.suppressed)
         .map((n) => n.id);
       if (staffNoteIds.length === 0) return;
 
@@ -692,8 +704,148 @@ export function ScorePdfPreviewModal({
       });
       setEditingStaffChip(null);
     },
-    [currentNotation, currentPage]
+    [currentNotation, currentPage, pitchesByNoteId]
   );
+
+  // Hybrid AI Vision Passage Reader: sends ONLY the tightly cropped selected passage + numbered pins
+  const handleAiVerifyPassage = useCallback(async () => {
+    if (!currentNotation || !canvasRef.current || aiReadingPassage) return;
+    const pageSet = suggestedNoteIdsByPage[currentPage];
+    let targetNotes =
+      pageSet && pageSet.size > 0
+        ? currentNotation.notes.filter((n) => pageSet.has(n.id))
+        : currentNotation.notes.filter((n) => n.staffIndex === 0);
+
+    if (targetNotes.length === 0) {
+      setStatusToast("Select a passage or click a staff wand first so AI Vision knows which bars to read.");
+      return;
+    }
+    if (targetNotes.length > 48) {
+      targetNotes = targetNotes.slice(0, 48);
+    }
+
+    const crop = buildAnnotatedPassageCrop(
+      canvasRef.current,
+      targetNotes,
+      currentNotation.staves
+    );
+    if (!crop) {
+      setStatusToast("Could not crop passage image from canvas.");
+      return;
+    }
+
+    const primaryStaffIdx = crop.orderedNotes[0]?.staffIndex ?? 0;
+    const staffCtx = staffContexts[primaryStaffIdx] ?? {
+      clef: defaultClef,
+      keyFifths: defaultKeyFifths,
+    };
+
+    setAiReadingPassage(true);
+    setStatusToast(
+      `AI Vision is reading ${crop.orderedNotes.length} notes in this cropped passage...`
+    );
+
+    try {
+      const res = await fetch("/api/v1/scores/read-passage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageDataUrl: crop.imageDataUrl,
+          defaultClef: staffCtx.clef,
+          keyFifths: staffCtx.keyFifths,
+          workTitle: workTitle ?? null,
+          instrument: matchStatus?.scoreFile?.part_name ?? "Cello",
+          detectedNotes: crop.orderedNotes.map((n, idx) => ({
+            index: idx + 1,
+            id: n.id,
+            staffSlot: n.staffSlot,
+            localPitch: pitchesByNoteId[n.id]?.asciiPitchName ?? "C3",
+            kind: n.kind,
+          })),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        clef?: PdfClefType;
+        keyFifths?: number;
+        notes?: Array<{
+          index: number;
+          id: string;
+          isNote: boolean;
+          pitch: string | null;
+          midi: number | null;
+          slurredFromPrev: boolean;
+          tiedFromPrev: boolean;
+        }>;
+        model?: string;
+      };
+
+      if (!res.ok || !Array.isArray(data.notes)) {
+        setStatusToast(data.error || "AI Vision could not read this passage.");
+        return;
+      }
+
+      let verifiedCount = 0;
+      let removedArtifacts = 0;
+      const nextOverrides: Record<string, AiNoteOverride> = {};
+      for (const item of data.notes) {
+        if (!item.isNote) {
+          removedArtifacts++;
+          nextOverrides[item.id] = { isNote: false, aiVerified: true };
+        } else if (typeof item.midi === "number" && item.pitch) {
+          verifiedCount++;
+          nextOverrides[item.id] = {
+            isNote: true,
+            pitch: item.pitch,
+            midi: item.midi,
+            slurredFromPrev: item.slurredFromPrev,
+            tiedFromPrev: item.tiedFromPrev,
+            aiVerified: true,
+          };
+        }
+      }
+
+      setAiOverridesByPage((prev) => ({
+        ...prev,
+        [currentPage]: {
+          ...(prev[currentPage] ?? {}),
+          ...nextOverrides,
+        },
+      }));
+
+      // If user clicked from whole-page mode without a passage, highlight this verified passage
+      if (!pageSet || pageSet.size === 0) {
+        setShowWholePageSuggestions(false);
+        setSuggestedNoteIdsByPage((prev) => ({
+          ...prev,
+          [currentPage]: new Set(crop.orderedNotes.map((n) => n.id)),
+        }));
+      }
+
+      const artifactNote =
+        removedArtifacts > 0
+          ? `, filtered ${removedArtifacts} non-note artifact${removedArtifacts === 1 ? "" : "s"}`
+          : "";
+      setStatusToast(
+        `AI Vision verified ${verifiedCount} pitch${verifiedCount === 1 ? "" : "es"}${artifactNote} and updated cello fingerings.`
+      );
+    } catch {
+      setStatusToast("Network error contacting AI Vision passage reader.");
+    } finally {
+      setAiReadingPassage(false);
+    }
+  }, [
+    currentNotation,
+    aiReadingPassage,
+    suggestedNoteIdsByPage,
+    currentPage,
+    staffContexts,
+    defaultClef,
+    defaultKeyFifths,
+    workTitle,
+    matchStatus,
+    pitchesByNoteId,
+  ]);
 
   const handleClearSuggestions = useCallback(() => {
     setShowWholePageSuggestions(false);
@@ -941,6 +1093,46 @@ export function ScorePdfPreviewModal({
         setZoom(1.1);
         return;
       }
+      if ((e.key === "Backspace" || e.key === "Delete") && e.altKey && hoveredSnapNote) {
+        e.preventDefault();
+        const nid = hoveredSnapNote.id;
+        setAiOverridesByPage((prev) => ({
+          ...prev,
+          [currentPage]: {
+            ...(prev[currentPage] ?? {}),
+            [nid]: { isNote: false, aiVerified: false },
+          },
+        }));
+        setHoveredSnapNote(null);
+        setStatusToast("Hidden false notehead candidate.");
+        return;
+      }
+      if ((e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey && hoveredSnapNote) {
+        e.preventDefault();
+        const curPitch = pitchesByNoteId[hoveredSnapNote.id];
+        if (curPitch) {
+          const delta = e.key === "ArrowUp" ? 1 : -1;
+          const nextMidi = Math.max(24, Math.min(96, curPitch.midi + delta));
+          const nextLabel = midiToPitchName(nextMidi)
+            .replace(/b/g, "♭")
+            .replace(/#/g, "♯");
+          setAiOverridesByPage((prev) => ({
+            ...prev,
+            [currentPage]: {
+              ...(prev[currentPage] ?? {}),
+              [hoveredSnapNote.id]: {
+                ...(prev[currentPage]?.[hoveredSnapNote.id] ?? {}),
+                isNote: true,
+                midi: nextMidi,
+                pitch: nextLabel,
+                aiVerified: false,
+              },
+            },
+          }));
+          if (audioPitchPreview) playSubtlePitchPreview(nextMidi, true);
+        }
+        return;
+      }
       if ((e.key === "Backspace" || e.key === "Delete") && selectedMarkIds.size > 0) {
         e.preventDefault();
         handleDeleteSelected();
@@ -987,6 +1179,10 @@ export function ScorePdfPreviewModal({
     isOpen,
     onClose,
     numPages,
+    currentPage,
+    hoveredSnapNote,
+    pitchesByNoteId,
+    audioPitchPreview,
     selectedMarkIds,
     editingStaffChip,
     suggestDragBox,
@@ -1056,6 +1252,7 @@ export function ScorePdfPreviewModal({
       setComputedFingerprints([]);
       setNotationByPage({});
       setStaffOverridesByPage({});
+      setAiOverridesByPage({});
       setSuggestedNoteIdsByPage({});
       setEditingStaffChip(null);
       setHoveredGhostId(null);
@@ -1292,7 +1489,7 @@ export function ScorePdfPreviewModal({
         );
 
         const cssScale = normScale * renderedZoom;
-        const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+        const dpr = Math.max(2, Math.min(2.5, window.devicePixelRatio || 1));
         const renderViewport = page.getViewport({ scale: cssScale * dpr });
 
         const canvas = canvasRef.current;
@@ -2346,7 +2543,8 @@ export function ScorePdfPreviewModal({
 
     if (snapToNote && snapFriendly) {
       const near = findNearestPdfNote(currentNotation, nx, ny, pageAspect);
-      setHoveredSnapNote((prev) => (prev?.id === near?.id ? prev : near));
+      const validNear = near && !pitchesByNoteId[near.id]?.suppressed ? near : null;
+      setHoveredSnapNote((prev) => (prev?.id === validNear?.id ? prev : validNear));
     } else if (hoveredSnapNote) {
       setHoveredSnapNote(null);
     }
@@ -2374,7 +2572,7 @@ export function ScorePdfPreviewModal({
         const picked = currentNotation.notes
           .filter(
             (n) =>
-              n.kind !== "cue" &&
+              !pitchesByNoteId[n.id]?.suppressed &&
               n.x >= minX &&
               n.x <= maxX &&
               n.y >= minY &&
@@ -3541,6 +3739,12 @@ export function ScorePdfPreviewModal({
           onAcceptAllSuggestions={handleAcceptAllSuggestions}
           onClearSuggestions={handleClearSuggestions}
           onLearnFromPage={handleLearnFromPage}
+          aiReadingPassage={aiReadingPassage}
+          canAiVerifySelection={Boolean(
+            (suggestedNoteIdsByPage[currentPage]?.size ?? 0) > 0 ||
+              (currentNotation?.staves.length ?? 0) > 0
+          )}
+          onAiVerifyPassage={handleAiVerifyPassage}
         />
       )}
 
@@ -3895,7 +4099,7 @@ export function ScorePdfPreviewModal({
             </div>
           ) : (
             <div className="mx-auto w-fit space-y-3 flex flex-col items-center">
-              <div className="text-[11px] text-stone-400 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+              <div className="text-[11px] text-stone-400 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5">
                 <span>
                   PDF p.<strong className="text-stone-200">{currentPage}</strong>/{numPages}
                 </span>
@@ -3904,31 +4108,104 @@ export function ScorePdfPreviewModal({
                   <strong className="text-[#e3c27d]">{totalVisibleMarksOnPage}</strong> marks on
                   canonical p.{canonicalPage}
                 </span>
-                <span className="hidden md:inline text-stone-500">
-                  · G Gesture · F Suggest · A Pitch Audio · W Sweep · S Slur · ⌘Z Undo
+
+                {/* 1-Click Page Clef & Key Signature Selector (instant fix without clicking 12 staves!) */}
+                {currentNotation && currentNotation.staves.length > 0 && (
+                  <>
+                    <span>·</span>
+                    <div className="inline-flex items-center gap-1 bg-stone-900/90 border border-stone-700/80 rounded-lg px-1.5 py-0.5">
+                      <select
+                        aria-label="Page clef"
+                        value={staffContexts[0]?.clef ?? defaultClef}
+                        onChange={(ev) => {
+                          const nextClef = ev.target.value as PdfClefType;
+                          setStaffOverridesByPage((prev) => {
+                            const pageMap = { ...(prev[currentPage] ?? {}) };
+                            for (const st of currentNotation.staves) {
+                              pageMap[st.index] = { ...(pageMap[st.index] ?? {}), clef: nextClef };
+                            }
+                            return { ...prev, [currentPage]: pageMap };
+                          });
+                        }}
+                        className="bg-transparent text-[#e3c27d] font-semibold text-[11px] focus:outline-none cursor-pointer"
+                      >
+                        <option value="bass" className="bg-stone-900">𝄢 Bass</option>
+                        <option value="tenor" className="bg-stone-900">𝄡 Tenor</option>
+                        <option value="alto" className="bg-stone-900">𝄡 Alto</option>
+                        <option value="treble" className="bg-stone-900">𝄞 Treble</option>
+                      </select>
+                      <span className="text-stone-600">|</span>
+                      <select
+                        aria-label="Page key signature"
+                        value={staffContexts[0]?.keyFifths ?? defaultKeyFifths}
+                        onChange={(ev) => {
+                          const nextFifths = Number(ev.target.value);
+                          setStaffOverridesByPage((prev) => {
+                            const pageMap = { ...(prev[currentPage] ?? {}) };
+                            for (const st of currentNotation.staves) {
+                              pageMap[st.index] = {
+                                ...(pageMap[st.index] ?? {}),
+                                keyFifths: nextFifths,
+                              };
+                            }
+                            return { ...prev, [currentPage]: pageMap };
+                          });
+                        }}
+                        className="bg-transparent text-stone-200 font-mono text-[10.5px] focus:outline-none cursor-pointer"
+                      >
+                        {KEY_SIGNATURE_OPTIONS.map((opt) => (
+                          <option key={opt.fifths} value={opt.fifths} className="bg-stone-900">
+                            {opt.badge} · {opt.label.split(" (")[0]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                <span className="hidden lg:inline text-stone-500">
+                  · G Gesture · F Suggest · A Audio · Alt+↑/↓ Nudge Pitch
                 </span>
               </div>
 
-              {/* Floating Emerald Cello Suggestions Bar (appears whenever ghost fingerings are visible) */}
-              {activeGhostSuggestions.length > 0 && (
+              {/* Floating Emerald Cello Suggestions Bar (with AI Vision Verify + Accept All!) */}
+              {(activeGhostSuggestions.length > 0 || aiReadingPassage) && (
                 <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl bg-[#111e18]/95 border border-emerald-700/60 shadow-lg text-xs">
                   <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
-                    <Wand2 className="w-3.5 h-3.5" />
-                    {activeGhostSuggestions.length} cello suggestion
-                    {activeGhostSuggestions.length === 1 ? "" : "s"}
+                    {aiReadingPassage ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e3c27d]" />
+                    ) : (
+                      <Wand2 className="w-3.5 h-3.5" />
+                    )}
+                    {aiReadingPassage
+                      ? "AI Vision verifying passage..."
+                      : `${activeGhostSuggestions.length} cello suggestion${activeGhostSuggestions.length === 1 ? "" : "s"}`}
                   </span>
                   <span className="text-stone-500">·</span>
-                  <span className="text-[11px] text-stone-400 hidden sm:inline">
-                    Click any emerald numeral to accept 1 note, or Quick-Gesture to pin &amp; re-solve
-                  </span>
                   <button
                     type="button"
-                    onClick={handleAcceptAllSuggestions}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                    disabled={aiReadingPassage}
+                    onClick={handleAiVerifyPassage}
+                    title="Send ONLY this cropped passage to AI Vision to verify pitches, accidentals, slurs & filter non-notes"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-950/80 hover:bg-amber-900/80 border border-amber-600/70 text-[#e3c27d] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <Check className="w-3 h-3" />
-                    Accept All ({activeGhostSuggestions.length})
+                    {aiReadingPassage ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    AI Verify Passage
                   </button>
+                  {activeGhostSuggestions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAcceptAllSuggestions}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      Accept All ({activeGhostSuggestions.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleLearnFromPage}
@@ -4285,8 +4562,8 @@ export function ScorePdfPreviewModal({
                               title={`Staff ${st.index + 1}: ${clefMeta.label} · Key ${formatKeyBadge(ctx.keyFifths)} (Click to override clef or key)`}
                               className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold shadow border transition-all cursor-pointer ${
                                 isOpenChip || isStaffOverridden
-                                  ? "bg-[#1a1714]/95 border-[#d4af6a]/80 text-[#e3c27d]"
-                                  : "bg-[#1a1714]/80 border-stone-700/80 text-stone-200 opacity-70 hover:opacity-100 hover:border-[#d4af6a]/70"
+                                  ? "bg-[#1a1714]/95 border-[#d4af6a]/80 text-[#e3c27d] opacity-95"
+                                  : "bg-[#1a1714]/75 border-stone-700/70 text-stone-300 opacity-35 hover:opacity-100 hover:border-[#d4af6a]/70"
                               }`}
                             >
                               <span className="text-[11px] leading-none">{clefMeta.symbol}</span>
@@ -4432,13 +4709,24 @@ export function ScorePdfPreviewModal({
                   })()}
 
                 {/* Screen-Pixel Crisp Animated Hover Pulse Reticle + Recognized Pitch Badge */}
-                {hoveredSnapNote && !gestureDrag && !sweepState && (
-                  <NoteHoverPulseReticle
-                    leftPct={hoveredSnapNote.x * 100}
-                    topPct={hoveredSnapNote.y * 100}
-                    badgeText={pitchesByNoteId[hoveredSnapNote.id]?.pitchName}
-                  />
-                )}
+                {hoveredSnapNote &&
+                  !gestureDrag &&
+                  !sweepState &&
+                  (() => {
+                    const p = pitchesByNoteId[hoveredSnapNote.id];
+                    const badge = p
+                      ? p.aiVerified
+                        ? `✦ ${p.pitchName}`
+                        : p.pitchName
+                      : undefined;
+                    return (
+                      <NoteHoverPulseReticle
+                        leftPct={hoveredSnapNote.x * 100}
+                        topPct={hoveredSnapNote.y * 100}
+                        badgeText={badge}
+                      />
+                    );
+                  })()}
 
                 {/* Golden Placement Confirmation Ripple */}
                 {dropRipple && (
@@ -4456,8 +4744,13 @@ export function ScorePdfPreviewModal({
                     const dx = gestureDrag.curClientX - gestureDrag.startClientX;
                     const dy = gestureDrag.curClientY - gestureDrag.startClientY;
                     const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                    const gesturePitch = gestureDrag.snappedNote
-                      ? pitchesByNoteId[gestureDrag.snappedNote.id]?.pitchName
+                    const p = gestureDrag.snappedNote
+                      ? pitchesByNoteId[gestureDrag.snappedNote.id]
+                      : undefined;
+                    const gesturePitch = p
+                      ? p.aiVerified
+                        ? `✦ ${p.pitchName}`
+                        : p.pitchName
                       : undefined;
                     return (
                       <QuickGestureRadialHud

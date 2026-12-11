@@ -843,6 +843,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       {work.imslp_url && (
         <WorkImslpEditions
           workId={work.id}
+          workTitle={work.title}
           imslpUrl={work.imslp_url}
           workKeySignature={work.key_signature}
         />
