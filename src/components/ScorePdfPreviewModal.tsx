@@ -3229,7 +3229,7 @@ export function ScorePdfPreviewModal({
         {/* Right Canvas Area */}
         <div
           ref={scrollContainerRef}
-          className="flex-1 overflow-auto bg-[#0b0a09] flex flex-col items-center p-4 sm:p-6"
+          className="flex-1 min-w-0 overflow-auto bg-[#0b0a09] p-4 sm:p-6"
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
@@ -3240,12 +3240,12 @@ export function ScorePdfPreviewModal({
           }}
         >
           {loadingPdf ? (
-            <div className="my-auto flex flex-col items-center gap-3 text-stone-400">
+            <div className="min-h-full flex flex-col items-center justify-center gap-3 text-stone-400">
               <Loader2 className="w-7 h-7 animate-spin text-[#d4af6a]" />
               <p className="text-sm">Rendering PDF & computing perceptual ink fingerprints...</p>
             </div>
           ) : !pdfDoc ? (
-            <div className="my-auto max-w-md w-full rounded-2xl border-2 border-dashed border-stone-700 bg-[#151310] p-8 text-center space-y-4">
+            <div className="mx-auto my-12 max-w-md w-full rounded-2xl border-2 border-dashed border-stone-700 bg-[#151310] p-8 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-amber-950/60 border border-amber-800/60 flex items-center justify-center mx-auto">
                 <Upload className="w-6 h-6 text-[#d4af6a]" />
               </div>
@@ -3274,7 +3274,7 @@ export function ScorePdfPreviewModal({
               </button>
             </div>
           ) : (
-            <div className="space-y-3 flex flex-col items-center">
+            <div className="mx-auto w-fit space-y-3 flex flex-col items-center">
               <div className="text-[11px] text-stone-400 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
                 <span>
                   PDF p.<strong className="text-stone-200">{currentPage}</strong>/{numPages}
