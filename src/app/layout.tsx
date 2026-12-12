@@ -66,7 +66,7 @@ export default function RootLayout({
           <SuggestCatalogModal />
           <main className="flex-1">{children}</main>
           <SitePlayerDock />
-          <footer className="border-t border-stone-200/80 dark:border-stone-800/80 bg-white/70 dark:bg-[#161412]/80 mt-16 pb-20 print:hidden">
+          <footer className="border-t border-stone-200/80 dark:border-stone-800/80 bg-white/70 dark:bg-[#161412]/80 mt-16 pb-32 print:hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500 dark:text-stone-400">
             <div className="flex items-center gap-2">
               <span className="font-serif text-sm font-semibold text-stone-800 dark:text-stone-200">

@@ -1,24 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  Bookmark,
   Check,
-  Eye,
-  EyeOff,
+  ChevronDown,
+  ChevronUp,
   Heart,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
-  Radio,
   RotateCcw,
   RotateCw,
   Send,
+  Timer,
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -28,12 +28,42 @@ import {
   toSpotifyEmbedUrl,
 } from "@/lib/streaming";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
-import type { EnrichedReflection, ReflectionCategory } from "@/types/database";
+import type {
+  EnrichedReflection,
+  ReflectionCategory,
+  WorkLandmark,
+} from "@/types/database";
 import {
   dispatchReflectionsChanged,
   getReflectionCategoryMeta,
   REFLECTION_CATEGORIES,
 } from "@/lib/reflections";
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+type NoteMode = "off" | "subtle" | "lively";
+
+const NOTE_MODE_META: Record<NoteMode, { label: string; gapMs: number }> = {
+  off: { label: "Comments off", gapMs: Infinity },
+  subtle: { label: "Subtle — one comment every ~45s at most", gapMs: 45000 },
+  lively: { label: "Lively — one comment every ~15s at most", gapMs: 15000 },
+};
+
+/** Muted concert-hall palette — one hue per movement. */
+const MOVEMENT_COLORS = [
+  "#d4af6a", // gold
+  "#7fb4a8", // verdigris
+  "#c98a8a", // rose
+  "#8f9fd6", // slate blue
+  "#b9a76a", // olive
+  "#a98bc7", // violet
+  "#7aa6c2", // steel
+  "#c79a6b", // copper
+];
+
+const HEAT_BINS = 100;
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -46,6 +76,37 @@ function formatClock(seconds: number): string {
   return `${mins}:${String(rem).padStart(2, "0")}`;
 }
 
+/** A landmark is a "section" (tier 2) unless it is a bare rehearsal letter. */
+function isSectionLandmark(lm: WorkLandmark): boolean {
+  if (lm.landmark_type !== "rehearsal") return true;
+  const label = lm.label.trim();
+  if (!label) return false;
+  if (/^rehearsal\s/i.test(label)) return false;
+  if (lm.rehearsal_mark && label === lm.rehearsal_mark) return false;
+  return true;
+}
+
+interface TimedLandmark {
+  lm: WorkLandmark;
+  sec: number;
+  isSection: boolean;
+}
+
+interface Segment {
+  key: string;
+  movementId: number | null;
+  movementNumber: number | null;
+  label: string;
+  title: string;
+  start: number;
+  end: number;
+  color: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Component                                                           */
+/* ------------------------------------------------------------------ */
+
 export function SitePlayerDock() {
   const {
     track,
@@ -56,14 +117,12 @@ export function SitePlayerDock() {
     setVideoExpanded,
     chapters,
     activeChapter,
-    activeLandmark,
     registerYouTubeIframe,
     togglePlay,
     seekTo,
     nudge,
     switchPlatform,
     jumpToMovement,
-    jumpToLandmark,
     stampLandmarkTime,
     addQuickLandmark,
     closePlayer,
@@ -71,34 +130,49 @@ export function SitePlayerDock() {
     initialAutoPlay,
   } = useGlobalPlayer();
 
-  const [stripMode, setStripMode] = useState<"movements" | "landmarks" | "notes">(
-    "movements"
-  );
-  const [tapSyncOpen, setTapSyncOpen] = useState(false);
+  // Auth
   const [signedIn, setSignedIn] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [justStampedId, setJustStampedId] = useState<number | null>(null);
 
-  // Phase 21: Live Running Timeline Reflections
+  // Layout
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"structure" | "notes">("structure");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [hover, setHover] = useState<{ pct: number; sec: number } | null>(null);
+
+  // Sync (tap-to-time landmarks)
+  const [syncMode, setSyncMode] = useState(false);
+  const [justStampedId, setJustStampedId] = useState<number | null>(null);
+  const [newMark, setNewMark] = useState("");
+  const [newLabel, setNewLabel] = useState("");
+  const [addingLm, setAddingLm] = useState(false);
+
+  // Reflections
   const [reflections, setReflections] = useState<EnrichedReflection[]>([]);
-  const [showLiveBubbles, setShowLiveBubbles] = useState(true);
-  const [pinnedReflectionId, setPinnedReflectionId] = useState<number | null>(null);
-  const [dismissedBubbleId, setDismissedBubbleId] = useState<number | null>(null);
+  const [noteMode, setNoteMode] = useState<NoteMode>("subtle");
+  const [bubble, setBubble] = useState<{
+    ref: EnrichedReflection;
+    more: number;
+    shownAt: number;
+  } | null>(null);
+  const bubbleHoverRef = useRef(false);
+  const lastBubbleWallRef = useRef(0);
+  const prevTimeRef = useRef(0);
+  const [notesFilter, setNotesFilter] = useState<ReflectionCategory | "all">("all");
+  const [notesSort, setNotesSort] = useState<"time" | "top">("time");
+  const [notesRange, setNotesRange] = useState<[number, number] | null>(null);
+  const [highlightNoteId, setHighlightNoteId] = useState<number | null>(null);
+  const [expandedNoteId, setExpandedNoteId] = useState<number | null>(null);
+
+  // Composer
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerTs, setComposerTs] = useState(0);
   const [composerCat, setComposerCat] = useState<ReflectionCategory>("listening");
-  const [composerInstrument, setComposerInstrument] = useState("");
   const [composerBody, setComposerBody] = useState("");
   const [composerSaving, setComposerSaving] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
-  // Quick add rehearsal letter / section form inside Tap-to-Sync popover
-  const [newMark, setNewMark] = useState("");
-  const [newLabel, setNewLabel] = useState("");
-  const [newType, setNewType] = useState<
-    "rehearsal" | "section" | "theme" | "cadenza" | "coda"
-  >("rehearsal");
-  const [addingLm, setAddingLm] = useState(false);
+  /* ---------------- Auth & persisted prefs ---------------- */
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -111,8 +185,30 @@ export function SitePlayerDock() {
       setSignedIn(Boolean(session?.user));
       setAccessToken(session?.access_token ?? null);
     });
+    try {
+      const saved = window.localStorage.getItem("opus_player_note_mode");
+      if (saved === "off" || saved === "subtle" || saved === "lively") {
+        setNoteMode(saved);
+      }
+    } catch {
+      // ignore
+    }
     return () => subscription.unsubscribe();
   }, []);
+
+  function cycleNoteMode() {
+    const next: NoteMode =
+      noteMode === "subtle" ? "lively" : noteMode === "lively" ? "off" : "subtle";
+    setNoteMode(next);
+    setBubble(null);
+    try {
+      window.localStorage.setItem("opus_player_note_mode", next);
+    } catch {
+      // ignore
+    }
+  }
+
+  /* ---------------- Load reflections ---------------- */
 
   const loadReflections = useCallback(async () => {
     if (!track) {
@@ -120,18 +216,14 @@ export function SitePlayerDock() {
       return;
     }
     const params = new URLSearchParams({ work_id: String(track.workId) });
-    if (track.recordingId) {
-      params.set("recording_id", String(track.recordingId));
-    }
+    if (track.recordingId) params.set("recording_id", String(track.recordingId));
     try {
       const res = await fetch(`/api/v1/reflections?${params.toString()}`, {
         headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
       });
       if (!res.ok) return;
       const data = (await res.json()) as { reflections?: EnrichedReflection[] };
-      if (Array.isArray(data.reflections)) {
-        setReflections(data.reflections);
-      }
+      if (Array.isArray(data.reflections)) setReflections(data.reflections);
     } catch {
       // non-fatal
     }
@@ -145,39 +237,163 @@ export function SitePlayerDock() {
     if (!track) return;
     const onChanged = (ev: Event) => {
       const detail = (ev as CustomEvent<{ workId?: number }>).detail;
-      if (!detail?.workId || detail.workId === track.workId) {
-        void loadReflections();
-      }
+      if (!detail?.workId || detail.workId === track.workId) void loadReflections();
     };
     window.addEventListener("opus:reflections-changed", onChanged);
     return () => window.removeEventListener("opus:reflections-changed", onChanged);
   }, [track, loadReflections]);
 
-  // Active live reflection bubble: either explicitly clicked/pinned or triggered within [ts, ts + 9s]
-  const liveBubbleReflection = useMemo<EnrichedReflection | null>(() => {
-    if (pinnedReflectionId !== null) {
-      return reflections.find((r) => r.id === pinnedReflectionId) ?? null;
+  /* ---------------- Structure model ---------------- */
+
+  const dur = durationSeconds;
+
+  const segments = useMemo<Segment[]>(() => {
+    if (!track || dur <= 0) return [];
+    const sorted = [...chapters].sort((a, b) => a.startSeconds - b.startSeconds);
+    if (sorted.length === 0) {
+      return [
+        {
+          key: "whole",
+          movementId: null,
+          movementNumber: null,
+          label: "",
+          title: track.workTitle,
+          start: 0,
+          end: dur,
+          color: MOVEMENT_COLORS[0],
+        },
+      ];
     }
-    if (!showLiveBubbles || !isPlaying || reflections.length === 0) return null;
-    let match: EnrichedReflection | null = null;
+    return sorted.map((ch, i) => ({
+      key: `mv-${ch.movementNumber}`,
+      movementId: ch.movementId,
+      movementNumber: ch.movementNumber,
+      label: ch.label,
+      title: ch.title,
+      start: Math.max(0, Math.min(dur, ch.startSeconds)),
+      end: i < sorted.length - 1 ? Math.min(dur, sorted[i + 1].startSeconds) : dur,
+      color: MOVEMENT_COLORS[i % MOVEMENT_COLORS.length],
+    }));
+  }, [track, chapters, dur]);
+
+  const colorByMovementId = useMemo(() => {
+    const map = new Map<number, string>();
+    segments.forEach((s) => {
+      if (s.movementId !== null) map.set(s.movementId, s.color);
+    });
+    return map;
+  }, [segments]);
+
+  const timedLandmarks = useMemo<TimedLandmark[]>(() => {
+    if (!track) return [];
+    return track.landmarks
+      .map((lm) => ({
+        lm,
+        sec: track.recordingLandmarkTimes[lm.id],
+        isSection: isSectionLandmark(lm),
+      }))
+      .filter((x): x is TimedLandmark => typeof x.sec === "number")
+      .sort((a, b) => a.sec - b.sec);
+  }, [track]);
+
+  const sectionMarks = useMemo(
+    () => timedLandmarks.filter((t) => t.isSection),
+    [timedLandmarks]
+  );
+  const letterMarks = useMemo(
+    () => timedLandmarks.filter((t) => Boolean(t.lm.rehearsal_mark)),
+    [timedLandmarks]
+  );
+
+  const infoAt = useCallback(
+    (
+      sec: number
+    ): { seg: Segment | null; section: TimedLandmark | null; letter: TimedLandmark | null } => {
+      const seg =
+        [...segments].reverse().find((s) => sec + 0.5 >= s.start) ?? segments[0] ?? null;
+      const passedSections = sectionMarks.filter((s) => sec + 0.5 >= s.sec);
+      let section: TimedLandmark | null =
+        passedSections.length > 0 ? passedSections[passedSections.length - 1] : null;
+      if (section !== null && seg !== null && section.sec < seg.start) section = null;
+      const passedLetters = letterMarks.filter((l) => sec + 0.5 >= l.sec);
+      const letter: TimedLandmark | null =
+        passedLetters.length > 0 ? passedLetters[passedLetters.length - 1] : null;
+      return { seg, section, letter };
+    },
+    [segments, sectionMarks, letterMarks]
+  );
+
+  const live = infoAt(currentTimeSeconds);
+
+  /* ---------------- Comment density + organic surfacing ---------------- */
+
+  const heat = useMemo(() => {
+    const bins = new Array<number>(HEAT_BINS).fill(0);
+    if (dur <= 0) return { bins, max: 0 };
     for (const r of reflections) {
-      if (
-        currentTimeSeconds >= r.timestamp_seconds &&
-        currentTimeSeconds <= r.timestamp_seconds + 9
-      ) {
-        match = r;
-      }
+      const idx = Math.min(HEAT_BINS - 1, Math.floor((r.timestamp_seconds / dur) * HEAT_BINS));
+      if (idx >= 0) bins[idx] += 1;
     }
-    if (match && match.id === dismissedBubbleId) return null;
-    return match;
-  }, [
-    pinnedReflectionId,
-    showLiveBubbles,
-    isPlaying,
-    reflections,
-    currentTimeSeconds,
-    dismissedBubbleId,
-  ]);
+    return { bins, max: Math.max(0, ...bins) };
+  }, [reflections, dur]);
+
+  // Only forward, continuous playback crossings surface a comment; seeks never do.
+  useEffect(() => {
+    const prev = prevTimeRef.current;
+    prevTimeRef.current = currentTimeSeconds;
+    if (noteMode === "off" || !isPlaying || composerOpen || reflections.length === 0) return;
+    const delta = currentTimeSeconds - prev;
+    if (delta <= 0 || delta > 2.5) return;
+    const crossed = reflections.some(
+      (r) => r.timestamp_seconds > prev && r.timestamp_seconds <= currentTimeSeconds
+    );
+    if (!crossed) return;
+    const now = Date.now();
+    if (now - lastBubbleWallRef.current < NOTE_MODE_META[noteMode].gapMs) return;
+
+    // Cluster nearby notes and surface the single most-appreciated one
+    const cluster = reflections.filter(
+      (r) => Math.abs(r.timestamp_seconds - currentTimeSeconds) <= 8
+    );
+    if (cluster.length === 0) return;
+    const best = [...cluster].sort(
+      (a, b) =>
+        b.like_count * 3 +
+        (b.replies?.length ?? 0) * 2 -
+        (a.like_count * 3 + (a.replies?.length ?? 0) * 2)
+    )[0];
+    lastBubbleWallRef.current = now;
+    setBubble({ ref: best, more: cluster.length - 1, shownAt: now });
+  }, [currentTimeSeconds, isPlaying, noteMode, composerOpen, reflections]);
+
+  useEffect(() => {
+    if (!bubble) return;
+    const id = window.setInterval(() => {
+      if (!bubbleHoverRef.current && Date.now() - bubble.shownAt > 7000) {
+        setBubble(null);
+      }
+    }, 400);
+    return () => window.clearInterval(id);
+  }, [bubble]);
+
+  /* ---------------- Actions ---------------- */
+
+  function openNotesAt(range: [number, number] | null, focusId: number | null = null) {
+    setPanelOpen(true);
+    setMobileTab("notes");
+    setNotesRange(range);
+    setHighlightNoteId(focusId);
+    if (focusId) setExpandedNoteId(focusId);
+  }
+
+  function openComposer() {
+    setComposerTs(Math.floor(currentTimeSeconds));
+    setComposerError(null);
+    setComposerOpen(true);
+    setPanelOpen(true);
+    setMobileTab("notes");
+    setNotesRange(null);
+  }
 
   async function handleToggleLike(reflectionId: number) {
     if (!accessToken) return;
@@ -195,13 +411,17 @@ export function SitePlayerDock() {
             : r
         )
       );
-      if (track) dispatchReflectionsChanged(track.workId);
+      setBubble((b) =>
+        b && b.ref.id === reflectionId
+          ? { ...b, ref: { ...b.ref, liked_by_me: data.liked, like_count: data.likeCount } }
+          : b
+      );
     } catch {
       // ignore
     }
   }
 
-  async function handleDropReflection(e: React.FormEvent) {
+  async function handleSubmitNote(e: React.FormEvent) {
     e.preventDefault();
     if (!track || !accessToken) return;
     const text = composerBody.trim();
@@ -209,15 +429,7 @@ export function SitePlayerDock() {
     setComposerSaving(true);
     setComposerError(null);
     try {
-      // Resolve movement_id from chapters at composerTs
-      let detectedMovementId: number | null = activeChapter?.movementId ?? null;
-      if (chapters.length > 0) {
-        let best = chapters[0];
-        for (const ch of chapters) {
-          if (ch.startSeconds <= composerTs + 1) best = ch;
-        }
-        detectedMovementId = best.movementId;
-      }
+      const seg = infoAt(composerTs).seg;
       const res = await fetch("/api/v1/reflections", {
         method: "POST",
         headers: {
@@ -227,67 +439,38 @@ export function SitePlayerDock() {
         body: JSON.stringify({
           work_id: track.workId,
           recording_id: track.recordingId ?? null,
-          movement_id: detectedMovementId,
+          movement_id: seg?.movementId ?? null,
           timestamp_seconds: Math.max(0, Math.floor(composerTs)),
           category: composerCat,
-          instrument_tag: composerInstrument.trim() || null,
           body: text,
         }),
       });
-      const data = (await res.json()) as {
-        reflection?: EnrichedReflection;
-        error?: string;
-      };
+      const data = (await res.json()) as { reflection?: EnrichedReflection; error?: string };
       if (!res.ok || !data.reflection) {
-        setComposerError(data.error || "Could not post reflection.");
+        setComposerError(data.error || "Could not post comment.");
         return;
       }
       setReflections((prev) =>
-        [...prev, data.reflection!].sort(
-          (a, b) => a.timestamp_seconds - b.timestamp_seconds
-        )
+        [...prev, data.reflection!].sort((a, b) => a.timestamp_seconds - b.timestamp_seconds)
       );
-      setPinnedReflectionId(data.reflection.id);
+      setHighlightNoteId(data.reflection.id);
       setComposerBody("");
       setComposerOpen(false);
-      setStripMode("notes");
       dispatchReflectionsChanged(track.workId);
     } catch {
-      setComposerError("Network error while saving reflection.");
+      setComposerError("Network error while saving.");
     } finally {
       setComposerSaving(false);
     }
   }
 
-  if (!track) return null;
-
-  const ytId = extractYouTubeId(track.youtubeUrl);
-  const appleEmbed = toAppleMusicEmbedUrl(track.appleMusicUrl);
-  const spotifyEmbed = toSpotifyEmbedUrl(track.spotifyUrl);
-
-  const progressPct =
-    durationSeconds > 0
-      ? Math.min(100, Math.max(0, (currentTimeSeconds / durationSeconds) * 100))
-      : 0;
-
-  const timedLandmarks = track.landmarks
-    .map((lm) => ({
-      lm,
-      sec: track.recordingLandmarkTimes[lm.id],
-    }))
-    .filter(
-      (x): x is { lm: (typeof track.landmarks)[number]; sec: number } =>
-        typeof x.sec === "number"
-    )
-    .sort((a, b) => a.sec - b.sec);
-
   async function handleTapStamp(landmarkId: number) {
     const ok = await stampLandmarkTime(landmarkId, currentTimeSeconds);
     if (ok) {
       setJustStampedId(landmarkId);
-      setTimeout(() => {
+      window.setTimeout(() => {
         setJustStampedId((cur) => (cur === landmarkId ? null : cur));
-      }, 1500);
+      }, 1400);
     }
   }
 
@@ -296,413 +479,97 @@ export function SitePlayerDock() {
     if (!newLabel.trim() && !newMark.trim()) return;
     setAddingLm(true);
     try {
-      const label = newLabel.trim() || `Rehearsal ${newMark.trim()}`;
+      const mark = newMark.trim() || null;
       const created = await addQuickLandmark({
-        movementId: activeChapter?.movementId ?? null,
-        landmarkType: newType,
-        rehearsalMark: newMark.trim() || null,
-        label,
+        movementId: live.seg?.movementId ?? activeChapter?.movementId ?? null,
+        landmarkType: mark && !newLabel.trim() ? "rehearsal" : "section",
+        rehearsalMark: mark,
+        label: newLabel.trim() || `Rehearsal ${mark}`,
         timestampSeconds: currentTimeSeconds,
       });
       if (created) {
         setNewMark("");
         setNewLabel("");
-        setStripMode("landmarks");
       }
     } finally {
       setAddingLm(false);
     }
   }
 
+  /* ---------------- Derived notes list ---------------- */
+
+  const visibleNotes = useMemo(() => {
+    let list = reflections;
+    if (notesFilter !== "all") list = list.filter((r) => r.category === notesFilter);
+    if (notesRange) {
+      list = list.filter(
+        (r) => r.timestamp_seconds >= notesRange[0] && r.timestamp_seconds <= notesRange[1]
+      );
+    }
+    const sorted = [...list];
+    if (notesSort === "top") {
+      sorted.sort((a, b) => b.like_count - a.like_count || a.timestamp_seconds - b.timestamp_seconds);
+    } else {
+      sorted.sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
+    }
+    return sorted;
+  }, [reflections, notesFilter, notesRange, notesSort]);
+
+  const [notesLimit, setNotesLimit] = useState(60);
+  useEffect(() => setNotesLimit(60), [notesFilter, notesRange, notesSort]);
+
+  /* ---------------- Render ---------------- */
+
+  if (!track) return null;
+
+  const ytId = extractYouTubeId(track.youtubeUrl);
+  const appleEmbed = toAppleMusicEmbedUrl(track.appleMusicUrl);
+  const spotifyEmbed = toSpotifyEmbedUrl(track.spotifyUrl);
+  const isYt = track.platform === "youtube" && Boolean(ytId);
+  const hasTimeline = isYt && dur > 0 && segments.length > 0;
+  const progressPct = dur > 0 ? Math.min(100, Math.max(0, (currentTimeSeconds / dur) * 100)) : 0;
+  const pct = (sec: number) => Math.min(100, Math.max(0, (sec / dur) * 100));
+  const canSync = signedIn && Boolean(track.recordingId);
+  const hoverInfo = hover ? infoAt(hover.sec) : null;
+  const hoverBinCount = hover ? heat.bins[Math.min(HEAT_BINS - 1, Math.floor((hover.sec / dur) * HEAT_BINS))] ?? 0 : 0;
+
+  const untimedByMovement = new Map<number | "none", WorkLandmark[]>();
+  for (const lm of track.landmarks) {
+    if (typeof track.recordingLandmarkTimes[lm.id] === "number") continue;
+    const key = lm.movement_id ?? "none";
+    untimedByMovement.set(key, [...(untimedByMovement.get(key) ?? []), lm]);
+  }
+
   return (
     <div className="fixed bottom-0 inset-x-0 z-[60] pointer-events-none print:hidden">
-      {/* Right-Corner Floating Video / Embed Popout + Live Reflection Bubble & Composer */}
-      <div className="max-w-7xl mx-auto px-4 flex justify-end items-end gap-3 mb-2">
-        {/* Live Reflection Toast / Pinned Bubble */}
-        {liveBubbleReflection && track.platform === "youtube" && !composerOpen && (
-          <div className="pointer-events-auto mr-auto max-w-md rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/40 text-[#f3efe6] shadow-2xl px-4 py-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#d4af6a]/20 text-[#f3dfae] border border-[#d4af6a]/40 shrink-0">
-                  {formatClock(liveBubbleReflection.timestamp_seconds)}
-                </span>
-                <span
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
-                    getReflectionCategoryMeta(liveBubbleReflection.category).badgeClass
-                  }`}
-                >
-                  {getReflectionCategoryMeta(liveBubbleReflection.category).shortLabel}
-                </span>
-                {liveBubbleReflection.instrument_tag && (
-                  <span className="text-[10px] text-stone-400 truncate">
-                    · {liveBubbleReflection.instrument_tag}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPinnedReflectionId(null);
-                  setDismissedBubbleId(liveBubbleReflection.id);
-                }}
-                className="p-0.5 rounded text-stone-400 hover:text-white cursor-pointer"
-                title="Dismiss note"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <p className="text-xs text-stone-100 leading-relaxed">
-              {liveBubbleReflection.body}
-            </p>
-            <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-stone-400">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {liveBubbleReflection.author.handle ? (
-                  <Link
-                    href={`/musicians/${liveBubbleReflection.author.handle}`}
-                    className="font-medium text-stone-200 hover:text-[#d4af6a] truncate"
-                  >
-                    {liveBubbleReflection.author.display_name}
-                  </Link>
-                ) : (
-                  <span className="font-medium text-stone-200 truncate">
-                    {liveBubbleReflection.author.display_name}
-                  </span>
-                )}
-                {liveBubbleReflection.movement_summary && (
-                  <span className="truncate opacity-75">
-                    · {liveBubbleReflection.movement_summary.label}{" "}
-                    {liveBubbleReflection.movement_summary.title}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                disabled={!signedIn}
-                onClick={() => void handleToggleLike(liveBubbleReflection.id)}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border transition cursor-pointer disabled:opacity-50 ${
-                  liveBubbleReflection.liked_by_me
-                    ? "bg-rose-500/20 border-rose-400/50 text-rose-300"
-                    : "border-stone-700 text-stone-300 hover:border-stone-500"
-                }`}
-              >
-                <Heart
-                  className={`w-3 h-3 ${
-                    liveBubbleReflection.liked_by_me ? "fill-current" : ""
-                  }`}
-                />
-                <span>{liveBubbleReflection.like_count}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Drop Timestamped Reflection Composer Popover */}
-        {composerOpen && track.platform === "youtube" && (
-          <div className="pointer-events-auto w-80 sm:w-96 rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/45 text-[#f3efe6] shadow-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between gap-2">
-              <div>
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-[#d4af6a] flex items-center gap-1">
-                  <MessageSquarePlus className="w-3 h-3" />
-                  Pin Reflection at {formatClock(composerTs)}
-                </span>
-                <p className="text-[11px] text-stone-400">
-                  {activeChapter
-                    ? `${activeChapter.label} ${activeChapter.title}`
-                    : track.workTitle}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setComposerOpen(false)}
-                className="p-1 rounded text-stone-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {!signedIn ? (
-              <div className="p-4 text-xs text-stone-300 space-y-2">
-                <p>Sign in to drop a timestamped reflection on this timeline.</p>
-                <Link
-                  href="/studio"
-                  className="inline-block px-3 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] font-semibold"
-                >
-                  Sign In to My Studio
-                </Link>
-              </div>
-            ) : (
-              <form onSubmit={handleDropReflection} className="p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setComposerTs((t) => Math.max(0, t - 5))}
-                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 cursor-pointer"
-                    >
-                      -5s
-                    </button>
-                    <span className="font-mono text-xs font-bold text-[#f3dfae] px-2 py-0.5 rounded bg-black/40 border border-stone-700">
-                      {formatClock(composerTs)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setComposerTs((t) => t + 5)}
-                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 cursor-pointer"
-                    >
-                      +5s
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setComposerTs(Math.floor(currentTimeSeconds))}
-                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] text-amber-300 cursor-pointer"
-                    >
-                      Now
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={composerInstrument}
-                    onChange={(e) => setComposerInstrument(e.target.value)}
-                    placeholder="Instrument (e.g. Cello)"
-                    className="w-32 px-2 py-1 rounded-lg bg-[#141210] border border-stone-700 text-[11px] text-white"
-                  />
-                </div>
-
-                <div className="flex flex-wrap gap-1">
-                  {REFLECTION_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setComposerCat(cat.id)}
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-pointer transition ${
-                        composerCat === cat.id
-                          ? cat.badgeClass
-                          : "border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200"
-                      }`}
-                    >
-                      {cat.shortLabel}
-                    </button>
-                  ))}
-                </div>
-
-                <textarea
-                  rows={3}
-                  value={composerBody}
-                  onChange={(e) => setComposerBody(e.target.value)}
-                  placeholder="Share a listening observation, bowing/phrasing tip, harmonic insight, or question about this exact moment..."
-                  className="w-full px-2.5 py-2 rounded-xl bg-[#141210] border border-stone-700 text-xs text-white placeholder:text-stone-500 resize-none focus:outline-none focus:border-[#d4af6a]"
-                />
-
-                {composerError && (
-                  <p className="text-[11px] text-rose-400">{composerError}</p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={composerSaving || composerBody.trim().length < 2}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] text-xs font-semibold hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {composerSaving
-                    ? "Pinning..."
-                    : `Pin Note at ${formatClock(composerTs)}`}
-                </button>
-              </form>
-            )}
-          </div>
-        )}
-
-        {/* Tap-to-Sync Live Stamping Popover */}
-        {tapSyncOpen && track.platform === "youtube" && (
-          <div className="pointer-events-auto w-80 sm:w-96 max-h-[60vh] flex flex-col rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/35 text-[#f3efe6] shadow-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between gap-2">
-              <div>
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-[#d4af6a] flex items-center gap-1">
-                  <Radio className="w-3 h-3 animate-pulse" />
-                  Tap-to-Sync · Live at {formatClock(currentTimeSeconds)}
-                </span>
-                <p className="text-[11px] text-stone-400">
-                  Tap any rehearsal letter or section on the beat to stamp its
-                  exact timestamp.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTapSyncOpen(false)}
-                className="p-1 rounded text-stone-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {!signedIn ? (
-              <div className="p-4 text-xs text-stone-300 space-y-2">
-                <p>Sign in to stamp live rehearsal timestamps.</p>
-                <Link
-                  href="/studio"
-                  className="inline-block px-3 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] font-semibold"
-                >
-                  Sign In to My Studio
-                </Link>
-              </div>
-            ) : !track.recordingId ? (
-              <div className="p-4 text-xs text-stone-400">
-                Save this video as a cataloged recording on the work page to
-                persist per-recording landmark timestamps.
-              </div>
-            ) : (
-              <div className="p-3 space-y-3 overflow-y-auto">
-                {/* Quick Create & Stamp New Landmark */}
-                <form
-                  onSubmit={handleQuickAddLandmark}
-                  className="p-2.5 rounded-xl bg-black/35 border border-stone-800 space-y-2"
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 block">
-                    Add &amp; Stamp New Mark at {formatClock(currentTimeSeconds)}
-                  </span>
-                  <div className="grid grid-cols-12 gap-1.5">
-                    <input
-                      type="text"
-                      value={newMark}
-                      onChange={(e) => setNewMark(e.target.value)}
-                      placeholder="A / 1"
-                      title="Rehearsal letter or number"
-                      className="col-span-3 px-2 py-1 rounded-lg bg-[#141210] border border-stone-700 text-xs font-serif text-center text-white"
-                    />
-                    <input
-                      type="text"
-                      value={newLabel}
-                      onChange={(e) => setNewLabel(e.target.value)}
-                      placeholder="Section (e.g. Second Theme)"
-                      className="col-span-6 px-2 py-1 rounded-lg bg-[#141210] border border-stone-700 text-xs text-white"
-                    />
-                    <select
-                      value={newType}
-                      onChange={(e) =>
-                        setNewType(
-                          e.target.value as
-                            | "rehearsal"
-                            | "section"
-                            | "theme"
-                            | "cadenza"
-                            | "coda"
-                        )
-                      }
-                      className="col-span-3 px-1.5 py-1 rounded-lg bg-[#141210] border border-stone-700 text-[11px] text-stone-200"
-                    >
-                      <option value="rehearsal">Letter</option>
-                      <option value="section">Section</option>
-                      <option value="theme">Theme</option>
-                      <option value="cadenza">Cadenza</option>
-                      <option value="coda">Coda</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={addingLm || (!newLabel.trim() && !newMark.trim())}
-                    className="w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] text-xs font-semibold hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Stamp at {formatClock(currentTimeSeconds)}
-                  </button>
-                </form>
-
-                {/* Existing Work Landmarks List (1-tap stamp) */}
-                {track.landmarks.length > 0 && (
-                  <div className="space-y-1">
-                    {track.landmarks.map((lm) => {
-                      const sec = track.recordingLandmarkTimes[lm.id];
-                      const stamped = justStampedId === lm.id;
-                      return (
-                        <div
-                          key={lm.id}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-stone-900/70 border border-stone-800/80"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            {lm.rehearsal_mark && (
-                              <span className="inline-flex items-center justify-center min-w-[1.35rem] h-5 px-1 rounded bg-[#d4af6a] text-[#11100e] font-serif font-bold text-[11px] shrink-0">
-                                {lm.rehearsal_mark}
-                              </span>
-                            )}
-                            <span className="text-xs text-stone-200 truncate">
-                              {lm.label}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {typeof sec === "number" && (
-                              <button
-                                type="button"
-                                onClick={() => seekTo(sec, true)}
-                                className="font-mono text-[10px] text-emerald-300 hover:underline cursor-pointer"
-                                title="Jump to stamped time"
-                              >
-                                {formatClock(sec)}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleTapStamp(lm.id)}
-                              className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
-                                stamped
-                                  ? "bg-emerald-500 text-white"
-                                  : "bg-amber-500/20 border border-amber-400/40 text-[#e5c27b] hover:bg-amber-500/35"
-                              }`}
-                            >
-                              {stamped ? (
-                                <span className="inline-flex items-center gap-0.5">
-                                  <Check className="w-2.5 h-2.5" /> Saved
-                                </span>
-                              ) : (
-                                "Tap Now"
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Persistent Visible Media Frame (YouTube PiP / Apple Music / Spotify) */}
+      {/* ======= Floating media frame (YouTube must stay visible while playing) ======= */}
+      <div className="max-w-7xl mx-auto px-4 flex justify-end mb-2">
         <div
-          className={`pointer-events-auto rounded-2xl overflow-hidden border border-stone-700/90 bg-[#141210] shadow-2xl transition-all duration-200 ${
+          className={`pointer-events-auto rounded-xl overflow-hidden ring-1 ring-white/10 bg-black shadow-2xl transition-all duration-300 ${
             track.platform === "youtube"
               ? videoExpanded
                 ? "w-[360px] sm:w-[440px]"
-                : "w-56 sm:w-64"
+                : "w-48 sm:w-56"
               : "w-80 sm:w-96"
           }`}
         >
           {track.platform === "youtube" && ytId && (
-            <div className="aspect-video w-full bg-black relative">
+            <div className="aspect-video w-full">
               <iframe
                 ref={registerYouTubeIframe}
                 key={`dock-yt-${ytId}`}
                 src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0&enablejsapi=1${
                   initialAutoPlay ? "&autoplay=1" : ""
-                }${
-                  initialStartSeconds > 0
-                    ? `&start=${initialStartSeconds}`
-                    : ""
-                }`}
+                }${initialStartSeconds > 0 ? `&start=${initialStartSeconds}` : ""}`}
                 onLoad={(e) => {
                   const win = e.currentTarget.contentWindow;
-                  const register = () => {
+                  const register = () =>
                     win?.postMessage(
-                      JSON.stringify({
-                        event: "listening",
-                        id: 1,
-                        channel: "widget",
-                      }),
+                      JSON.stringify({ event: "listening", id: 1, channel: "widget" }),
                       "*"
                     );
-                  };
                   register();
-                  setTimeout(register, 450);
+                  window.setTimeout(register, 450);
                 }}
                 title={`${track.label} — YouTube`}
                 className="w-full h-full border-0"
@@ -711,27 +578,24 @@ export function SitePlayerDock() {
               />
             </div>
           )}
-
           {track.platform === "apple" && appleEmbed && (
             <iframe
               key={`dock-apple-${appleEmbed.embedUrl}`}
               allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
-              frameBorder="0"
               height={175}
-              style={{ width: "100%", overflow: "hidden", background: "transparent" }}
+              style={{ width: "100%", overflow: "hidden", background: "transparent", border: 0 }}
               sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
               src={appleEmbed.embedUrl}
               title={`${track.label} — Apple Music`}
             />
           )}
-
           {track.platform === "spotify" && spotifyEmbed && (
             <iframe
               key={`dock-sp-${spotifyEmbed.embedUrl}`}
               src={spotifyEmbed.embedUrl}
               width="100%"
               height={152}
-              frameBorder="0"
+              style={{ border: 0 }}
               allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
               loading="lazy"
               title={`${track.label} — Spotify`}
@@ -740,457 +604,947 @@ export function SitePlayerDock() {
         </div>
       </div>
 
-      {/* Fixed Bottom Concert-Hall Transport Dock */}
-      <div className="pointer-events-auto bg-[#161411]/95 backdrop-blur-xl border-t border-stone-800 text-[#f3efe6] shadow-[0_-8px_30px_rgba(0,0,0,0.45)]">
-        {/* Live Running Timeline Scrubber with Movement & Rehearsal Landmark Pins */}
-        {track.platform === "youtube" && durationSeconds > 0 && (
-          <div
-            role="slider"
-            aria-label="Playback timeline"
-            aria-valuemin={0}
-            aria-valuemax={durationSeconds}
-            aria-valuenow={currentTimeSeconds}
-            tabIndex={0}
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.min(
-                1,
-                Math.max(0, (e.clientX - rect.left) / rect.width)
-              );
-              seekTo(Math.round(ratio * durationSeconds), true);
-            }}
-            className="relative h-2.5 bg-stone-900 hover:h-3.5 transition-all cursor-pointer group"
-          >
-            {/* Gold progress fill */}
-            <div
-              className="h-full bg-gradient-to-r from-[#9a7432] to-[#e5c27b] transition-[width] duration-200"
-              style={{ width: `${progressPct}%` }}
-            />
+      {/* ======= Dock ======= */}
+      <div className="pointer-events-auto bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] text-[#f3efe6] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+        {/* ---------- Expanded panel: Structure + Comments ---------- */}
+        {panelOpen && (
+          <div className="border-b border-white/[0.06]">
+            <div className="max-w-7xl mx-auto px-4">
+              {/* Mobile tabs */}
+              <div className="lg:hidden flex gap-4 pt-3 text-xs">
+                {(["structure", "notes"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setMobileTab(t)}
+                    className={`pb-1.5 border-b-2 cursor-pointer ${
+                      mobileTab === t
+                        ? "border-[#d4af6a] text-[#f3efe6]"
+                        : "border-transparent text-stone-500"
+                    }`}
+                  >
+                    {t === "structure" ? "Structure" : `Comments (${reflections.length})`}
+                  </button>
+                ))}
+              </div>
 
-            {/* Movement boundary ticks */}
-            {chapters.map((ch) => {
-              if (ch.startSeconds <= 0) return null;
-              const leftPct = (ch.startSeconds / durationSeconds) * 100;
-              if (leftPct >= 100) return null;
-              return (
-                <span
-                  key={`tick-m-${ch.movementNumber}`}
-                  style={{ left: `${leftPct}%` }}
-                  title={`${ch.label} ${ch.title} (${formatClock(ch.startSeconds)})`}
-                  className="absolute top-0 bottom-0 w-0.5 bg-white/55 pointer-events-none"
-                />
-              );
-            })}
+              <div className="lg:grid lg:grid-cols-2 lg:gap-8 max-h-[46vh]">
+                {/* ===== Structure ===== */}
+                <section
+                  className={`${mobileTab === "structure" ? "block" : "hidden"} lg:block py-3 overflow-y-auto max-h-[42vh] pr-1`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-[10px] uppercase tracking-[0.14em] text-stone-500">
+                      Structure
+                    </h3>
+                    {isYt && (
+                      <button
+                        type="button"
+                        onClick={() => setSyncMode((v) => !v)}
+                        className={`inline-flex items-center gap-1 text-[11px] cursor-pointer ${
+                          syncMode ? "text-[#d4af6a]" : "text-stone-500 hover:text-stone-300"
+                        }`}
+                        title="Tap landmarks on the beat to time them for this recording"
+                      >
+                        <Timer className="w-3 h-3" />
+                        {syncMode ? "Done syncing" : "Sync timings"}
+                      </button>
+                    )}
+                  </div>
 
-            {/* Rehearsal Letter & Section pins */}
-            {timedLandmarks.map(({ lm, sec }) => {
-              const leftPct = (sec / durationSeconds) * 100;
-              if (leftPct < 0 || leftPct > 100) return null;
-              const isAct = activeLandmark?.id === lm.id;
-              return (
-                <button
-                  key={`pin-${lm.id}`}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    seekTo(sec, true);
-                  }}
-                  style={{ left: `${leftPct}%` }}
-                  title={`${lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${
-                    lm.label
-                  } · ${formatClock(sec)}`}
-                  className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full transition-transform cursor-pointer ${
-                    isAct
-                      ? "w-3 h-3 bg-emerald-400 ring-2 ring-white scale-110"
-                      : "w-2 h-2 bg-[#f3dfae] hover:scale-150"
-                  }`}
-                />
-              );
-            })}
+                  {syncMode && !canSync && (
+                    <p className="mb-2 text-[11px] text-stone-500">
+                      {signedIn
+                        ? "Save this video as a cataloged recording to time its landmarks."
+                        : "Sign in to time landmarks for this recording."}
+                    </p>
+                  )}
 
-            {/* SoundCloud-style Timestamped Reflection Pins */}
-            {reflections.map((ref) => {
-              const leftPct = (ref.timestamp_seconds / durationSeconds) * 100;
-              if (leftPct < 0 || leftPct > 100) return null;
-              const meta = getReflectionCategoryMeta(ref.category);
-              const isAct = liveBubbleReflection?.id === ref.id;
-              return (
-                <button
-                  key={`ref-pin-${ref.id}`}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setDismissedBubbleId(null);
-                    setPinnedReflectionId(ref.id);
-                    seekTo(ref.timestamp_seconds, true);
-                  }}
-                  style={{
-                    left: `${leftPct}%`,
-                    backgroundColor: meta.dotColor,
-                  }}
-                  title={`${formatClock(ref.timestamp_seconds)} · ${ref.author.display_name} (${meta.shortLabel}): ${ref.body.slice(0, 90)}`}
-                  className={`absolute -top-1.5 -translate-x-1/2 rounded-full border border-[#141210] shadow-sm transition-transform cursor-pointer ${
-                    isAct
-                      ? "w-3.5 h-3.5 ring-2 ring-white scale-110 z-20"
-                      : "w-2.5 h-2.5 hover:scale-150 z-10"
-                  }`}
-                />
-              );
-            })}
+                  {syncMode && canSync && (
+                    <form onSubmit={handleQuickAddLandmark} className="mb-3 flex items-center gap-1.5">
+                      <input
+                        value={newMark}
+                        onChange={(e) => setNewMark(e.target.value)}
+                        placeholder="A"
+                        className="w-10 px-1.5 py-1 rounded-md bg-white/[0.04] border border-white/10 text-xs text-center font-serif"
+                      />
+                      <input
+                        value={newLabel}
+                        onChange={(e) => setNewLabel(e.target.value)}
+                        placeholder="New section or letter"
+                        className="flex-1 min-w-0 px-2 py-1 rounded-md bg-white/[0.04] border border-white/10 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={addingLm || (!newLabel.trim() && !newMark.trim())}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#d4af6a] text-[#11100e] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        {formatClock(currentTimeSeconds)}
+                      </button>
+                    </form>
+                  )}
+
+                  <ol className="space-y-1">
+                    {segments.map((seg) => {
+                      const isActiveSeg = live.seg?.key === seg.key;
+                      const inner = timedLandmarks.filter(
+                        (t) =>
+                          seg.movementId === null
+                            ? true
+                            : t.lm.movement_id === seg.movementId ||
+                              (t.lm.movement_id === null && t.sec >= seg.start && t.sec < seg.end)
+                      );
+                      const untimed =
+                        seg.movementId !== null ? untimedByMovement.get(seg.movementId) ?? [] : [];
+                      return (
+                        <li key={seg.key}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              seg.movementNumber !== null
+                                ? jumpToMovement(seg.movementNumber)
+                                : seekTo(0, true)
+                            }
+                            className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${
+                              isActiveSeg ? "bg-white/[0.06]" : "hover:bg-white/[0.03]"
+                            }`}
+                          >
+                            <span
+                              className="w-1 self-stretch rounded-full"
+                              style={{ backgroundColor: seg.color, opacity: isActiveSeg ? 1 : 0.55 }}
+                            />
+                            {seg.label && (
+                              <span
+                                className="font-serif font-bold text-sm w-7 shrink-0"
+                                style={{ color: seg.color }}
+                              >
+                                {seg.label}
+                              </span>
+                            )}
+                            <span
+                              className={`flex-1 truncate text-[13px] ${
+                                isActiveSeg ? "text-[#f3efe6] font-medium" : "text-stone-300"
+                              }`}
+                            >
+                              {seg.title}
+                            </span>
+                            <span className="font-mono text-[11px] text-stone-500">
+                              {formatClock(seg.start)}
+                            </span>
+                          </button>
+
+                          {(inner.length > 0 || (syncMode && untimed.length > 0)) && (
+                            <ul className="ml-[22px] pl-3 border-l border-white/[0.06] mt-0.5 mb-1 space-y-px">
+                              {inner.map((t) => {
+                                const isActiveLm =
+                                  live.section?.lm.id === t.lm.id || live.letter?.lm.id === t.lm.id;
+                                return (
+                                  <li key={t.lm.id} className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => seekTo(t.sec, true)}
+                                      className={`flex-1 flex items-center gap-2 px-1.5 py-1 rounded-md text-left cursor-pointer ${
+                                        isActiveLm ? "bg-white/[0.05]" : "hover:bg-white/[0.03]"
+                                      }`}
+                                    >
+                                      {t.lm.rehearsal_mark ? (
+                                        <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[4px] border border-stone-500/70 font-serif font-bold text-[10px] text-stone-200">
+                                          {t.lm.rehearsal_mark}
+                                        </span>
+                                      ) : (
+                                        <span className="w-[18px] flex justify-center">
+                                          <span className="w-1 h-1 rounded-full bg-stone-500" />
+                                        </span>
+                                      )}
+                                      <span
+                                        className={`flex-1 truncate text-xs ${
+                                          t.isSection ? "text-stone-300" : "text-stone-500"
+                                        } ${isActiveLm ? "!text-[#f3efe6]" : ""}`}
+                                      >
+                                        {t.isSection ? t.lm.label : `Letter ${t.lm.rehearsal_mark}`}
+                                      </span>
+                                      <span className="font-mono text-[10.5px] text-stone-600">
+                                        {formatClock(t.sec)}
+                                      </span>
+                                    </button>
+                                    {syncMode && canSync && (
+                                      <TapButton
+                                        stamped={justStampedId === t.lm.id}
+                                        onTap={() => void handleTapStamp(t.lm.id)}
+                                      />
+                                    )}
+                                  </li>
+                                );
+                              })}
+                              {syncMode &&
+                                canSync &&
+                                untimed.map((lm) => (
+                                  <li key={`u-${lm.id}`} className="flex items-center gap-1.5 opacity-70">
+                                    <span className="flex-1 flex items-center gap-2 px-1.5 py-1 text-xs text-stone-500 truncate">
+                                      {lm.rehearsal_mark && (
+                                        <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[4px] border border-dashed border-stone-600 font-serif text-[10px]">
+                                          {lm.rehearsal_mark}
+                                        </span>
+                                      )}
+                                      {lm.label} · untimed
+                                    </span>
+                                    <TapButton
+                                      stamped={justStampedId === lm.id}
+                                      onTap={() => void handleTapStamp(lm.id)}
+                                    />
+                                  </li>
+                                ))}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
+                    {segments.length === 0 && (
+                      <li className="text-xs text-stone-500">
+                        Structure appears once the recording starts.
+                      </li>
+                    )}
+                  </ol>
+                </section>
+
+                {/* ===== Comments ===== */}
+                <section
+                  className={`${mobileTab === "notes" ? "block" : "hidden"} lg:block py-3 overflow-y-auto max-h-[42vh] pr-1`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h3 className="text-[10px] uppercase tracking-[0.14em] text-stone-500">
+                      Comments · {reflections.length}
+                    </h3>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setNotesSort((s) => (s === "time" ? "top" : "time"))}
+                        className="text-stone-500 hover:text-stone-300 cursor-pointer"
+                      >
+                        {notesSort === "time" ? "By time" : "Most liked"}
+                      </button>
+                      {isYt && (
+                        <button
+                          type="button"
+                          onClick={() => (composerOpen ? setComposerOpen(false) : openComposer())}
+                          className="inline-flex items-center gap-1 text-[#d4af6a] hover:text-[#e8c987] cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Add at {formatClock(currentTimeSeconds)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Category filter */}
+                  <div className="flex flex-wrap items-center gap-1 mb-2">
+                    <FilterChip active={notesFilter === "all"} onClick={() => setNotesFilter("all")}>
+                      All
+                    </FilterChip>
+                    {REFLECTION_CATEGORIES.map((c) => (
+                      <FilterChip
+                        key={c.id}
+                        active={notesFilter === c.id}
+                        onClick={() => setNotesFilter(c.id)}
+                        dot={c.dotColor}
+                      >
+                        {c.shortLabel}
+                      </FilterChip>
+                    ))}
+                  </div>
+
+                  {notesRange && (
+                    <div className="mb-2 flex items-center justify-between text-[11px] text-stone-400 px-2 py-1 rounded-md bg-white/[0.03]">
+                      <span>
+                        Around {formatClock(notesRange[0])} – {formatClock(notesRange[1])}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotesRange(null)}
+                        className="text-stone-500 hover:text-stone-200 cursor-pointer"
+                      >
+                        Show all
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Composer */}
+                  {composerOpen && (
+                    <div className="mb-3 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08]">
+                      {!signedIn ? (
+                        <div className="flex items-center justify-between gap-2 text-xs text-stone-400">
+                          <span>Sign in to leave a comment on the timeline.</span>
+                          <Link
+                            href="/studio"
+                            className="px-2.5 py-1 rounded-md bg-[#d4af6a] text-[#11100e] font-semibold"
+                          >
+                            Sign in
+                          </Link>
+                        </div>
+                      ) : (
+                        <form onSubmit={handleSubmitNote} className="space-y-2">
+                          <div className="flex items-center gap-2 text-[11px] text-stone-400">
+                            <button
+                              type="button"
+                              onClick={() => setComposerTs((t) => Math.max(0, t - 5))}
+                              className="px-1.5 rounded hover:bg-white/10 cursor-pointer"
+                            >
+                              −5s
+                            </button>
+                            <span className="font-mono text-[#f3dfae]">{formatClock(composerTs)}</span>
+                            <button
+                              type="button"
+                              onClick={() => setComposerTs((t) => t + 5)}
+                              className="px-1.5 rounded hover:bg-white/10 cursor-pointer"
+                            >
+                              +5s
+                            </button>
+                            <span className="truncate text-stone-500">
+                              {(() => {
+                                const i = infoAt(composerTs);
+                                return [
+                                  i.seg?.label,
+                                  i.seg?.title,
+                                  i.section ? `· ${i.section.lm.label}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ");
+                              })()}
+                            </span>
+                          </div>
+                          <textarea
+                            rows={2}
+                            autoFocus
+                            value={composerBody}
+                            onChange={(e) => setComposerBody(e.target.value)}
+                            placeholder="What do you hear at this moment?"
+                            className="w-full px-2.5 py-2 rounded-lg bg-black/30 border border-white/10 text-xs resize-none focus:outline-none focus:border-[#d4af6a]/60"
+                          />
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap gap-1">
+                              {REFLECTION_CATEGORIES.map((c) => (
+                                <FilterChip
+                                  key={c.id}
+                                  active={composerCat === c.id}
+                                  onClick={() => setComposerCat(c.id)}
+                                  dot={c.dotColor}
+                                >
+                                  {c.shortLabel}
+                                </FilterChip>
+                              ))}
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={composerSaving || composerBody.trim().length < 2}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#d4af6a] text-[#11100e] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                              Post
+                            </button>
+                          </div>
+                          {composerError && (
+                            <p className="text-[11px] text-rose-400">{composerError}</p>
+                          )}
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {/* List */}
+                  {visibleNotes.length === 0 ? (
+                    <p className="text-xs text-stone-500 py-4">
+                      No comments here yet.
+                    </p>
+                  ) : (
+                    <ul className="space-y-px">
+                      {visibleNotes.slice(0, notesLimit).map((r) => {
+                        const meta = getReflectionCategoryMeta(r.category);
+                        const isOpen = expandedNoteId === r.id;
+                        return (
+                          <li
+                            key={r.id}
+                            className={`group flex gap-2.5 px-2 py-1.5 rounded-lg transition-colors ${
+                              highlightNoteId === r.id ? "bg-[#d4af6a]/[0.08]" : "hover:bg-white/[0.03]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => seekTo(r.timestamp_seconds, true)}
+                              className="font-mono text-[11px] text-stone-500 hover:text-[#d4af6a] pt-px w-10 text-left shrink-0 cursor-pointer"
+                              title="Jump to this moment"
+                            >
+                              {formatClock(r.timestamp_seconds)}
+                            </button>
+                            <div className="flex-1 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedNoteId(isOpen ? null : r.id)}
+                                className={`text-left text-xs text-stone-200 leading-relaxed cursor-pointer ${
+                                  isOpen ? "" : "line-clamp-2"
+                                }`}
+                              >
+                                {r.body}
+                              </button>
+                              <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-stone-500">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full"
+                                  style={{ backgroundColor: meta.dotColor }}
+                                  title={meta.label}
+                                />
+                                {r.author.handle ? (
+                                  <Link
+                                    href={`/musicians/${r.author.handle}`}
+                                    className="hover:text-stone-300"
+                                  >
+                                    {r.author.display_name}
+                                  </Link>
+                                ) : (
+                                  <span>{r.author.display_name}</span>
+                                )}
+                                {r.instrument_tag && <span>· {r.instrument_tag}</span>}
+                                {(r.replies?.length ?? 0) > 0 && (
+                                  <span>· {r.replies!.length} repl{r.replies!.length === 1 ? "y" : "ies"}</span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!signedIn}
+                              onClick={() => void handleToggleLike(r.id)}
+                              className={`self-start inline-flex items-center gap-0.5 text-[10.5px] pt-px cursor-pointer disabled:cursor-default ${
+                                r.liked_by_me ? "text-rose-400" : "text-stone-600 hover:text-stone-300"
+                              }`}
+                            >
+                              <Heart className={`w-3 h-3 ${r.liked_by_me ? "fill-current" : ""}`} />
+                              {r.like_count > 0 && r.like_count}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {visibleNotes.length > notesLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setNotesLimit((n) => n + 60)}
+                      className="mt-2 text-[11px] text-stone-500 hover:text-stone-300 cursor-pointer"
+                    >
+                      Show more ({visibleNotes.length - notesLimit})
+                    </button>
+                  )}
+                </section>
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Main Controls + Work/Movement Readout */}
-        <div className="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Transport + Work/Movement/Landmark Live Readout */}
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            {track.platform === "youtube" && ytId && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => nudge(-15)}
-                  className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
-                  title="Back 15s"
+        {/* ---------- Hierarchical timeline ---------- */}
+        {hasTimeline && (
+          <div className="max-w-7xl mx-auto px-4 pt-2.5">
+            <div
+              className="relative select-none"
+              onMouseMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                setHover({ pct: ratio * 100, sec: ratio * dur });
+              }}
+              onMouseLeave={() => setHover(null)}
+            >
+              {/* Organic comment bubble (one at a time) */}
+              {bubble && noteMode !== "off" && (
+                <div
+                  className="absolute bottom-full mb-2 z-30 -translate-x-1/2 opus-bubble-in"
+                  style={{ left: `${Math.min(88, Math.max(12, pct(bubble.ref.timestamp_seconds)))}%` }}
+                  onMouseEnter={() => (bubbleHoverRef.current = true)}
+                  onMouseLeave={() => (bubbleHoverRef.current = false)}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  className="w-9 h-9 rounded-full bg-[#d4af6a] text-[#11100e] flex items-center justify-center hover:opacity-90 cursor-pointer shrink-0 shadow-sm"
-                  aria-label={isPlaying ? "Pause" : "Play"}
-                >
-                  {isPlaying ? (
-                    <Pause className="w-4 h-4 fill-current" />
-                  ) : (
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => nudge(15)}
-                  className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
-                  title="Forward 15s"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+                  <div className="group/bubble max-w-[280px] hover:max-w-[360px] rounded-xl bg-[#1c1a17]/95 ring-1 ring-white/10 shadow-xl px-3 py-2 transition-all">
+                    <div className="flex items-start gap-2">
+                      <span
+                        className="mt-[3px] w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold text-[#11100e] shrink-0"
+                        style={{ backgroundColor: getReflectionCategoryMeta(bubble.ref.category).dotColor }}
+                      >
+                        {bubble.ref.author.display_name.charAt(0).toUpperCase()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openNotesAt(
+                            [bubble.ref.timestamp_seconds - 8, bubble.ref.timestamp_seconds + 8],
+                            bubble.ref.id
+                          )
+                        }
+                        className="text-left text-[11.5px] leading-snug text-stone-200 line-clamp-1 group-hover/bubble:line-clamp-none cursor-pointer"
+                      >
+                        {bubble.ref.body}
+                      </button>
+                    </div>
+                    <div className="hidden group-hover/bubble:flex items-center justify-between gap-2 mt-1.5 pl-6 text-[10.5px] text-stone-500">
+                      <span className="truncate">
+                        {bubble.ref.author.display_name}
+                        {bubble.more > 0 && ` · +${bubble.more} more here`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!signedIn}
+                        onClick={() => void handleToggleLike(bubble.ref.id)}
+                        className={`inline-flex items-center gap-0.5 cursor-pointer ${
+                          bubble.ref.liked_by_me ? "text-rose-400" : "hover:text-stone-300"
+                        }`}
+                      >
+                        <Heart className={`w-3 h-3 ${bubble.ref.liked_by_me ? "fill-current" : ""}`} />
+                        {bubble.ref.like_count}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Link
-                  href={`/works/${track.workSlug}`}
-                  className="font-serif text-xs sm:text-sm font-bold text-[#f3efe6] hover:text-[#d4af6a] truncate transition-colors"
+              {/* Hover tooltip */}
+              {hover && hoverInfo && !bubble && (
+                <div
+                  className="absolute bottom-full mb-2 z-20 -translate-x-1/2 pointer-events-none whitespace-nowrap rounded-md bg-black/85 ring-1 ring-white/10 px-2 py-1 text-[10.5px] text-stone-300"
+                  style={{ left: `${Math.min(94, Math.max(6, hover.pct))}%` }}
                 >
-                  {track.workTitle}
-                </Link>
-                {activeChapter && track.platform === "youtube" && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-medium text-emerald-300 shrink-0">
-                    {activeChapter.label} {activeChapter.title}
-                  </span>
-                )}
-                {activeLandmark && track.platform === "youtube" && (
-                  <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#d4af6a]/20 border border-[#d4af6a]/45 text-[10px] font-semibold text-[#f3dfae] shrink-0">
-                    {activeLandmark.rehearsal_mark
-                      ? `[${activeLandmark.rehearsal_mark}] `
-                      : ""}
-                    {activeLandmark.label}
-                  </span>
-                )}
+                  <span className="font-mono text-[#f3dfae]">{formatClock(hover.sec)}</span>
+                  {hoverInfo.seg && (
+                    <span style={{ color: hoverInfo.seg.color }}>
+                      {" "}· {hoverInfo.seg.label} {hoverInfo.seg.title}
+                    </span>
+                  )}
+                  {hoverInfo.section && <span> · {hoverInfo.section.lm.label}</span>}
+                  {hoverInfo.letter && <span> · [{hoverInfo.letter.lm.rehearsal_mark}]</span>}
+                  {hoverBinCount > 0 && noteMode !== "off" && (
+                    <span className="text-stone-500"> · {hoverBinCount} comment{hoverBinCount === 1 ? "" : "s"}</span>
+                  )}
+                </div>
+              )}
+
+              {/* Comment density strip — scales to hundreds of comments */}
+              {noteMode !== "off" && heat.max > 0 && (
+                <div className="flex items-end h-2 mb-px">
+                  {heat.bins.map((count, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        if (count === 0) return;
+                        const a = (i / HEAT_BINS) * dur;
+                        const b = ((i + 1) / HEAT_BINS) * dur;
+                        openNotesAt([Math.floor(a), Math.ceil(b)]);
+                      }}
+                      className={`flex-1 h-full flex items-end ${count > 0 ? "cursor-pointer" : "cursor-default"}`}
+                      aria-label={count > 0 ? `${count} comments` : undefined}
+                    >
+                      {count > 0 && (
+                        <span
+                          className="block w-full mx-[0.5px] rounded-t-[1px] bg-[#d4af6a]"
+                          style={{
+                            height: `${30 + (70 * count) / heat.max}%`,
+                            opacity: 0.25 + (0.55 * count) / heat.max,
+                          }}
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Tier 1 — Movements (colored bands, primary) */}
+              <div
+                role="slider"
+                aria-label="Playback position"
+                aria-valuemin={0}
+                aria-valuemax={dur}
+                aria-valuenow={currentTimeSeconds}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight") nudge(5);
+                  if (e.key === "ArrowLeft") nudge(-5);
+                }}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                  seekTo(Math.round(ratio * dur), true);
+                }}
+                className="relative h-5 rounded-md overflow-hidden cursor-pointer bg-white/[0.03]"
+              >
+                {/* base (unplayed) */}
+                {segments.map((s) => (
+                  <div
+                    key={`b-${s.key}`}
+                    className="absolute inset-y-0 border-r border-[#12110f]"
+                    style={{
+                      left: `${pct(s.start)}%`,
+                      width: `${pct(s.end) - pct(s.start)}%`,
+                      backgroundColor: s.color,
+                      opacity: live.seg?.key === s.key ? 0.28 : 0.16,
+                    }}
+                  />
+                ))}
+                {/* played */}
+                <div
+                  className="absolute inset-0 transition-[clip-path] duration-300 ease-linear"
+                  style={{ clipPath: `inset(0 ${100 - progressPct}% 0 0)` }}
+                >
+                  {segments.map((s) => (
+                    <div
+                      key={`p-${s.key}`}
+                      className="absolute inset-y-0 border-r border-[#12110f]"
+                      style={{
+                        left: `${pct(s.start)}%`,
+                        width: `${pct(s.end) - pct(s.start)}%`,
+                        backgroundColor: s.color,
+                        opacity: 0.85,
+                      }}
+                    />
+                  ))}
+                </div>
+                {/* labels */}
+                {segments.map((s) => {
+                  const w = pct(s.end) - pct(s.start);
+                  if (w < 6) return null;
+                  return (
+                    <span
+                      key={`l-${s.key}`}
+                      className="absolute inset-y-0 flex items-center px-2 text-[10.5px] font-medium text-white/90 mix-blend-luminosity pointer-events-none truncate"
+                      style={{ left: `${pct(s.start)}%`, width: `${w}%` }}
+                    >
+                      {s.label && <span className="font-serif font-bold mr-1">{s.label}</span>}
+                      <span className="truncate opacity-90">{s.title}</span>
+                    </span>
+                  );
+                })}
+                {/* playhead */}
+                <span
+                  className="absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_6px_rgba(255,255,255,0.7)] pointer-events-none"
+                  style={{ left: `calc(${progressPct}% - 1px)` }}
+                />
               </div>
-              <div className="flex items-center gap-2 text-[11px] text-stone-400 truncate">
-                <span className="truncate">{track.label}</span>
-                {track.platform === "youtube" && durationSeconds > 0 && (
-                  <span className="font-mono text-[10px] text-stone-300 shrink-0">
-                    · {formatClock(currentTimeSeconds)} /{" "}
-                    {formatClock(durationSeconds)}
-                  </span>
+
+              {/* Tier 2 — Sections */}
+              {sectionMarks.length > 0 && (
+                <div className="relative h-4 mt-1">
+                  {sectionMarks.map((t, i) => {
+                    const left = pct(t.sec);
+                    const next = sectionMarks[i + 1];
+                    const room = (next ? pct(next.sec) : 100) - left;
+                    const isActive = live.section?.lm.id === t.lm.id;
+                    const color =
+                      (t.lm.movement_id && colorByMovementId.get(t.lm.movement_id)) || "#a8a29e";
+                    return (
+                      <button
+                        key={`s-${t.lm.id}`}
+                        type="button"
+                        onClick={() => seekTo(t.sec, true)}
+                        title={`${t.lm.label} · ${formatClock(t.sec)}`}
+                        className="absolute top-0 h-full flex items-center gap-1 cursor-pointer group/sec"
+                        style={{ left: `${left}%`, maxWidth: `${Math.max(1, room)}%` }}
+                      >
+                        <span
+                          className="w-px h-full shrink-0"
+                          style={{ backgroundColor: color, opacity: isActive ? 1 : 0.5 }}
+                        />
+                        {room > 7 && (
+                          <span
+                            className={`hidden sm:block truncate text-[10px] leading-none ${
+                              isActive ? "text-stone-100" : "text-stone-500 group-hover/sec:text-stone-300"
+                            }`}
+                          >
+                            {t.lm.label}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Tier 3 — Rehearsal letters / numbers */}
+              {letterMarks.length > 0 && (
+                <div className="relative h-4 mt-0.5">
+                  {letterMarks.map((t) => {
+                    const isActive = live.letter?.lm.id === t.lm.id;
+                    return (
+                      <button
+                        key={`r-${t.lm.id}`}
+                        type="button"
+                        onClick={() => seekTo(t.sec, true)}
+                        title={`[${t.lm.rehearsal_mark}] ${t.lm.label} · ${formatClock(t.sec)}`}
+                        className={`absolute top-0 -translate-x-1/2 h-[14px] min-w-[14px] px-[3px] rounded-[3px] border font-serif font-bold text-[9px] leading-[12px] text-center cursor-pointer transition-colors ${
+                          isActive
+                            ? "border-stone-200 bg-stone-100 text-[#11100e]"
+                            : "border-stone-600 text-stone-400 hover:border-stone-300 hover:text-stone-200"
+                        }`}
+                        style={{ left: `${pct(t.sec)}%` }}
+                      >
+                        {t.lm.rehearsal_mark}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ---------- Transport row ---------- */}
+        <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-3">
+          {isYt && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              <IconBtn title="Back 15s" onClick={() => nudge(-15)}>
+                <RotateCcw className="w-3.5 h-3.5" />
+              </IconBtn>
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? "Pause" : "Play"}
+                className="w-9 h-9 rounded-full bg-[#f3efe6] text-[#11100e] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+              >
+                {isPlaying ? (
+                  <Pause className="w-4 h-4 fill-current" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current ml-0.5" />
                 )}
-              </div>
+              </button>
+              <IconBtn title="Forward 15s" onClick={() => nudge(15)}>
+                <RotateCw className="w-3.5 h-3.5" />
+              </IconBtn>
+            </div>
+          )}
+
+          {/* Now playing readout */}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-[13px] min-w-0">
+              {live.seg && isYt ? (
+                <>
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: live.seg.color }} />
+                  {live.seg.label && (
+                    <span className="font-serif font-bold shrink-0" style={{ color: live.seg.color }}>
+                      {live.seg.label}
+                    </span>
+                  )}
+                  <span className="truncate text-[#f3efe6]">{live.seg.title}</span>
+                  {live.section && (
+                    <span className="hidden md:inline truncate text-stone-400">
+                      <span className="text-stone-600 mx-1">›</span>
+                      {live.section.lm.label}
+                    </span>
+                  )}
+                  {live.letter && (
+                    <span className="hidden md:inline-flex items-center justify-center min-w-[16px] h-4 px-1 ml-1 rounded-[3px] border border-stone-500 font-serif font-bold text-[9.5px] text-stone-300 shrink-0">
+                      {live.letter.lm.rehearsal_mark}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="truncate text-[#f3efe6]">{track.label}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-stone-500 min-w-0">
+              <Link href={`/works/${track.workSlug}`} className="truncate hover:text-stone-300">
+                {track.composerName ? `${track.composerName} · ` : ""}
+                {track.workTitle}
+              </Link>
+              <span className="hidden sm:inline truncate">· {track.label}</span>
             </div>
           </div>
 
-          {/* Right: Drop Note, Live Notes Toggle, Tap-to-Sync, Platform Tabs, Video Size, Close */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {track.platform === "youtube" && ytId && (
+          {isYt && dur > 0 && (
+            <span className="hidden sm:block font-mono text-[11px] text-stone-400 tabular-nums shrink-0">
+              {formatClock(currentTimeSeconds)} <span className="text-stone-600">/ {formatClock(dur)}</span>
+            </span>
+          )}
+
+          {/* Actions */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            {isYt && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTapSyncOpen(false);
-                    setComposerTs(Math.floor(currentTimeSeconds));
-                    setComposerOpen((v) => !v);
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                    composerOpen
-                      ? "bg-[#d4af6a] text-[#11100e] border-transparent"
-                      : "border-stone-700 text-stone-200 hover:border-[#d4af6a] hover:text-[#e5c27b]"
-                  }`}
-                  title="Drop a timestamped reflection at the current playback time"
+                <IconBtn
+                  title={NOTE_MODE_META[noteMode].label}
+                  onClick={cycleNoteMode}
+                  active={noteMode !== "off"}
                 >
-                  <MessageSquarePlus className="w-3 h-3" />
-                  <span className="hidden sm:inline">
-                    Drop Note {formatClock(currentTimeSeconds)}
+                  <span className="relative">
+                    <MessageSquare className="w-4 h-4" />
+                    {noteMode === "off" && (
+                      <span className="absolute inset-0 flex items-center justify-center">
+                        <span className="block w-5 h-px bg-current rotate-45" />
+                      </span>
+                    )}
+                    {noteMode === "lively" && (
+                      <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#d4af6a]" />
+                    )}
                   </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPinnedReflectionId(null);
-                    setShowLiveBubbles((v) => !v);
-                  }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer transition-colors ${
-                    showLiveBubbles
-                      ? "border-stone-700 text-amber-300 hover:bg-stone-800"
-                      : "border-stone-800 text-stone-500 hover:text-stone-300"
-                  }`}
-                  title={
-                    showLiveBubbles
-                      ? "Live reflection bubbles ON (click for distraction-free mode)"
-                      : "Live reflection bubbles OFF (click to enable)"
-                  }
-                >
-                  {showLiveBubbles ? (
-                    <Eye className="w-3 h-3" />
-                  ) : (
-                    <EyeOff className="w-3 h-3" />
-                  )}
-                  <span className="hidden lg:inline">
-                    Notes ({reflections.length})
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setComposerOpen(false);
-                    setTapSyncOpen((v) => !v);
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                    tapSyncOpen
-                      ? "bg-[#d4af6a] text-[#11100e] border-transparent"
-                      : "border-stone-700 text-stone-300 hover:border-[#d4af6a] hover:text-[#e5c27b]"
-                  }`}
-                  title="Stamp rehearsal letters & sections live while listening"
-                >
-                  <Bookmark className="w-3 h-3" />
-                  <span className="hidden md:inline">Tap-to-Sync</span>
-                </button>
+                </IconBtn>
+                <IconBtn title="Comment at this moment" onClick={openComposer}>
+                  <MessageSquarePlus className="w-4 h-4" />
+                </IconBtn>
               </>
             )}
 
-            {ytId && (
-              <button
-                type="button"
-                onClick={() => switchPlatform("youtube")}
-                className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                  track.platform === "youtube"
-                    ? "bg-red-600 text-white"
-                    : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                }`}
-              >
-                YT
-              </button>
-            )}
-            {appleEmbed && (
-              <button
-                type="button"
-                onClick={() => switchPlatform("apple")}
-                className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                  track.platform === "apple"
-                    ? "bg-pink-600 text-white"
-                    : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                }`}
-              >
-                Apple
-              </button>
-            )}
-            {spotifyEmbed && (
-              <button
-                type="button"
-                onClick={() => switchPlatform("spotify")}
-                className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                  track.platform === "spotify"
-                    ? "bg-emerald-600 text-white"
-                    : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                }`}
-              >
-                Spotify
-              </button>
-            )}
-
-            {track.platform === "youtube" && ytId && (
-              <button
-                type="button"
-                onClick={() => setVideoExpanded(!videoExpanded)}
-                className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
-                title={videoExpanded ? "Compact video" : "Expand video"}
-              >
-                {videoExpanded ? (
-                  <Minimize2 className="w-3.5 h-3.5" />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={closePlayer}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
-              title="Close player"
+            <IconBtn
+              title={panelOpen ? "Hide structure & comments" : "Show structure & comments"}
+              onClick={() => setPanelOpen((v) => !v)}
+              active={panelOpen}
             >
+              {panelOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+            </IconBtn>
+
+            {/* More menu */}
+            <div className="relative">
+              <IconBtn title="More" onClick={() => setMoreOpen((v) => !v)} active={moreOpen}>
+                <MoreHorizontal className="w-4 h-4" />
+              </IconBtn>
+              {moreOpen && (
+                <div
+                  className="absolute right-0 bottom-full mb-2 w-52 rounded-xl bg-[#1c1a17] ring-1 ring-white/10 shadow-2xl p-1.5 text-xs"
+                  onMouseLeave={() => setMoreOpen(false)}
+                >
+                  <p className="px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-[0.14em] text-stone-500">
+                    Listen on
+                  </p>
+                  {ytId && (
+                    <MenuItem active={track.platform === "youtube"} onClick={() => switchPlatform("youtube")}>
+                      YouTube
+                    </MenuItem>
+                  )}
+                  {appleEmbed && (
+                    <MenuItem active={track.platform === "apple"} onClick={() => switchPlatform("apple")}>
+                      Apple Music
+                    </MenuItem>
+                  )}
+                  {spotifyEmbed && (
+                    <MenuItem active={track.platform === "spotify"} onClick={() => switchPlatform("spotify")}>
+                      Spotify
+                    </MenuItem>
+                  )}
+                  {isYt && (
+                    <>
+                      <div className="my-1 h-px bg-white/[0.06]" />
+                      <MenuItem onClick={() => setVideoExpanded(!videoExpanded)}>
+                        <span className="inline-flex items-center gap-2">
+                          {videoExpanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                          {videoExpanded ? "Smaller video" : "Larger video"}
+                        </span>
+                      </MenuItem>
+                      <MenuItem
+                        onClick={() => {
+                          setPanelOpen(true);
+                          setMobileTab("structure");
+                          setSyncMode(true);
+                          setMoreOpen(false);
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Timer className="w-3 h-3" />
+                          Sync landmark timings
+                        </span>
+                      </MenuItem>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <IconBtn title="Close player" onClick={closePlayer}>
               <X className="w-4 h-4" />
-            </button>
+            </IconBtn>
           </div>
         </div>
-
-        {/* Interactive Movements / Rehearsal Marks / Timestamped Reflections Strip */}
-        {track.platform === "youtube" &&
-          ytId &&
-          (chapters.length >= 2 ||
-            timedLandmarks.length > 0 ||
-            reflections.length > 0) && (
-            <div className="border-t border-stone-800/80 bg-[#11100e]/90">
-              <div className="max-w-7xl mx-auto px-4 py-1.5 flex items-center gap-2 overflow-x-auto">
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-900 border border-stone-800 shrink-0">
-                  {chapters.length >= 2 && (
-                    <button
-                      type="button"
-                      onClick={() => setStripMode("movements")}
-                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                        stripMode === "movements"
-                          ? "bg-[#d4af6a] text-[#11100e]"
-                          : "text-stone-400 hover:text-white"
-                      }`}
-                    >
-                      Movements
-                    </button>
-                  )}
-                  {timedLandmarks.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStripMode("landmarks")}
-                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                        stripMode === "landmarks"
-                          ? "bg-[#d4af6a] text-[#11100e]"
-                          : "text-stone-400 hover:text-white"
-                      }`}
-                    >
-                      Letters &amp; Sections ({timedLandmarks.length})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setStripMode("notes")}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                      stripMode === "notes"
-                        ? "bg-[#d4af6a] text-[#11100e]"
-                        : "text-stone-400 hover:text-white"
-                    }`}
-                  >
-                    <MessageSquare className="w-2.5 h-2.5" />
-                    Notes ({reflections.length})
-                  </button>
-                </div>
-
-                {stripMode === "notes" ? (
-                  reflections.length === 0 ? (
-                    <span className="text-[11px] text-stone-500 whitespace-nowrap">
-                      No timestamped notes on this recording yet — click &ldquo;Drop Note&rdquo; to pin the first insight.
-                    </span>
-                  ) : (
-                    reflections.map((ref) => {
-                      const meta = getReflectionCategoryMeta(ref.category);
-                      const isAct = liveBubbleReflection?.id === ref.id;
-                      return (
-                        <button
-                          key={`dock-note-${ref.id}`}
-                          type="button"
-                          onClick={() => {
-                            setDismissedBubbleId(null);
-                            setPinnedReflectionId(ref.id);
-                            seekTo(ref.timestamp_seconds, true);
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                            isAct
-                              ? "bg-[#d4af6a]/25 border-[#d4af6a] text-[#f8e7bf]"
-                              : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-600 hover:text-white"
-                          }`}
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: meta.dotColor }}
-                          />
-                          <span className="font-mono text-[10px] text-[#f3dfae]">
-                            {formatClock(ref.timestamp_seconds)}
-                          </span>
-                          <span className="max-w-[180px] truncate">
-                            {ref.body}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )
-                ) : stripMode === "movements" && chapters.length >= 2
-                  ? chapters.map((ch) => {
-                      const isAct =
-                        activeChapter?.movementNumber === ch.movementNumber;
-                      const ts = formatClock(ch.startSeconds);
-                      return (
-                        <button
-                          key={`dock-ch-${ch.movementNumber}`}
-                          type="button"
-                          onClick={() => jumpToMovement(ch.movementNumber)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                            isAct
-                              ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
-                              : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-600 hover:text-white"
-                          }`}
-                        >
-                          <span className="font-serif font-bold text-[#d4af6a]">
-                            {ch.label}
-                          </span>
-                          <span className="max-w-[130px] truncate">
-                            {ch.title}
-                          </span>
-                          <span className="font-mono text-[10px] opacity-70">
-                            {ch.isExact ? ts : `~${ts}`}
-                          </span>
-                        </button>
-                      );
-                    })
-                  : timedLandmarks.map(({ lm, sec }) => {
-                      const isAct = activeLandmark?.id === lm.id;
-                      return (
-                        <button
-                          key={`dock-lm-${lm.id}`}
-                          type="button"
-                          onClick={() => jumpToLandmark(lm.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
-                            isAct
-                              ? "bg-[#d4af6a]/25 border-[#d4af6a] text-[#f8e7bf]"
-                              : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-600 hover:text-white"
-                          }`}
-                        >
-                          {lm.rehearsal_mark && (
-                            <span className="inline-flex items-center justify-center min-w-[1.2rem] h-4 px-1 rounded bg-[#d4af6a] text-[#11100e] font-serif font-bold text-[10px]">
-                              {lm.rehearsal_mark}
-                            </span>
-                          )}
-                          <span>{lm.label}</span>
-                          <span className="font-mono text-[10px] opacity-70">
-                            {formatClock(sec)}
-                          </span>
-                        </button>
-                      );
-                    })}
-              </div>
-            </div>
-          )}
       </div>
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Small primitives                                                    */
+/* ------------------------------------------------------------------ */
+
+function IconBtn({
+  children,
+  title,
+  onClick,
+  active = false,
+}: {
+  children: React.ReactNode;
+  title: string;
+  onClick: () => void;
+  active?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={onClick}
+      className={`p-2 rounded-lg transition-colors cursor-pointer ${
+        active ? "text-[#f3efe6] bg-white/[0.06]" : "text-stone-400 hover:text-[#f3efe6] hover:bg-white/[0.05]"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function FilterChip({
+  children,
+  active,
+  onClick,
+  dot,
+}: {
+  children: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+  dot?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] cursor-pointer transition-colors ${
+        active ? "bg-white/[0.1] text-[#f3efe6]" : "text-stone-500 hover:text-stone-300"
+      }`}
+    >
+      {dot && <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: dot }} />}
+      {children}
+    </button>
+  );
+}
+
+function MenuItem({
+  children,
+  onClick,
+  active = false,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  active?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-left text-stone-300 hover:bg-white/[0.05] cursor-pointer"
+    >
+      {children}
+      {active && <Check className="w-3 h-3 text-[#d4af6a]" />}
+    </button>
+  );
+}
+
+function TapButton({ stamped, onTap }: { stamped: boolean; onTap: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onTap}
+      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 cursor-pointer transition-colors ${
+        stamped ? "bg-emerald-500 text-white" : "bg-[#d4af6a]/15 text-[#e5c27b] hover:bg-[#d4af6a]/30"
+      }`}
+    >
+      {stamped ? "Saved" : "Tap"}
+    </button>
   );
 }

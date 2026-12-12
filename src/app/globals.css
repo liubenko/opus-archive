@@ -117,3 +117,12 @@ body {
 .opus-drop-ripple {
   animation: opus-drop-ripple 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* Player dock: subtle organic comment bubble entrance */
+@keyframes opus-bubble-in {
+  from { opacity: 0; transform: translate(-50%, 4px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+.opus-bubble-in {
+  animation: opus-bubble-in 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
