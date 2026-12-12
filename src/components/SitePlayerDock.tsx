@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Bookmark,
   Check,
+  Eye,
+  EyeOff,
+  Heart,
   Maximize2,
+  MessageSquare,
+  MessageSquarePlus,
   Minimize2,
   Pause,
   Play,
@@ -13,6 +18,7 @@ import {
   Radio,
   RotateCcw,
   RotateCw,
+  Send,
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -22,6 +28,12 @@ import {
   toSpotifyEmbedUrl,
 } from "@/lib/streaming";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
+import type { EnrichedReflection, ReflectionCategory } from "@/types/database";
+import {
+  dispatchReflectionsChanged,
+  getReflectionCategoryMeta,
+  REFLECTION_CATEGORIES,
+} from "@/lib/reflections";
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -59,12 +71,26 @@ export function SitePlayerDock() {
     initialAutoPlay,
   } = useGlobalPlayer();
 
-  const [stripMode, setStripMode] = useState<"movements" | "landmarks">(
+  const [stripMode, setStripMode] = useState<"movements" | "landmarks" | "notes">(
     "movements"
   );
   const [tapSyncOpen, setTapSyncOpen] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
   const [justStampedId, setJustStampedId] = useState<number | null>(null);
+
+  // Phase 21: Live Running Timeline Reflections
+  const [reflections, setReflections] = useState<EnrichedReflection[]>([]);
+  const [showLiveBubbles, setShowLiveBubbles] = useState(true);
+  const [pinnedReflectionId, setPinnedReflectionId] = useState<number | null>(null);
+  const [dismissedBubbleId, setDismissedBubbleId] = useState<number | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerTs, setComposerTs] = useState(0);
+  const [composerCat, setComposerCat] = useState<ReflectionCategory>("listening");
+  const [composerInstrument, setComposerInstrument] = useState("");
+  const [composerBody, setComposerBody] = useState("");
+  const [composerSaving, setComposerSaving] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
 
   // Quick add rehearsal letter / section form inside Tap-to-Sync popover
   const [newMark, setNewMark] = useState("");
@@ -77,14 +103,161 @@ export function SitePlayerDock() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSignedIn(Boolean(session?.user));
+      setAccessToken(session?.access_token ?? null);
     });
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_ev, session) => {
       setSignedIn(Boolean(session?.user));
+      setAccessToken(session?.access_token ?? null);
     });
     return () => subscription.unsubscribe();
   }, []);
+
+  const loadReflections = useCallback(async () => {
+    if (!track) {
+      setReflections([]);
+      return;
+    }
+    const params = new URLSearchParams({ work_id: String(track.workId) });
+    if (track.recordingId) {
+      params.set("recording_id", String(track.recordingId));
+    }
+    try {
+      const res = await fetch(`/api/v1/reflections?${params.toString()}`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { reflections?: EnrichedReflection[] };
+      if (Array.isArray(data.reflections)) {
+        setReflections(data.reflections);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, [track, accessToken]);
+
+  useEffect(() => {
+    void loadReflections();
+  }, [loadReflections]);
+
+  useEffect(() => {
+    if (!track) return;
+    const onChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ workId?: number }>).detail;
+      if (!detail?.workId || detail.workId === track.workId) {
+        void loadReflections();
+      }
+    };
+    window.addEventListener("opus:reflections-changed", onChanged);
+    return () => window.removeEventListener("opus:reflections-changed", onChanged);
+  }, [track, loadReflections]);
+
+  // Active live reflection bubble: either explicitly clicked/pinned or triggered within [ts, ts + 9s]
+  const liveBubbleReflection = useMemo<EnrichedReflection | null>(() => {
+    if (pinnedReflectionId !== null) {
+      return reflections.find((r) => r.id === pinnedReflectionId) ?? null;
+    }
+    if (!showLiveBubbles || !isPlaying || reflections.length === 0) return null;
+    let match: EnrichedReflection | null = null;
+    for (const r of reflections) {
+      if (
+        currentTimeSeconds >= r.timestamp_seconds &&
+        currentTimeSeconds <= r.timestamp_seconds + 9
+      ) {
+        match = r;
+      }
+    }
+    if (match && match.id === dismissedBubbleId) return null;
+    return match;
+  }, [
+    pinnedReflectionId,
+    showLiveBubbles,
+    isPlaying,
+    reflections,
+    currentTimeSeconds,
+    dismissedBubbleId,
+  ]);
+
+  async function handleToggleLike(reflectionId: number) {
+    if (!accessToken) return;
+    try {
+      const res = await fetch(`/api/v1/reflections/${reflectionId}/like`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { liked: boolean; likeCount: number };
+      setReflections((prev) =>
+        prev.map((r) =>
+          r.id === reflectionId
+            ? { ...r, liked_by_me: data.liked, like_count: data.likeCount }
+            : r
+        )
+      );
+      if (track) dispatchReflectionsChanged(track.workId);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleDropReflection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!track || !accessToken) return;
+    const text = composerBody.trim();
+    if (text.length < 2) return;
+    setComposerSaving(true);
+    setComposerError(null);
+    try {
+      // Resolve movement_id from chapters at composerTs
+      let detectedMovementId: number | null = activeChapter?.movementId ?? null;
+      if (chapters.length > 0) {
+        let best = chapters[0];
+        for (const ch of chapters) {
+          if (ch.startSeconds <= composerTs + 1) best = ch;
+        }
+        detectedMovementId = best.movementId;
+      }
+      const res = await fetch("/api/v1/reflections", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          work_id: track.workId,
+          recording_id: track.recordingId ?? null,
+          movement_id: detectedMovementId,
+          timestamp_seconds: Math.max(0, Math.floor(composerTs)),
+          category: composerCat,
+          instrument_tag: composerInstrument.trim() || null,
+          body: text,
+        }),
+      });
+      const data = (await res.json()) as {
+        reflection?: EnrichedReflection;
+        error?: string;
+      };
+      if (!res.ok || !data.reflection) {
+        setComposerError(data.error || "Could not post reflection.");
+        return;
+      }
+      setReflections((prev) =>
+        [...prev, data.reflection!].sort(
+          (a, b) => a.timestamp_seconds - b.timestamp_seconds
+        )
+      );
+      setPinnedReflectionId(data.reflection.id);
+      setComposerBody("");
+      setComposerOpen(false);
+      setStripMode("notes");
+      dispatchReflectionsChanged(track.workId);
+    } catch {
+      setComposerError("Network error while saving reflection.");
+    } finally {
+      setComposerSaving(false);
+    }
+  }
 
   if (!track) return null;
 
@@ -143,8 +316,202 @@ export function SitePlayerDock() {
 
   return (
     <div className="fixed bottom-0 inset-x-0 z-[60] pointer-events-none print:hidden">
-      {/* Right-Corner Floating Video / Embed Popout (YouTube ToS requires visible video frame while playing) */}
+      {/* Right-Corner Floating Video / Embed Popout + Live Reflection Bubble & Composer */}
       <div className="max-w-7xl mx-auto px-4 flex justify-end items-end gap-3 mb-2">
+        {/* Live Reflection Toast / Pinned Bubble */}
+        {liveBubbleReflection && track.platform === "youtube" && !composerOpen && (
+          <div className="pointer-events-auto mr-auto max-w-md rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/40 text-[#f3efe6] shadow-2xl px-4 py-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#d4af6a]/20 text-[#f3dfae] border border-[#d4af6a]/40 shrink-0">
+                  {formatClock(liveBubbleReflection.timestamp_seconds)}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${
+                    getReflectionCategoryMeta(liveBubbleReflection.category).badgeClass
+                  }`}
+                >
+                  {getReflectionCategoryMeta(liveBubbleReflection.category).shortLabel}
+                </span>
+                {liveBubbleReflection.instrument_tag && (
+                  <span className="text-[10px] text-stone-400 truncate">
+                    · {liveBubbleReflection.instrument_tag}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinnedReflectionId(null);
+                  setDismissedBubbleId(liveBubbleReflection.id);
+                }}
+                className="p-0.5 rounded text-stone-400 hover:text-white cursor-pointer"
+                title="Dismiss note"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs text-stone-100 leading-relaxed">
+              {liveBubbleReflection.body}
+            </p>
+            <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-stone-400">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {liveBubbleReflection.author.handle ? (
+                  <Link
+                    href={`/musicians/${liveBubbleReflection.author.handle}`}
+                    className="font-medium text-stone-200 hover:text-[#d4af6a] truncate"
+                  >
+                    {liveBubbleReflection.author.display_name}
+                  </Link>
+                ) : (
+                  <span className="font-medium text-stone-200 truncate">
+                    {liveBubbleReflection.author.display_name}
+                  </span>
+                )}
+                {liveBubbleReflection.movement_summary && (
+                  <span className="truncate opacity-75">
+                    · {liveBubbleReflection.movement_summary.label}{" "}
+                    {liveBubbleReflection.movement_summary.title}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!signedIn}
+                onClick={() => void handleToggleLike(liveBubbleReflection.id)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border transition cursor-pointer disabled:opacity-50 ${
+                  liveBubbleReflection.liked_by_me
+                    ? "bg-rose-500/20 border-rose-400/50 text-rose-300"
+                    : "border-stone-700 text-stone-300 hover:border-stone-500"
+                }`}
+              >
+                <Heart
+                  className={`w-3 h-3 ${
+                    liveBubbleReflection.liked_by_me ? "fill-current" : ""
+                  }`}
+                />
+                <span>{liveBubbleReflection.like_count}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Drop Timestamped Reflection Composer Popover */}
+        {composerOpen && track.platform === "youtube" && (
+          <div className="pointer-events-auto w-80 sm:w-96 rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/45 text-[#f3efe6] shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-[#d4af6a] flex items-center gap-1">
+                  <MessageSquarePlus className="w-3 h-3" />
+                  Pin Reflection at {formatClock(composerTs)}
+                </span>
+                <p className="text-[11px] text-stone-400">
+                  {activeChapter
+                    ? `${activeChapter.label} ${activeChapter.title}`
+                    : track.workTitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                className="p-1 rounded text-stone-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {!signedIn ? (
+              <div className="p-4 text-xs text-stone-300 space-y-2">
+                <p>Sign in to drop a timestamped reflection on this timeline.</p>
+                <Link
+                  href="/studio"
+                  className="inline-block px-3 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] font-semibold"
+                >
+                  Sign In to My Studio
+                </Link>
+              </div>
+            ) : (
+              <form onSubmit={handleDropReflection} className="p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setComposerTs((t) => Math.max(0, t - 5))}
+                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 cursor-pointer"
+                    >
+                      -5s
+                    </button>
+                    <span className="font-mono text-xs font-bold text-[#f3dfae] px-2 py-0.5 rounded bg-black/40 border border-stone-700">
+                      {formatClock(composerTs)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setComposerTs((t) => t + 5)}
+                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 cursor-pointer"
+                    >
+                      +5s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerTs(Math.floor(currentTimeSeconds))}
+                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] text-amber-300 cursor-pointer"
+                    >
+                      Now
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={composerInstrument}
+                    onChange={(e) => setComposerInstrument(e.target.value)}
+                    placeholder="Instrument (e.g. Cello)"
+                    className="w-32 px-2 py-1 rounded-lg bg-[#141210] border border-stone-700 text-[11px] text-white"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1">
+                  {REFLECTION_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setComposerCat(cat.id)}
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border cursor-pointer transition ${
+                        composerCat === cat.id
+                          ? cat.badgeClass
+                          : "border-stone-800 bg-stone-900 text-stone-400 hover:text-stone-200"
+                      }`}
+                    >
+                      {cat.shortLabel}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={composerBody}
+                  onChange={(e) => setComposerBody(e.target.value)}
+                  placeholder="Share a listening observation, bowing/phrasing tip, harmonic insight, or question about this exact moment..."
+                  className="w-full px-2.5 py-2 rounded-xl bg-[#141210] border border-stone-700 text-xs text-white placeholder:text-stone-500 resize-none focus:outline-none focus:border-[#d4af6a]"
+                />
+
+                {composerError && (
+                  <p className="text-[11px] text-rose-400">{composerError}</p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={composerSaving || composerBody.trim().length < 2}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[#d4af6a] text-[#11100e] text-xs font-semibold hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {composerSaving
+                    ? "Pinning..."
+                    : `Pin Note at ${formatClock(composerTs)}`}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
         {/* Tap-to-Sync Live Stamping Popover */}
         {tapSyncOpen && track.platform === "youtube" && (
           <div className="pointer-events-auto w-80 sm:w-96 max-h-[60vh] flex flex-col rounded-2xl bg-[#181613]/95 backdrop-blur-xl border border-[#d4af6a]/35 text-[#f3efe6] shadow-2xl overflow-hidden">
@@ -440,6 +807,36 @@ export function SitePlayerDock() {
                 />
               );
             })}
+
+            {/* SoundCloud-style Timestamped Reflection Pins */}
+            {reflections.map((ref) => {
+              const leftPct = (ref.timestamp_seconds / durationSeconds) * 100;
+              if (leftPct < 0 || leftPct > 100) return null;
+              const meta = getReflectionCategoryMeta(ref.category);
+              const isAct = liveBubbleReflection?.id === ref.id;
+              return (
+                <button
+                  key={`ref-pin-${ref.id}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDismissedBubbleId(null);
+                    setPinnedReflectionId(ref.id);
+                    seekTo(ref.timestamp_seconds, true);
+                  }}
+                  style={{
+                    left: `${leftPct}%`,
+                    backgroundColor: meta.dotColor,
+                  }}
+                  title={`${formatClock(ref.timestamp_seconds)} · ${ref.author.display_name} (${meta.shortLabel}): ${ref.body.slice(0, 90)}`}
+                  className={`absolute -top-1.5 -translate-x-1/2 rounded-full border border-[#141210] shadow-sm transition-transform cursor-pointer ${
+                    isAct
+                      ? "w-3.5 h-3.5 ring-2 ring-white scale-110 z-20"
+                      : "w-2.5 h-2.5 hover:scale-150 z-10"
+                  }`}
+                />
+              );
+            })}
           </div>
         )}
 
@@ -514,22 +911,74 @@ export function SitePlayerDock() {
             </div>
           </div>
 
-          {/* Right: Tap-to-Sync, Platform Tabs, Video Size, Close */}
+          {/* Right: Drop Note, Live Notes Toggle, Tap-to-Sync, Platform Tabs, Video Size, Close */}
           <div className="flex items-center gap-1.5 shrink-0">
             {track.platform === "youtube" && ytId && (
-              <button
-                type="button"
-                onClick={() => setTapSyncOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                  tapSyncOpen
-                    ? "bg-[#d4af6a] text-[#11100e] border-transparent"
-                    : "border-stone-700 text-stone-300 hover:border-[#d4af6a] hover:text-[#e5c27b]"
-                }`}
-                title="Stamp rehearsal letters & sections live while listening"
-              >
-                <Bookmark className="w-3 h-3" />
-                <span className="hidden sm:inline">Tap-to-Sync</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTapSyncOpen(false);
+                    setComposerTs(Math.floor(currentTimeSeconds));
+                    setComposerOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    composerOpen
+                      ? "bg-[#d4af6a] text-[#11100e] border-transparent"
+                      : "border-stone-700 text-stone-200 hover:border-[#d4af6a] hover:text-[#e5c27b]"
+                  }`}
+                  title="Drop a timestamped reflection at the current playback time"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                  <span className="hidden sm:inline">
+                    Drop Note {formatClock(currentTimeSeconds)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinnedReflectionId(null);
+                    setShowLiveBubbles((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                    showLiveBubbles
+                      ? "border-stone-700 text-amber-300 hover:bg-stone-800"
+                      : "border-stone-800 text-stone-500 hover:text-stone-300"
+                  }`}
+                  title={
+                    showLiveBubbles
+                      ? "Live reflection bubbles ON (click for distraction-free mode)"
+                      : "Live reflection bubbles OFF (click to enable)"
+                  }
+                >
+                  {showLiveBubbles ? (
+                    <Eye className="w-3 h-3" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" />
+                  )}
+                  <span className="hidden lg:inline">
+                    Notes ({reflections.length})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposerOpen(false);
+                    setTapSyncOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    tapSyncOpen
+                      ? "bg-[#d4af6a] text-[#11100e] border-transparent"
+                      : "border-stone-700 text-stone-300 hover:border-[#d4af6a] hover:text-[#e5c27b]"
+                  }`}
+                  title="Stamp rehearsal letters & sections live while listening"
+                >
+                  <Bookmark className="w-3 h-3" />
+                  <span className="hidden md:inline">Tap-to-Sync</span>
+                </button>
+              </>
             )}
 
             {ytId && (
@@ -598,14 +1047,16 @@ export function SitePlayerDock() {
           </div>
         </div>
 
-        {/* Interactive Movements / Rehearsal Marks & Form Sections Strip */}
+        {/* Interactive Movements / Rehearsal Marks / Timestamped Reflections Strip */}
         {track.platform === "youtube" &&
           ytId &&
-          (chapters.length >= 2 || timedLandmarks.length > 0) && (
+          (chapters.length >= 2 ||
+            timedLandmarks.length > 0 ||
+            reflections.length > 0) && (
             <div className="border-t border-stone-800/80 bg-[#11100e]/90">
               <div className="max-w-7xl mx-auto px-4 py-1.5 flex items-center gap-2 overflow-x-auto">
-                {chapters.length >= 2 && timedLandmarks.length > 0 && (
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-900 border border-stone-800 shrink-0">
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-900 border border-stone-800 shrink-0">
+                  {chapters.length >= 2 && (
                     <button
                       type="button"
                       onClick={() => setStripMode("movements")}
@@ -617,6 +1068,8 @@ export function SitePlayerDock() {
                     >
                       Movements
                     </button>
+                  )}
+                  {timedLandmarks.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setStripMode("landmarks")}
@@ -628,10 +1081,60 @@ export function SitePlayerDock() {
                     >
                       Letters &amp; Sections ({timedLandmarks.length})
                     </button>
-                  </div>
-                )}
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setStripMode("notes")}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                      stripMode === "notes"
+                        ? "bg-[#d4af6a] text-[#11100e]"
+                        : "text-stone-400 hover:text-white"
+                    }`}
+                  >
+                    <MessageSquare className="w-2.5 h-2.5" />
+                    Notes ({reflections.length})
+                  </button>
+                </div>
 
-                {stripMode === "movements" && chapters.length >= 2
+                {stripMode === "notes" ? (
+                  reflections.length === 0 ? (
+                    <span className="text-[11px] text-stone-500 whitespace-nowrap">
+                      No timestamped notes on this recording yet — click &ldquo;Drop Note&rdquo; to pin the first insight.
+                    </span>
+                  ) : (
+                    reflections.map((ref) => {
+                      const meta = getReflectionCategoryMeta(ref.category);
+                      const isAct = liveBubbleReflection?.id === ref.id;
+                      return (
+                        <button
+                          key={`dock-note-${ref.id}`}
+                          type="button"
+                          onClick={() => {
+                            setDismissedBubbleId(null);
+                            setPinnedReflectionId(ref.id);
+                            seekTo(ref.timestamp_seconds, true);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                            isAct
+                              ? "bg-[#d4af6a]/25 border-[#d4af6a] text-[#f8e7bf]"
+                              : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-600 hover:text-white"
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: meta.dotColor }}
+                          />
+                          <span className="font-mono text-[10px] text-[#f3dfae]">
+                            {formatClock(ref.timestamp_seconds)}
+                          </span>
+                          <span className="max-w-[180px] truncate">
+                            {ref.body}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )
+                ) : stripMode === "movements" && chapters.length >= 2
                   ? chapters.map((ch) => {
                       const isAct =
                         activeChapter?.movementNumber === ch.movementNumber;

@@ -24,6 +24,7 @@ import {
   Building2,
   Mic2,
   GitMerge,
+  MessageSquare,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -38,6 +39,7 @@ import { AdminWorldStageTab } from "./AdminWorldStageTab";
 import { AdminStageDirectoryTab } from "./AdminStageDirectoryTab";
 import { AdminDedupTab } from "./AdminDedupTab";
 import { AdminBatchEnrichPanel } from "./AdminBatchEnrichPanel";
+import { AdminReflectionsPanel } from "./AdminReflectionsPanel";
 
 const WORK_GENRES = [
   "Symphony",
@@ -56,6 +58,7 @@ const WORK_GENRES = [
 type TabId =
   | "overview"
   | "stage"
+  | "reflections"
   | "orchestras"
   | "soloists"
   | "venues"
@@ -830,6 +833,11 @@ export function AdminPanel() {
       icon: Globe2,
     },
     {
+      id: "reflections",
+      label: "Reflections",
+      icon: MessageSquare,
+    },
+    {
       id: "orchestras",
       label: `Orchestras (${stats.orchestras})`,
       icon: Users,
@@ -1033,6 +1041,9 @@ export function AdminPanel() {
           showToast={showToast}
         />
       )}
+
+      {/* TAB 1C: TIMESTAMPED REFLECTIONS MODERATION (Phase 21) */}
+      {activeTab === "reflections" && <AdminReflectionsPanel />}
 
       {/* TAB 2: COMPOSERS */}
       {activeTab === "composers" && (

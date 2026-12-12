@@ -194,17 +194,24 @@
 
 ---
 
-## Phase 21 — Live Running Timeline & Timestamped Social Reflections 🔜
+## Phase 21 — Live Running Timeline & Timestamped Social Reflections ✅
 
 **Why fourth:** Layers community listening and musician insights directly onto the persistent running timeline and movement Deep Study drawer.
 
-- [ ] **Database (`public.recording_reflections` + `public.reflection_likes`):**
-  - `recording_reflections`: `id`, `recording_id REFERENCES work_recordings(id) ON DELETE CASCADE`, `work_id REFERENCES works(id) ON DELETE CASCADE`, `movement_id REFERENCES work_movements(id) ON DELETE SET NULL`, `user_id REFERENCES auth.users(id) ON DELETE CASCADE`, `timestamp_seconds integer NOT NULL`, `end_timestamp_seconds integer` (optional passage span), `category text` (`listening` | `musicology` | `performance` | `question`), `instrument_tag text`, `body text NOT NULL`, `parent_id bigint REFERENCES recording_reflections(id) ON DELETE CASCADE` (for threaded replies), `is_hidden boolean DEFAULT false`, `created_at`, `updated_at`.
-  - Strict RLS: public read (`is_hidden = false`), authenticated insert (`(select auth.uid()) = user_id`), owner update/delete, admin moderation (`app_metadata.role = 'admin'`).
-- [ ] **SoundCloud-Style Live Timeline Pins:**
-  - Render subtle glowing gold/category-colored avatar dots along the live playback scrubber in `SitePlayerDock` (and `WorkListeningPanel`).
-  - As playback crosses a reflection's timestamp, a non-intrusive live toast/bubble smoothly reveals the note (with a toggleable **Show Live Reflections** switch so listeners can opt into a distraction-free concert mode anytime).
-  - **1-Click "Drop Reflection at `07:34`"** button right on the player bar captures the exact live YouTube timestamp, auto-detects the current `movement_id` from chapter boundaries, lets the user pick a tag (*Listening*, *Musicology*, *Performance Tip*, *Question*), and pins it instantly.
-- [ ] **Cross-Surfacing & Moderation:**
-  - Reflections tagged to a movement automatically appear inside a **Community Reflections** tab in that movement's **Deep Study Drawer** (each showing its clickable timestamp badge like `▶ 7:34 · Kleiber 1975` that jumps playback straight to that moment!).
-  - Full moderation queue & report flag in `/admin`, plus **"My Reflections"** history inside Personal Cabinet 2.0.
+- [x] **Database (`public.recording_reflections` + `public.reflection_likes`):**
+  - Created `recording_reflections` and `reflection_likes` with strict RLS, Postgres `GRANT`s, threaded replies (`parent_id`), report counters, moderation flags (`is_hidden`), and flagship seeds on Brahms Violin Concerto & Beethoven Symphony No. 5.
+- [x] **SoundCloud-Style Live Timeline Pins & Composer (`SitePlayerDock.tsx`, `/api/v1/reflections`):**
+  - Rendered category-colored reflection pins along the live scrubber (`Listening`, `Performance`, `Musicology`, `Question`), auto-revealing live reflection bubbles as playback crosses each timestamp (with toggleable **Notes ON/OFF** distraction-free concert mode), a **Notes** strip tab, and a **1-Click "Drop Note at `mm:ss`"** composer.
+- [x] **Cross-Surfacing & Moderation:**
+  - Added **Community Reflections** tab inside `MovementDeepStudyDrawer.tsx` (`MovementReflectionsPanel.tsx`) with clickable `▶ mm:ss · Recording` jump pills, likes, threaded replies, and report flags.
+  - Added **My Reflections** tab inside Personal Cabinet 2.0 (`MusicianStudio.tsx`) and **Reflections Moderation** queue inside `/admin` (`AdminReflectionsPanel.tsx`).
+
+---
+
+## Phase 22 — Comprehensive UI/UX Polish & Visual Design Refinement Pass 🔜
+
+**Goal:** Dedicated visual craft pass across the entire platform now that all v4 features are in place — harmonizing spacing, typography, visual hierarchy, mobile/wide-screen layouts, and interactive animations across:
+- Persistent Bottom Player Dock (`SitePlayerDock.tsx`) & YouTube mini-video framing
+- Work Detail Page (`WorkListeningPanel.tsx`, `WorkMovementsSection.tsx`, `WorkImslpEditions.tsx`)
+- Floating Score PDF Preview Modal (`ScorePdfPreviewModal.tsx`) & Rehearsal Stamp strip
+- Deep Study Drawer (`MovementDeepStudyDrawer.tsx`) & Personal Cabinet (`MusicianStudio.tsx`)

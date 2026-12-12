@@ -1053,6 +1053,108 @@ export type Database = {
         };
         Relationships: [];
       };
+      recording_reflections: {
+        Row: {
+          body: string;
+          category: string;
+          created_at: string;
+          end_timestamp_seconds: number | null;
+          id: number;
+          instrument_tag: string | null;
+          is_hidden: boolean;
+          movement_id: number | null;
+          parent_id: number | null;
+          recording_id: number | null;
+          report_count: number;
+          timestamp_seconds: number;
+          updated_at: string;
+          user_id: string;
+          work_id: number;
+        };
+        Insert: {
+          body: string;
+          category?: string;
+          created_at?: string;
+          end_timestamp_seconds?: number | null;
+          id?: never;
+          instrument_tag?: string | null;
+          is_hidden?: boolean;
+          movement_id?: number | null;
+          parent_id?: number | null;
+          recording_id?: number | null;
+          report_count?: number;
+          timestamp_seconds: number;
+          updated_at?: string;
+          user_id?: string;
+          work_id: number;
+        };
+        Update: {
+          body?: string;
+          category?: string;
+          created_at?: string;
+          end_timestamp_seconds?: number | null;
+          id?: never;
+          instrument_tag?: string | null;
+          is_hidden?: boolean;
+          movement_id?: number | null;
+          parent_id?: number | null;
+          recording_id?: number | null;
+          report_count?: number;
+          timestamp_seconds?: number;
+          updated_at?: string;
+          user_id?: string;
+          work_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "recording_reflections_work_id_fkey";
+            columns: ["work_id"];
+            isOneToOne: false;
+            referencedRelation: "works";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "recording_reflections_recording_id_fkey";
+            columns: ["recording_id"];
+            isOneToOne: false;
+            referencedRelation: "work_recordings";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "recording_reflections_movement_id_fkey";
+            columns: ["movement_id"];
+            isOneToOne: false;
+            referencedRelation: "work_movements";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      reflection_likes: {
+        Row: {
+          created_at: string;
+          reflection_id: number;
+          user_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          reflection_id: number;
+          user_id?: string;
+        };
+        Update: {
+          created_at?: string;
+          reflection_id?: number;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "reflection_likes_reflection_id_fkey";
+            columns: ["reflection_id"];
+            isOneToOne: false;
+            referencedRelation: "recording_reflections";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       site_settings: {
         Row: {
           footer_note: string;
@@ -2656,6 +2758,49 @@ export interface MovementAnalysisSource {
 
 export type MovementEditSuggestion =
   Database["public"]["Tables"]["movement_edit_suggestions"]["Row"];
+export type RecordingReflection =
+  Database["public"]["Tables"]["recording_reflections"]["Row"];
+export type ReflectionLike =
+  Database["public"]["Tables"]["reflection_likes"]["Row"];
+
+export type ReflectionCategory =
+  | "listening"
+  | "musicology"
+  | "performance"
+  | "question";
+
+export interface EnrichedReflection extends RecordingReflection {
+  author: {
+    user_id: string;
+    display_name: string;
+    handle: string | null;
+    role: string | null;
+    primary_instruments: string[];
+  };
+  recording_summary: {
+    id: number;
+    performers_text: string;
+    conductor: string | null;
+    orchestra_or_ensemble: string | null;
+    recording_year: number | null;
+    youtube_url: string | null;
+  } | null;
+  movement_summary: {
+    id: number;
+    movement_number: number;
+    label: string | null;
+    title: string;
+  } | null;
+  work_summary: {
+    id: number;
+    slug: string | null;
+    title: string;
+    composer_name: string | null;
+  } | null;
+  like_count: number;
+  liked_by_me: boolean;
+  replies?: EnrichedReflection[];
+}
 
 export interface ActSynopsisItem {
   act_label: string;

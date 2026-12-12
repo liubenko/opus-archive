@@ -12,6 +12,7 @@ import {
   Link2,
   Loader2,
   MapPin,
+  MessageSquare,
   MessageSquarePlus,
   Music2,
   Pencil,
@@ -31,6 +32,7 @@ import type {
   WorkMovement,
 } from "@/types/database";
 import { MetronomeBadge } from "@/components/MetronomeBadge";
+import { MovementReflectionsPanel } from "@/components/MovementReflectionsPanel";
 
 interface MovementDeepStudyDrawerProps {
   workId: number;
@@ -77,9 +79,29 @@ export function MovementDeepStudyDrawer({
   onMovementUpdated,
   onClose,
 }: MovementDeepStudyDrawerProps) {
-  const [drawerMode, setDrawerMode] = useState<"read" | "edit" | "suggest">(
-    "read"
-  );
+  const [drawerMode, setDrawerMode] = useState<
+    "read" | "reflections" | "edit" | "suggest"
+  >("read");
+  const [reflectionCount, setReflectionCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/v1/reflections?movement_id=${movement.id}`)
+      .then((res) =>
+        res.ok
+          ? (res.json() as Promise<{ total?: number }>)
+          : Promise.resolve(null)
+      )
+      .then((data) => {
+        if (!cancelled && typeof data?.total === "number") {
+          setReflectionCount(data.total);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [movement.id]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -491,6 +513,25 @@ export function MovementDeepStudyDrawer({
 
             <button
               type="button"
+              onClick={() =>
+                setDrawerMode((m) => (m === "reflections" ? "read" : "reflections"))
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                drawerMode === "reflections"
+                  ? "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+                  : "border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1d1a16] text-stone-700 dark:text-stone-200 hover:border-[#d4af6a]"
+              }`}
+            >
+              <MessageSquare className="w-3 h-3" />
+              {drawerMode === "reflections"
+                ? "Back to Study"
+                : `Community Reflections${
+                    reflectionCount !== null ? ` (${reflectionCount})` : ""
+                  }`}
+            </button>
+
+            <button
+              type="button"
               onClick={handleCopyPermalink}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#1d1a16] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] cursor-pointer"
             >
@@ -794,6 +835,18 @@ export function MovementDeepStudyDrawer({
                 </>
               )}
             </>
+          )}
+
+          {/* MODE: COMMUNITY REFLECTIONS (Phase 21) */}
+          {drawerMode === "reflections" && (
+            <MovementReflectionsPanel
+              workId={workId}
+              movementId={movement.id}
+              movementLabel={label}
+              user={user}
+              isAdmin={isAdmin}
+              onListenMovement={onListen}
+            />
           )}
 
           {/* MODE: ADMIN EDIT OR COMMUNITY SUGGEST */}

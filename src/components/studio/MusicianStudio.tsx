@@ -36,6 +36,7 @@ import {
   Heart,
   Layers,
   MapPin,
+  MessageSquare,
   Settings2,
   Wand2,
 } from "lucide-react";
@@ -57,6 +58,7 @@ import {
   getRoleLabel,
 } from "@/lib/musician-profile";
 import type {
+  EnrichedReflection,
   PracticeSession,
   RecitalProgram,
   RecitalProgramItem,
@@ -65,6 +67,10 @@ import type {
   UserRepertoire,
   Work,
 } from "@/types/database";
+import {
+  formatReflectionTimestamp,
+  getReflectionCategoryMeta,
+} from "@/lib/reflections";
 
 const FREE_REPERTOIRE_LIMIT = 20;
 const FREE_PROGRAMS_LIMIT = 1;
@@ -206,7 +212,7 @@ export function MusicianStudio() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "repertoire" | "practice" | "programs" | "layers"
+    "repertoire" | "practice" | "programs" | "layers" | "reflections"
   >("repertoire");
   const [toast, setToast] = useState<string | null>(null);
 
@@ -219,6 +225,7 @@ export function MusicianStudio() {
   const [myScoreLayers, setMyScoreLayers] = useState<OwnedScoreLayerEntry[]>(
     []
   );
+  const [myReflections, setMyReflections] = useState<EnrichedReflection[]>([]);
 
   // Repertoire state
   const [repertoire, setRepertoire] = useState<RepertoireEntry[]>([]);
@@ -351,6 +358,23 @@ export function MusicianStudio() {
     setRepertoire(reps);
     setSessions((sessRes.data ?? []) as PracticeSessionEntry[]);
     setMyScoreLayers((layersRes.data ?? []) as OwnedScoreLayerEntry[]);
+
+    // Load user's timestamped reflections (Phase 21)
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      if (!session?.access_token) return;
+      try {
+        const res = await fetch("/api/v1/reflections?mine=1", {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { reflections?: EnrichedReflection[] };
+        if (Array.isArray(data.reflections)) {
+          setMyReflections(data.reflections);
+        }
+      } catch {
+        // non-fatal
+      }
+    });
 
     const loadedProfile = (profRes.data ?? null) as UserProfile | null;
     setProfile(loadedProfile);
@@ -1439,6 +1463,19 @@ export function MusicianStudio() {
         >
           <Layers className="w-4 h-4" />
           Score Layers ({myScoreLayers.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("reflections")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            activeTab === "reflections"
+              ? "bg-[#1a1816] dark:bg-[#f3efe6] text-white dark:text-[#11100e]"
+              : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+          }`}
+        >
+          <MessageSquare className="w-4 h-4" />
+          My Reflections ({myReflections.length})
         </button>
       </div>
 
@@ -2690,6 +2727,123 @@ export function MusicianStudio() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: MY REFLECTIONS (Phase 21) */}
+      {activeTab === "reflections" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6]">
+                My Timestamped Reflections
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Listening insights, phrasing tips, and questions you&apos;ve pinned on recording timelines across Opus Archive.
+              </p>
+            </div>
+          </div>
+
+          {myReflections.length === 0 ? (
+            <div className="p-8 rounded-2xl border border-dashed border-stone-200 dark:border-stone-800 text-center space-y-2">
+              <MessageSquare className="w-7 h-7 mx-auto text-stone-400" />
+              <p className="text-sm font-medium text-stone-700 dark:text-stone-200">
+                No timestamped reflections yet
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                Play any YouTube recording on a work page and click &ldquo;Drop Note&rdquo; in the bottom player dock to pin your first musical observation.
+              </p>
+              <Link
+                href="/works"
+                className="inline-flex items-center gap-1.5 mt-2 px-4 py-2 rounded-xl bg-[#d4af6a] text-[#11100e] text-xs font-semibold"
+              >
+                Explore Works
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {myReflections.map((ref) => {
+                const meta = getReflectionCategoryMeta(ref.category);
+                return (
+                  <div
+                    key={ref.id}
+                    className="p-4 rounded-2xl bg-white dark:bg-[#1a1714] border border-stone-200/80 dark:border-stone-800 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-mono font-bold px-2 py-0.5 rounded bg-[#1a1816] dark:bg-[#d4af6a]/20 text-white dark:text-[#f3dfae]">
+                          {formatReflectionTimestamp(ref.timestamp_seconds)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.badgeClass}`}
+                        >
+                          {meta.shortLabel}
+                        </span>
+                        {ref.work_summary && (
+                          <Link
+                            href={`/works/${ref.work_summary.slug || ref.work_id}${
+                              ref.movement_summary
+                                ? `?movement=${ref.movement_summary.movement_number}`
+                                : ""
+                            }`}
+                            className="font-serif font-bold text-stone-900 dark:text-[#f3efe6] hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+                          >
+                            {ref.work_summary.composer_name
+                              ? `${ref.work_summary.composer_name} — `
+                              : ""}
+                            {ref.work_summary.title}
+                          </Link>
+                        )}
+                        {ref.movement_summary && (
+                          <span className="text-[11px] text-stone-500">
+                            · {ref.movement_summary.label}{" "}
+                            {ref.movement_summary.title}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] text-stone-400">
+                        <span>♥ {ref.like_count}</span>
+                        <span>{new Date(ref.created_at).toLocaleDateString()}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const {
+                              data: { session },
+                            } = await supabase.auth.getSession();
+                            if (!session?.access_token) return;
+                            const res = await fetch(
+                              `/api/v1/reflections?id=${ref.id}`,
+                              {
+                                method: "DELETE",
+                                headers: {
+                                  Authorization: `Bearer ${session.access_token}`,
+                                },
+                              }
+                            );
+                            if (res.ok) {
+                              setMyReflections((prev) =>
+                                prev.filter((x) => x.id !== ref.id)
+                              );
+                              showToast("Reflection deleted.");
+                            }
+                          }}
+                          className="p-1 rounded hover:text-rose-500 cursor-pointer"
+                          title="Delete reflection"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-stone-700 dark:text-stone-200 leading-relaxed whitespace-pre-wrap">
+                      {ref.body}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
