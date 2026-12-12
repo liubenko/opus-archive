@@ -48,7 +48,7 @@ async function enrichReflections(
       userIds.length > 0
         ? client
             .from("user_profiles")
-            .select("user_id, display_name, handle, role, primary_instruments")
+            .select("user_id, display_name, handle, role, primary_instruments, avatar_url")
             .in("user_id", userIds)
         : Promise.resolve({ data: [] }),
       recordingIds.length > 0
@@ -85,6 +85,7 @@ async function enrichReflections(
       handle: string | null;
       role: string | null;
       primary_instruments: string[];
+      avatar_url: string | null;
     }
   >();
   for (const p of profilesRes.data ?? []) {
@@ -96,6 +97,7 @@ async function enrichReflections(
       primary_instruments: Array.isArray(p.primary_instruments)
         ? p.primary_instruments
         : [],
+      avatar_url: p.avatar_url ?? null,
     });
   }
 
@@ -168,6 +170,7 @@ async function enrichReflections(
       handle: null,
       role: null,
       primary_instruments: [],
+      avatar_url: null,
     },
     recording_summary:
       row.recording_id !== null ? (recordingById.get(row.recording_id) ?? null) : null,

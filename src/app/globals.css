@@ -118,11 +118,19 @@ body {
   animation: opus-drop-ripple 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Player dock: subtle organic comment bubble entrance */
-@keyframes opus-bubble-in {
-  from { opacity: 0; transform: translate(-50%, 4px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
+/* Player dock: avatar pop -> comic speech bubble -> minimize -> fade out */
+@keyframes opus-avatar-pop {
+  0%   { opacity: 0; transform: scale(0.35) translateY(8px); }
+  70%  { opacity: 1; transform: scale(1.08) translateY(-1px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
 }
-.opus-bubble-in {
-  animation: opus-bubble-in 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+@keyframes opus-avatar-out {
+  0%   { opacity: 1; transform: scale(1) translateY(0); }
+  100% { opacity: 0; transform: scale(0.45) translateY(6px); }
+}
+.opus-avatar-pop {
+  animation: opus-avatar-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.opus-avatar-out {
+  animation: opus-avatar-out 280ms cubic-bezier(0.4, 0, 1, 1) both;
 }

@@ -153,7 +153,8 @@ export function SitePlayerDock() {
   const [bubble, setBubble] = useState<{
     ref: EnrichedReflection;
     more: number;
-    shownAt: number;
+    phase: "pop" | "open" | "minimize" | "out";
+    openedAt: number;
   } | null>(null);
   const bubbleHoverRef = useRef(false);
   const lastBubbleWallRef = useRef(0);
@@ -363,18 +364,39 @@ export function SitePlayerDock() {
         (a.like_count * 3 + (a.replies?.length ?? 0) * 2)
     )[0];
     lastBubbleWallRef.current = now;
-    setBubble({ ref: best, more: cluster.length - 1, shownAt: now });
+    setBubble({ ref: best, more: cluster.length - 1, phase: "pop", openedAt: now });
   }, [currentTimeSeconds, isPlaying, noteMode, composerOpen, reflections]);
 
+  // Lifecycle: avatar pop (340ms) -> comic bubble open (~6.2s, paused on hover) -> minimize to avatar (340ms) -> fade out (280ms)
   useEffect(() => {
     if (!bubble) return;
-    const id = window.setInterval(() => {
-      if (!bubbleHoverRef.current && Date.now() - bubble.shownAt > 7000) {
-        setBubble(null);
-      }
-    }, 400);
-    return () => window.clearInterval(id);
-  }, [bubble]);
+    if (bubble.phase === "pop") {
+      const t = window.setTimeout(() => {
+        setBubble((b) =>
+          b && b.phase === "pop" ? { ...b, phase: "open", openedAt: Date.now() } : b
+        );
+      }, 340);
+      return () => window.clearTimeout(t);
+    }
+    if (bubble.phase === "open") {
+      const id = window.setInterval(() => {
+        if (!bubbleHoverRef.current && Date.now() - bubble.openedAt > 6200) {
+          setBubble((b) => (b && b.phase === "open" ? { ...b, phase: "minimize" } : b));
+        }
+      }, 250);
+      return () => window.clearInterval(id);
+    }
+    if (bubble.phase === "minimize") {
+      const t = window.setTimeout(() => {
+        setBubble((b) => (b && b.phase === "minimize" ? { ...b, phase: "out" } : b));
+      }, 360);
+      return () => window.clearTimeout(t);
+    }
+    if (bubble.phase === "out") {
+      const t = window.setTimeout(() => setBubble(null), 280);
+      return () => window.clearTimeout(t);
+    }
+  }, [bubble?.phase, bubble?.ref.id, bubble?.openedAt]);
 
   /* ---------------- Actions ---------------- */
 
@@ -1051,55 +1073,140 @@ export function SitePlayerDock() {
               }}
               onMouseLeave={() => setHover(null)}
             >
-              {/* Organic comment bubble (one at a time) */}
-              {bubble && noteMode !== "off" && (
-                <div
-                  className="absolute bottom-full mb-2 z-30 -translate-x-1/2 opus-bubble-in"
-                  style={{ left: `${Math.min(88, Math.max(12, pct(bubble.ref.timestamp_seconds)))}%` }}
-                  onMouseEnter={() => (bubbleHoverRef.current = true)}
-                  onMouseLeave={() => (bubbleHoverRef.current = false)}
-                >
-                  <div className="group/bubble max-w-[280px] hover:max-w-[360px] rounded-xl bg-[#1c1a17]/95 ring-1 ring-white/10 shadow-xl px-3 py-2 transition-all">
-                    <div className="flex items-start gap-2">
-                      <span
-                        className="mt-[3px] w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold text-[#11100e] shrink-0"
-                        style={{ backgroundColor: getReflectionCategoryMeta(bubble.ref.category).dotColor }}
-                      >
-                        {bubble.ref.author.display_name.charAt(0).toUpperCase()}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openNotesAt(
-                            [bubble.ref.timestamp_seconds - 8, bubble.ref.timestamp_seconds + 8],
-                            bubble.ref.id
-                          )
-                        }
-                        className="text-left text-[11.5px] leading-snug text-stone-200 line-clamp-1 group-hover/bubble:line-clamp-none cursor-pointer"
-                      >
-                        {bubble.ref.body}
-                      </button>
+              {/* Organic Avatar -> Comic Speech Bubble -> Minimize -> Fade Out (one at a time, nothing on timeline by default) */}
+              {bubble && noteMode !== "off" && (() => {
+                const posPct = Math.min(88, Math.max(12, pct(bubble.ref.timestamp_seconds)));
+                const catMeta = getReflectionCategoryMeta(bubble.ref.category);
+                const isOpen = bubble.phase === "open";
+                const isOut = bubble.phase === "out";
+                const initials = bubble.ref.author.display_name
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w.charAt(0).toUpperCase())
+                  .join("");
+                return (
+                  <div
+                    key={`comic-${bubble.ref.id}`}
+                    className="absolute bottom-full mb-2.5 z-30 -translate-x-1/2 flex flex-col items-center pointer-events-auto"
+                    style={{ left: `${posPct}%` }}
+                    onMouseEnter={() => {
+                      bubbleHoverRef.current = true;
+                      if (bubble.phase === "minimize") {
+                        setBubble((b) =>
+                          b ? { ...b, phase: "open", openedAt: Date.now() } : b
+                        );
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      bubbleHoverRef.current = false;
+                    }}
+                  >
+                    {/* Comic Speech Bubble (expands from avatar, minimizes back into avatar) */}
+                    <div
+                      className={`origin-bottom transition-all duration-300 ease-out mb-2 ${
+                        isOpen
+                          ? "opacity-100 scale-100 translate-y-0 pointer-events-auto"
+                          : "opacity-0 scale-50 translate-y-3 pointer-events-none"
+                      }`}
+                    >
+                      <div className="relative w-64 sm:w-72 rounded-2xl bg-[#1e1b17]/95 backdrop-blur-md ring-1 ring-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.55)] px-3.5 py-2.5">
+                        <div className="flex items-center justify-between gap-2 mb-1 text-[10px]">
+                          <span className="font-semibold text-stone-200 truncate">
+                            {bubble.ref.author.display_name}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-stone-400 shrink-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: catMeta.dotColor }}
+                            />
+                            {catMeta.shortLabel}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openNotesAt(
+                              [
+                                bubble.ref.timestamp_seconds - 8,
+                                bubble.ref.timestamp_seconds + 8,
+                              ],
+                              bubble.ref.id
+                            )
+                          }
+                          className="block w-full text-left text-[12px] leading-snug text-[#f3efe6] line-clamp-3 hover:line-clamp-none cursor-pointer"
+                        >
+                          {bubble.ref.body}
+                        </button>
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-stone-500">
+                          <span>
+                            {formatClock(bubble.ref.timestamp_seconds)}
+                            {bubble.more > 0 && ` · +${bubble.more} more`}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!signedIn}
+                            onClick={() => void handleToggleLike(bubble.ref.id)}
+                            className={`inline-flex items-center gap-1 cursor-pointer disabled:cursor-default ${
+                              bubble.ref.liked_by_me
+                                ? "text-rose-400"
+                                : "hover:text-stone-200"
+                            }`}
+                          >
+                            <Heart
+                              className={`w-3 h-3 ${
+                                bubble.ref.liked_by_me ? "fill-current" : ""
+                              }`}
+                            />
+                            {bubble.ref.like_count}
+                          </button>
+                        </div>
+                        {/* Comic speech-bubble pointer tail */}
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-1/2 -bottom-[5px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#1e1b17] border-r border-b border-white/15"
+                        />
+                      </div>
                     </div>
-                    <div className="hidden group-hover/bubble:flex items-center justify-between gap-2 mt-1.5 pl-6 text-[10.5px] text-stone-500">
-                      <span className="truncate">
-                        {bubble.ref.author.display_name}
-                        {bubble.more > 0 && ` · +${bubble.more} more here`}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!signedIn}
-                        onClick={() => void handleToggleLike(bubble.ref.id)}
-                        className={`inline-flex items-center gap-0.5 cursor-pointer ${
-                          bubble.ref.liked_by_me ? "text-rose-400" : "hover:text-stone-300"
-                        }`}
-                      >
-                        <Heart className={`w-3 h-3 ${bubble.ref.liked_by_me ? "fill-current" : ""}`} />
-                        {bubble.ref.like_count}
-                      </button>
-                    </div>
+
+                    {/* Pop-up Musician Avatar */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openNotesAt(
+                          [
+                            bubble.ref.timestamp_seconds - 8,
+                            bubble.ref.timestamp_seconds + 8,
+                          ],
+                          bubble.ref.id
+                        )
+                      }
+                      title={`${bubble.ref.author.display_name} at ${formatClock(
+                        bubble.ref.timestamp_seconds
+                      )}`}
+                      className={`w-8 h-8 rounded-full overflow-hidden flex items-center justify-center bg-[#1e1b17] shadow-lg ring-2 cursor-pointer transition-transform hover:scale-110 ${
+                        isOut ? "opus-avatar-out" : "opus-avatar-pop"
+                      }`}
+                      style={{ boxShadow: `0 0 0 2px ${catMeta.dotColor}, 0 6px 16px rgba(0,0,0,0.5)` }}
+                    >
+                      {bubble.ref.author.avatar_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={bubble.ref.author.avatar_url}
+                          alt={bubble.ref.author.display_name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span
+                          className="text-[11px] font-bold tracking-tight"
+                          style={{ color: catMeta.dotColor }}
+                        >
+                          {initials || "♪"}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Hover tooltip */}
               {hover && hoverInfo && !bubble && (
@@ -1118,37 +1225,6 @@ export function SitePlayerDock() {
                   {hoverBinCount > 0 && noteMode !== "off" && (
                     <span className="text-stone-500"> · {hoverBinCount} comment{hoverBinCount === 1 ? "" : "s"}</span>
                   )}
-                </div>
-              )}
-
-              {/* Comment density strip — scales to hundreds of comments */}
-              {noteMode !== "off" && heat.max > 0 && (
-                <div className="flex items-end h-2 mb-px">
-                  {heat.bins.map((count, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      tabIndex={-1}
-                      onClick={() => {
-                        if (count === 0) return;
-                        const a = (i / HEAT_BINS) * dur;
-                        const b = ((i + 1) / HEAT_BINS) * dur;
-                        openNotesAt([Math.floor(a), Math.ceil(b)]);
-                      }}
-                      className={`flex-1 h-full flex items-end ${count > 0 ? "cursor-pointer" : "cursor-default"}`}
-                      aria-label={count > 0 ? `${count} comments` : undefined}
-                    >
-                      {count > 0 && (
-                        <span
-                          className="block w-full mx-[0.5px] rounded-t-[1px] bg-[#d4af6a]"
-                          style={{
-                            height: `${30 + (70 * count) / heat.max}%`,
-                            opacity: 0.25 + (0.55 * count) / heat.max,
-                          }}
-                        />
-                      )}
-                    </button>
-                  ))}
                 </div>
               )}
 

@@ -2776,6 +2776,7 @@ export interface EnrichedReflection extends RecordingReflection {
     handle: string | null;
     role: string | null;
     primary_instruments: string[];
+    avatar_url?: string | null;
   };
   recording_summary: {
     id: number;
