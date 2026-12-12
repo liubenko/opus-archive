@@ -24,6 +24,7 @@ import {
   toSpotifyEmbedUrl,
   type StreamingPlatform,
 } from "@/lib/streaming";
+import { InlineVideoStage } from "@/components/InlineVideoStage";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import {
   RecordingFormEditor,
@@ -807,13 +808,130 @@ export function WorkListeningPanel({
     );
   };
 
+  // With curated recordings on the page, external search becomes a quiet footer.
+  const compactPlatforms = recordings.length > 0;
+  const platformBtnCls = (accent: string) =>
+    compactPlatforms
+      ? "inline-flex items-center gap-1.5 text-xs font-medium text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 transition-colors cursor-pointer"
+      : `flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] ${accent} text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors`;
+  const platformButtons = (
+    <>
+      <div
+        className={
+          compactPlatforms
+            ? "flex flex-wrap items-center gap-x-5 gap-y-2 pt-3 border-t border-stone-100 dark:border-stone-800/80"
+            : "grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+        }
+      >
+        {compactPlatforms && (
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+            More recordings on
+          </span>
+        )}
+        {workYtId ? (
+          <button
+            type="button"
+            onClick={() => openWorkDefaultInPlayer("youtube")}
+            className={platformBtnCls("hover:border-red-400/60 dark:hover:border-red-500/50 cursor-pointer")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-red-500" />
+              Play on YouTube
+            </span>
+            <Play className={compactPlatforms ? "w-3 h-3 opacity-60" : "w-3.5 h-3.5 opacity-70"} />
+          </button>
+        ) : (
+          <a
+            href={ytHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={platformBtnCls("hover:border-red-400/60 dark:hover:border-red-500/50")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-red-500" />
+              Search YouTube
+            </span>
+            <ExternalLink className={compactPlatforms ? "w-3 h-3 opacity-50" : "w-3.5 h-3.5 opacity-60"} />
+          </a>
+        )}
+
+        <a
+          href={ytMusicHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={platformBtnCls("hover:border-rose-500/60 dark:hover:border-rose-500/50")}
+        >
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-rose-600" />
+            {workYtId ? "Open YT Music" : "Search YT Music"}
+          </span>
+          <ExternalLink className={compactPlatforms ? "w-3 h-3 opacity-50" : "w-3.5 h-3.5 opacity-60"} />
+        </a>
+
+        {toSpotifyEmbedUrl(spotifyUrl) ? (
+          <button
+            type="button"
+            onClick={() => openWorkDefaultInPlayer("spotify")}
+            className={platformBtnCls("hover:border-emerald-400/60 dark:hover:border-emerald-500/50 cursor-pointer")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              Play on Spotify
+            </span>
+            <Play className={compactPlatforms ? "w-3 h-3 opacity-60" : "w-3.5 h-3.5 opacity-70"} />
+          </button>
+        ) : (
+          <a
+            href={spotifyHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={platformBtnCls("hover:border-emerald-400/60 dark:hover:border-emerald-500/50")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              Search Spotify
+            </span>
+            <ExternalLink className={compactPlatforms ? "w-3 h-3 opacity-50" : "w-3.5 h-3.5 opacity-60"} />
+          </a>
+        )}
+
+        {toAppleMusicEmbedUrl(appleMusicUrl) ? (
+          <button
+            type="button"
+            onClick={() => openWorkDefaultInPlayer("apple")}
+            className={platformBtnCls("hover:border-pink-400/60 dark:hover:border-pink-500/50 cursor-pointer")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-pink-500" />
+              Play Apple Music
+            </span>
+            <Play className={compactPlatforms ? "w-3 h-3 opacity-60" : "w-3.5 h-3.5 opacity-70"} />
+          </button>
+        ) : (
+          <a
+            href={appleHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={platformBtnCls("hover:border-pink-400/60 dark:hover:border-pink-500/50")}
+          >
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-pink-500" />
+              Search Apple Music
+            </span>
+            <ExternalLink className={compactPlatforms ? "w-3 h-3 opacity-50" : "w-3.5 h-3.5 opacity-60"} />
+          </a>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <section
       ref={sectionRef}
       id="listening-section"
-      className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 space-y-4 scroll-mt-24"
+      className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 scroll-mt-32"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="px-5 sm:px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
           <Headphones className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
           Listen &amp; Reference Recordings
@@ -859,6 +977,7 @@ export function WorkListeningPanel({
         </div>
       </div>
 
+      <div className="p-5 sm:p-6 space-y-4">
       {/* Admin Add Recording Form (opens directly beneath header with YouTube Auto-Fill & World Stage linking) */}
       {isAdmin && addingRec && (
         <RecordingFormEditor
@@ -1155,109 +1274,15 @@ export function WorkListeningPanel({
         </button>
       ) : null}
 
-      {/* Quick Platform Buttons (play inline if curated embed exists, or search externally) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        {workYtId ? (
-          <button
-            type="button"
-            onClick={() => openWorkDefaultInPlayer("youtube")}
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-red-400/60 dark:hover:border-red-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-500" />
-              Play on YouTube
-            </span>
-            <Play className="w-3.5 h-3.5 opacity-70" />
-          </button>
-        ) : (
-          <a
-            href={ytHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-red-400/60 dark:hover:border-red-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-red-500" />
-              Search YouTube
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 opacity-60" />
-          </a>
-        )}
-
-        <a
-          href={ytMusicHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-rose-500/60 dark:hover:border-rose-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-rose-600" />
-            {workYtId ? "Open YT Music" : "Search YT Music"}
-          </span>
-          <ExternalLink className="w-3.5 h-3.5 opacity-60" />
-        </a>
-
-        {toSpotifyEmbedUrl(spotifyUrl) ? (
-          <button
-            type="button"
-            onClick={() => openWorkDefaultInPlayer("spotify")}
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-emerald-400/60 dark:hover:border-emerald-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              Play on Spotify
-            </span>
-            <Play className="w-3.5 h-3.5 opacity-70" />
-          </button>
-        ) : (
-          <a
-            href={spotifyHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-emerald-400/60 dark:hover:border-emerald-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              Search Spotify
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 opacity-60" />
-          </a>
-        )}
-
-        {toAppleMusicEmbedUrl(appleMusicUrl) ? (
-          <button
-            type="button"
-            onClick={() => openWorkDefaultInPlayer("apple")}
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-pink-400/60 dark:hover:border-pink-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-pink-500" />
-              Play Apple Music
-            </span>
-            <Play className="w-3.5 h-3.5 opacity-70" />
-          </button>
-        ) : (
-          <a
-            href={appleHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-stone-200 dark:border-stone-800 bg-[#faf8f4] dark:bg-[#141210] hover:border-pink-400/60 dark:hover:border-pink-500/50 text-xs font-medium text-stone-800 dark:text-stone-200 transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-pink-500" />
-              Search Apple Music
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 opacity-60" />
-          </a>
-        )}
-      </div>
+      {!compactPlatforms && platformButtons}
 
       {/* Structured Benchmark Recordings List with Inline Play Buttons */}
       {recordings.length > 0 && (
-        <div className="space-y-2.5 pt-2 border-t border-stone-100 dark:border-stone-800/80">
+        <div className="space-y-2.5">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1.5">
             <Disc3 className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-            Cataloged Recordings ({recordings.length}) — Click Any Service to Play Inline
+            Curated recordings
+            <span className="font-mono text-stone-400/80">{recordings.length}</span>
           </span>
           <div className="grid grid-cols-1 gap-2.5">
             {recordings.map((rec) => {
@@ -1268,6 +1293,9 @@ export function WorkListeningPanel({
               const isRecPlaying = isCurrent && globalPlayer.isPlaying;
               const recYtId = extractYouTubeId(rec.youtube_url);
               const hasYt = Boolean(recYtId);
+              // Playing on YouTube: the card opens a full-width stage the video docks into.
+              const showStage =
+                isCurrent && globalPlayer.track?.platform === "youtube" && Boolean(recYtId);
               const hasApple = Boolean(toAppleMusicEmbedUrl(rec.apple_music_url));
               const hasSpotify = Boolean(toSpotifyEmbedUrl(rec.spotify_url));
               const canPlayInline = hasYt || hasApple || hasSpotify;
@@ -1286,10 +1314,13 @@ export function WorkListeningPanel({
                       : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800/80"
                   }`}
                 >
+                  {showStage && recYtId && (
+                    <InlineVideoStage youtubeId={recYtId} label={rec.performers_text} />
+                  )}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex flex-col sm:flex-row items-start gap-3.5 min-w-0 flex-1">
                       {/* YouTube Thumbnail Preview (clickable to play/pause inline) or Play Medallion */}
-                      {recYtId ? (
+                      {showStage ? null : recYtId ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -1608,6 +1639,8 @@ export function WorkListeningPanel({
           </div>
         </div>
       )}
+      {compactPlatforms && platformButtons}
+      </div>
     </section>
   );
 }

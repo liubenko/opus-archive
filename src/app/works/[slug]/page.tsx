@@ -1,4 +1,8 @@
 import Link from "next/link";
+import type { CSSProperties } from "react";
+import { WorkSectionNav, type WorkSectionLink } from "@/components/WorkSectionNav";
+import { WorkMovementRibbon } from "@/components/WorkMovementRibbon";
+import { ComposerWorksShelf } from "@/components/ComposerWorksShelf";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import {
@@ -11,11 +15,11 @@ import {
   Music,
   Sparkles,
   BookOpen,
-  Tag,
   ChevronRight,
   Globe2,
   MapPin,
   GitBranch,
+  Landmark,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -51,6 +55,33 @@ import {
 } from "@/components/WorkArrangementsSection";
 import { OperaCompanionSection } from "@/components/OperaCompanionSection";
 import { formatArrangementType } from "@/lib/natural-query";
+
+
+/** First word of a title when it names a solo instrument ("Violin Concerto" -> "violin"). */
+function leadInstrument(title: string): string | null {
+  const first = title.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  const known = [
+    "violin", "viola", "cello", "piano", "flute", "oboe", "clarinet", "bassoon",
+    "horn", "trumpet", "trombone", "guitar", "harp", "organ", "double", "harpsichord",
+  ];
+  return known.includes(first) ? first : null;
+}
+
+/** Rank same-genre works: same lead instrument first, then closest in composition year. */
+function rankRelatedWorks<T extends { title: string; year_composed: number | null }>(
+  rows: T[],
+  title: string,
+  year: number | null
+): T[] {
+  const lead = leadInstrument(title);
+  const score = (w: T) => {
+    const sameLead = lead && leadInstrument(w.title) === lead ? 0 : 1;
+    const distance =
+      year && w.year_composed ? Math.abs(w.year_composed - year) : 500;
+    return sameLead * 1000 + distance;
+  };
+  return [...rows].sort((a, b) => score(a) - score(b));
+}
 
 export const dynamic = "force-dynamic";
 
@@ -155,7 +186,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           .neq("id", work.id)
           .order("is_popular", { ascending: false })
           .order("year_composed", { ascending: true })
-          .limit(6)
+          .limit(10)
       : Promise.resolve({ data: [] }),
     supabase
       .from("works")
@@ -165,8 +196,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       .eq("genre", work.genre)
       .neq("composer_id", work.composer_id)
       .eq("is_popular", true)
-      .order("year_composed", { ascending: true })
-      .limit(4),
+      .limit(60),
     supabase
       .from("concert_event_works")
       .select(
@@ -377,16 +407,61 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     | "is_popular"
     | "imslp_url"
   >[];
-  const similarWorks = (similarWorksRes.data ?? []) as (Pick<
-    Work,
-    "id" | "slug" | "title" | "catalog_display" | "genre" | "year_composed" | "imslp_url"
-  > & {
-    composers: { name: string; slug: string; era: string } | null;
-  })[];
+  const similarWorks = rankRelatedWorks(
+    (similarWorksRes.data ?? []) as (Pick<
+      Work,
+      "id" | "slug" | "title" | "catalog_display" | "genre" | "year_composed" | "imslp_url"
+    > & {
+      composers: { name: string; slug: string; era: string } | null;
+    })[],
+    work.title,
+    work.year_composed
+  ).slice(0, 4);
 
   const eraStyle = getEraStyle(composer?.era ?? "");
   const effectiveMovementsCount =
     work.movements_count ?? (movements.length > 0 ? movements.length : null);
+  // A one- or two-sentence note reads better as a hero lede than as its own section.
+  const hasShortNote = Boolean(work.description && work.description.length <= 280);
+
+  const topLevelMovements = movements.filter((m) => !m.parent_movement_id);
+  const premiereLabel = work.premiere_date
+    ? new Date(work.premiere_date).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : null;
+  const heroFacts = [
+    { icon: Calendar, label: "Composed", value: work.year_composed, mono: true },
+    {
+      icon: Landmark,
+      label: "Premiere",
+      value: premiereLabel ?? work.premiere_location_text,
+      hint: premiereLabel ? work.premiere_location_text : null,
+    },
+    { icon: Music, label: "Key", value: work.key_signature },
+    {
+      icon: Clock,
+      label: "Duration",
+      value: work.duration_minutes ? `~${work.duration_minutes} min` : null,
+    },
+    // Movements get their own interactive ribbon when we know them; otherwise a plain count.
+    ...(topLevelMovements.length >= 2
+      ? []
+      : [{ icon: Layers, label: "Movements", value: effectiveMovementsCount }]),
+  ].filter(
+    (f): f is typeof f & { value: string | number } =>
+      f.value !== null && f.value !== undefined && f.value !== ""
+  ) as {
+    icon: typeof Calendar;
+    label: string;
+    value: string | number;
+    mono?: boolean;
+    hint?: string | null;
+  }[];
+
 
   const livePerformances = ((liveEventsRes.data ?? []) as unknown as {
     event_id: number;
@@ -408,8 +483,28 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev))
     .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
 
+  const navSections: WorkSectionLink[] = [
+    { id: "overview", label: "Overview" },
+    ...(work.description && !hasShortNote ? [{ id: "about", label: "Notes" }] : []),
+    ...(movements.length > 0 ? [{ id: "movements", label: "Movements", count: movements.length }] : []),
+    { id: "listen", label: "Listen", count: recordings.length || null },
+    ...(workExcerpts.length > 0 ? [{ id: "excerpts", label: "Excerpts", count: workExcerpts.length }] : []),
+    ...(work.imslp_url ? [{ id: "scores", label: "Scores" }] : []),
+    ...(livePerformances.length > 0 ? [{ id: "live", label: "Live", count: livePerformances.length }] : []),
+    ...((composer && moreByComposer.length > 0) || similarWorks.length > 0
+      ? [{ id: "more", label: "Explore" }]
+      : []),
+  ];
+
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
+    <div className="opus-work-page max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6 sm:space-y-8">
+      <WorkSectionNav
+        heroId="overview"
+        title={work.title}
+        subtitle={[composer?.name, work.catalog_display].filter(Boolean).join(" · ")}
+        sections={navSections}
+      />
+
       {/* Breadcrumb */}
       <nav
         aria-label="Breadcrumb"
@@ -440,64 +535,53 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       </nav>
 
       {/* Main Work Hero Card */}
-      <section className="bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 p-6 sm:p-8 lg:p-10 shadow-xs space-y-6">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-          <div className="space-y-3 min-w-0 flex-1">
-            {/* Badges */}
-            <div className="flex flex-wrap items-center gap-2">
-              {work.catalog_display && (
-                <span className="font-mono text-xs font-semibold px-2.5 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-800 dark:text-stone-200 border border-stone-200 dark:border-stone-700">
-                  {work.catalog_display}
-                </span>
-              )}
-              <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300">
-                {work.genre}
-              </span>
-              {work.ensemble_size_category &&
-                ENSEMBLE_SIZE_LABELS[work.ensemble_size_category] && (
-                  <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-stone-100/80 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 border border-stone-200/70 dark:border-stone-700/70">
-                    {ENSEMBLE_SIZE_LABELS[work.ensemble_size_category]}
+      <section
+        id="overview"
+        className="relative scroll-mt-32 bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 px-5 py-6 sm:px-6 sm:py-8 lg:px-8 lg:py-10 shadow-xs space-y-7"
+      >
+        {/* ambient stage light, clipped to the card without clipping popovers */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+          <div className="absolute -top-32 -right-24 h-80 w-80 rounded-full bg-[#d4af6a]/[0.10] dark:bg-[#d4af6a]/[0.07] blur-3xl" />
+          <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#d4af6a]/40 to-transparent" />
+        </div>
+
+        <div className="relative grid gap-8 lg:grid-cols-[minmax(0,1fr)_16rem] lg:gap-10">
+          <div className="opus-stagger space-y-4 min-w-0">
+            {/* Eyebrow: identity in one quiet line instead of a wall of pills */}
+            <p
+              style={{ "--i": 0 } as CSSProperties}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9a7432] dark:text-[#d4af6a]"
+            >
+              {[
+                work.catalog_display,
+                work.genre,
+                work.ensemble_size_category
+                  ? ENSEMBLE_SIZE_LABELS[work.ensemble_size_category]
+                  : null,
+              ]
+                .filter(Boolean)
+                .map((part, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-2">
+                    {idx > 0 && <span className="h-1 w-1 rounded-full bg-current opacity-40" />}
+                    <span className={idx === 0 && work.catalog_display ? "font-mono normal-case tracking-normal text-xs" : ""}>
+                      {part}
+                    </span>
                   </span>
-                )}
-              {work.difficulty_grade && (
-                <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full bg-stone-100/80 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 border border-stone-200/70 dark:border-stone-700/70">
-                  {work.difficulty_grade}
-                </span>
-              )}
-              {composer && (
-                <span
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${eraStyle.color}`} />
-                  {composer.era}
-                </span>
-              )}
-              {work.is_arrangement && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-800/70">
-                  <GitBranch className="w-3 h-3" />
-                  {formatArrangementType(work.arrangement_type)}
-                </span>
-              )}
-              {work.is_popular && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/70">
-                  <Sparkles className="w-3 h-3" />
-                  Essential Repertoire
-                </span>
-              )}
-            </div>
+                ))}
+            </p>
 
             {/* Title & Nickname */}
-            <div>
-              <h1 className="font-serif text-2xl sm:text-4xl font-bold text-[#1a1816] dark:text-[#f3efe6] leading-tight">
+            <div style={{ "--i": 1 } as CSSProperties}>
+              <h1 className="font-serif text-[1.9rem] sm:text-5xl font-bold tracking-tight text-[#1a1816] dark:text-[#f3efe6] leading-[1.08] text-balance">
                 {work.title}
               </h1>
               {work.original_title && work.original_title !== work.title && (
-                <p className="text-sm text-stone-500 dark:text-stone-400 mt-0.5">
+                <p className="text-sm text-stone-500 dark:text-stone-400 mt-1.5">
                   {work.original_title}
                 </p>
               )}
               {work.nickname && (
-                <p className="text-base sm:text-lg font-serif italic text-[#9a7432] dark:text-[#d4af6a] mt-1">
+                <p className="text-lg sm:text-xl font-serif italic text-[#9a7432] dark:text-[#d4af6a] mt-1.5">
                   &ldquo;{work.nickname}&rdquo;
                 </p>
               )}
@@ -507,7 +591,8 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
             {composer && (
               <Link
                 href={`/composers/${composer.slug}`}
-                className="inline-flex items-center gap-3 pt-1 group"
+                style={{ "--i": 2 } as CSSProperties}
+                className="inline-flex items-center gap-3 group"
               >
                 <ComposerAvatar
                   name={composer.name}
@@ -516,7 +601,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                   size="sm"
                 />
                 <div className="leading-tight">
-                  <span className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors block">
+                  <span className="font-serif font-semibold text-base text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors block">
                     {composer.name}
                   </span>
                   <span className="text-xs text-stone-500 dark:text-stone-400">
@@ -527,9 +612,48 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               </Link>
             )}
 
+            {/* Short program note reads as the hero lede */}
+            {hasShortNote && (
+              <p
+                style={{ "--i": 3 } as CSSProperties}
+                className="max-w-2xl border-l-2 border-[#d4af6a]/50 pl-4 font-serif text-base sm:text-lg italic leading-relaxed text-stone-600 dark:text-stone-300 text-pretty"
+              >
+                {work.description}
+              </p>
+            )}
+
+            {/* Character tags */}
+            <div style={{ "--i": 4 } as CSSProperties} className="flex flex-wrap items-center gap-2 pt-1">
+              {composer && (
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border ${eraStyle.bg} ${eraStyle.border} ${eraStyle.text}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${eraStyle.color}`} />
+                  {composer.era}
+                </span>
+              )}
+              {work.difficulty_grade && (
+                <span className="text-xs font-medium capitalize px-2.5 py-1 rounded-full bg-stone-100/80 dark:bg-stone-800/60 text-stone-600 dark:text-stone-300 border border-stone-200/70 dark:border-stone-700/70">
+                  {work.difficulty_grade}
+                </span>
+              )}
+              {work.is_arrangement && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-800/70">
+                  <GitBranch className="w-3 h-3" />
+                  {formatArrangementType(work.arrangement_type)}
+                </span>
+              )}
+              {work.is_popular && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/60">
+                  <Sparkles className="w-3 h-3" />
+                  Essential Repertoire
+                </span>
+              )}
+            </div>
+
             {/* Arrangement / Transcription Provenance Card */}
             {work.is_arrangement && (
-              <div className="mt-2 p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-900/60 space-y-1.5 text-xs">
+              <div style={{ "--i": 5 } as CSSProperties} className="mt-2 p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-900/60 space-y-1.5 text-xs">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-stone-700 dark:text-stone-200">
                   <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-200">
                     <GitBranch className="w-3.5 h-3.5" />
@@ -587,7 +711,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           </div>
 
           {/* Primary Score Actions */}
-          <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch lg:w-64 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch lg:pt-1">
             {work.imslp_url ? (
               <a
                 href={work.imslp_url}
@@ -611,16 +735,6 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                 <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
               </a>
             ) : null}
-
-            <a
-              href={`/api/v1/works/${work.slug || work.id}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-[#221f1b] transition-colors whitespace-nowrap"
-            >
-              View JSON API
-              <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
-            </a>
 
             <WorkWorkspaceActions
               workId={work.id}
@@ -688,107 +802,69 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           </div>
         </div>
 
-        {/* Metadata Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-4 border-t border-stone-100 dark:border-stone-800/80">
-          <div className="p-3 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/60 dark:border-stone-800/60">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1">
-              <Calendar className="w-3 h-3" />
-              Year
-            </span>
-            <p className="mt-1 font-mono text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {work.year_composed ?? "—"}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/60 dark:border-stone-800/60">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1">
-              <Music className="w-3 h-3" />
-              Key
-            </span>
-            <p className="mt-1 text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {work.key_signature ?? "—"}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/60 dark:border-stone-800/60">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1">
-              <Clock className="w-3 h-3" />
-              Duration
-            </span>
-            <p className="mt-1 text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {work.duration_minutes ? `~${work.duration_minutes} min` : "—"}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/60 dark:border-stone-800/60">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1">
-              <Layers className="w-3 h-3" />
-              Movements
-            </span>
-            <p className="mt-1 text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {effectiveMovementsCount ?? "—"}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/60 dark:border-stone-800/60 col-span-2 sm:col-span-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1">
-              <Tag className="w-3 h-3" />
-              Catalog
-            </span>
-            <p className="mt-1 font-mono text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {work.catalog_display ?? "—"}
-            </p>
-          </div>
-        </div>
-
-        {/* Instrumentation & Premiere */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <WorkInstrumentationSection
-            workId={work.id}
-            rawInstrumentation={work.instrumentation}
-            initialRows={structuredInstrumentation}
-            fullWidth={!work.premiere_date && !work.premiere_location_text}
-          />
-
-          {(work.premiere_date || work.premiere_location_text) && (
+        {/* At-a-glance facts: even cells, dividers that run edge to edge */}
+        <dl
+          style={{ "--n": Math.max(heroFacts.length, 1) } as CSSProperties}
+          className="grid grid-cols-2 sm:grid-cols-[repeat(var(--n),minmax(0,1fr))] gap-px overflow-hidden rounded-2xl border border-stone-200/80 dark:border-stone-800/80 bg-stone-200/80 dark:bg-stone-800/80"
+        >
+          {heroFacts.map((f, i) => (
             <div
-              className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 ${
-                !work.instrumentation && structuredInstrumentation.length === 0
-                  ? "md:col-span-2"
-                  : ""
+              key={f.label}
+              className={`min-w-0 bg-white dark:bg-[#191714] px-4 py-3.5 sm:px-5 ${
+                heroFacts.length % 2 === 1 && i === heroFacts.length - 1 ? "col-span-2 sm:col-span-1" : ""
               }`}
             >
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 block mb-1">
-                World Premiere
-              </span>
-              <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
-                {[
-                  work.premiere_date
-                    ? new Date(work.premiere_date).toLocaleDateString("en-US", {
-                        month: "long",
-                        day: "numeric",
-                        year: "numeric",
-                        timeZone: "UTC",
-                      })
-                    : null,
-                  work.premiere_location_text,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
+              <dt className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-stone-400 dark:text-stone-500">
+                <f.icon className="w-3 h-3" aria-hidden />
+                {f.label}
+              </dt>
+              <dd
+                className={`mt-1.5 text-[15px] font-semibold text-stone-900 dark:text-stone-100 leading-snug ${
+                  f.mono ? "font-mono" : ""
+                }`}
+              >
+                {f.value}
+                {f.hint && (
+                  <span className="block text-[11px] font-normal font-sans text-stone-500 dark:text-stone-400 truncate">
+                    {f.hint}
+                  </span>
+                )}
+              </dd>
             </div>
-          )}
-        </div>
+          ))}
+        </dl>
+
+        {/* Structure ribbon: movements as an invitation to explore */}
+        <WorkMovementRibbon
+          movements={topLevelMovements.map((m) => ({
+            id: m.id,
+            movement_number: m.movement_number,
+            label: m.label,
+            title: m.title,
+            duration_seconds: m.duration_seconds,
+            key_signature: m.key_signature,
+          }))}
+        />
+
+        {/* Instrumentation */}
+        <WorkInstrumentationSection
+          workId={work.id}
+          rawInstrumentation={work.instrumentation}
+          initialRows={structuredInstrumentation}
+          flat
+        />
       </section>
 
       {/* Program Notes */}
-      {work.description && (
-        <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 sm:p-7 space-y-2.5">
-          <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-            Program Notes &amp; Historical Context
-          </h2>
-          <p className="text-sm sm:text-base text-stone-700 dark:text-stone-300 leading-relaxed">
+      {work.description && !hasShortNote && (
+        <section id="about" className="opus-reveal scroll-mt-32 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90">
+          <div className="px-5 sm:px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80">
+            <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
+              Program Notes &amp; Historical Context
+            </h2>
+          </div>
+          <p className="p-5 sm:p-6 max-w-3xl text-sm sm:text-base text-stone-700 dark:text-stone-300 leading-relaxed text-pretty">
             {work.description}
           </p>
         </section>
@@ -817,7 +893,23 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         />
       )}
 
+      {/* Structured Movements & Individual Lengths (no reveal wrapper: contains fixed drawers) */}
+      <div id="movements" className="scroll-mt-32">
+      <WorkMovementsSection
+        workId={work.id}
+        workTitle={work.title}
+        composerName={composer?.name}
+        hasYoutubeRecording={Boolean(
+          extractYouTubeId(work.youtube_url) ||
+            recordings.some((r) => Boolean(extractYouTubeId(r.youtube_url)))
+        )}
+        initialMovements={movements}
+        dictionaryTerms={dictionaryTerms}
+      />
+      </div>
+
       {/* Listen & Reference Recordings */}
+      <div id="listen" className="scroll-mt-32">
       <WorkListeningPanel
         workId={work.id}
         workSlug={work.slug || String(work.id)}
@@ -839,14 +931,18 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         initialLandmarks={workLandmarks}
         recordingLandmarkTimesByRecId={recordingLandmarkTimesByRecId}
       />
+      </div>
 
       {/* Orchestral Excerpts & Audition Study */}
       {workExcerpts.length > 0 && (
-        <section className="bg-white dark:bg-[#191714] rounded-2xl border border-amber-200/80 dark:border-amber-900/60 p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+        <section id="excerpts" className="opus-reveal scroll-mt-32 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90">
+          <div className="px-5 sm:px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex items-center justify-between gap-3">
             <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
               <FileMusic className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-              Orchestral Excerpts &amp; Audition Study ({workExcerpts.length})
+              Orchestral Excerpts &amp; Audition Study
+              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/90 dark:border-stone-800 text-stone-600 dark:text-stone-300">
+                {workExcerpts.length}
+              </span>
             </h2>
             <Link
               href="/excerpts"
@@ -855,12 +951,12 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               All Excerpts →
             </Link>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-5 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
             {workExcerpts.map((ex) => (
               <Link
                 key={ex.id}
                 href={`/excerpts/${ex.slug}`}
-                className="group p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-all flex items-start justify-between gap-3"
+                className="opus-lift group p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] flex items-start justify-between gap-3"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -884,7 +980,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
                     </p>
                   )}
                 </div>
-                <ChevronRight className="w-4 h-4 text-stone-400 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] shrink-0 mt-1" />
+                <ChevronRight className="opus-lift-arrow w-4 h-4 text-stone-400 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] shrink-0 mt-1" />
               </Link>
             ))}
           </div>
@@ -893,21 +989,26 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
 
       {/* IMSLP Sheet Music Editions */}
       {work.imslp_url && (
+        <div id="scores" className="scroll-mt-32">
         <WorkImslpEditions
           workId={work.id}
           workTitle={work.title}
           imslpUrl={work.imslp_url}
           workKeySignature={work.key_signature}
         />
+        </div>
       )}
 
       {/* Live Performances on World Stage */}
       {livePerformances.length > 0 && (
-        <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+        <section id="live" className="opus-reveal scroll-mt-32 bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90">
+          <div className="px-5 sm:px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex items-center justify-between gap-3">
             <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
               <Globe2 className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-              Live on the World Stage ({livePerformances.length})
+              Live on the World Stage
+              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/90 dark:border-stone-800 text-stone-600 dark:text-stone-300">
+                {livePerformances.length}
+              </span>
             </h2>
             <Link
               href="/stage"
@@ -916,11 +1017,11 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               Open World Atlas →
             </Link>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-5 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
             {livePerformances.map((ev) => (
               <div
                 key={ev.id}
-                className="p-3.5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 flex items-start justify-between gap-3"
+                className="opus-lift p-3.5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 hover:border-[#9a7432]/60 dark:hover:border-[#d4af6a]/50 flex items-start justify-between gap-3"
               >
                 <div className="min-w-0 space-y-1">
                   <span className="font-mono text-[11px] font-semibold text-[#9a7432] dark:text-[#d4af6a] block">
@@ -961,66 +1062,30 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         </section>
       )}
 
-      {/* Structured Movements & Individual Lengths */}
-      <WorkMovementsSection
-        workId={work.id}
-        workTitle={work.title}
-        composerName={composer?.name}
-        hasYoutubeRecording={Boolean(
-          extractYouTubeId(work.youtube_url) ||
-            recordings.some((r) => Boolean(extractYouTubeId(r.youtube_url)))
-        )}
-        initialMovements={movements}
-        dictionaryTerms={dictionaryTerms}
-      />
-
-      {/* More by Composer */}
+      {/* More by Composer: life timeline + shelf */}
       {composer && moreByComposer.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-end justify-between gap-4">
-            <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
-              More Works by {composer.name}
-            </h2>
-            <Link
-              href={`/composers/${composer.slug}`}
-              className="text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline shrink-0"
-            >
-              View full catalog →
-            </Link>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {moreByComposer.map((w) => (
-              <Link
-                key={w.id}
-                href={`/works/${w.slug || w.id}`}
-                className="group bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 hover:border-[#9a7432]/60 dark:hover:border-[#d4af6a]/60 transition-all space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400">
-                  <span className="font-mono font-semibold text-stone-700 dark:text-stone-300">
-                    {w.catalog_display || w.genre}
-                  </span>
-                  {w.year_composed && (
-                    <span className="font-mono">{w.year_composed}</span>
-                  )}
-                </div>
-                <h3 className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors line-clamp-2">
-                  {w.title}
-                </h3>
-                {w.nickname && (
-                  <p className="text-xs text-[#9a7432] dark:text-[#d4af6a] truncate">
-                    &ldquo;{w.nickname}&rdquo;
-                  </p>
-                )}
-              </Link>
-            ))}
-          </div>
+        <section id="more" className="opus-reveal scroll-mt-32 pt-2">
+          <ComposerWorksShelf
+            composer={{
+              name: composer.name,
+              slug: composer.slug,
+              birth_year: composer.birth_year,
+              death_year: composer.death_year,
+            }}
+            currentTitle={work.title}
+            currentYear={work.year_composed}
+            works={moreByComposer}
+          />
         </section>
       )}
 
       {/* Similar Repertoire */}
       {similarWorks.length > 0 && (
-        <section className="space-y-4">
-          <h2 className="font-serif text-xl sm:text-2xl font-bold text-stone-900 dark:text-[#f3efe6]">
+        <section
+          id={composer && moreByComposer.length > 0 ? "related" : "more"}
+          className="opus-reveal scroll-mt-32 space-y-4"
+        >
+          <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6]">
             Related {work.genre} Repertoire
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1028,15 +1093,20 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
               <Link
                 key={w.id}
                 href={`/works/${w.slug || w.id}`}
-                className="group bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 hover:border-[#9a7432]/60 dark:hover:border-[#d4af6a]/60 transition-all flex items-start justify-between gap-3"
+                className="opus-lift group bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 hover:border-[#9a7432]/60 dark:hover:border-[#d4af6a]/60 flex items-start justify-between gap-3"
               >
                 <div className="min-w-0 space-y-1">
                   <h3 className="font-serif font-semibold text-sm text-stone-900 dark:text-[#f3efe6] group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors line-clamp-1">
                     {w.title}
                   </h3>
-                  <p className="text-xs text-stone-500 dark:text-stone-400">
-                    {w.composers?.name}
-                    {w.catalog_display ? ` · ${w.catalog_display}` : ""}
+                  <p className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getEraStyle(w.composers?.era ?? "").color}`}
+                    />
+                    <span className="truncate">
+                      {w.composers?.name}
+                      {w.catalog_display ? ` · ${w.catalog_display}` : ""}
+                    </span>
                   </p>
                 </div>
                 {w.year_composed && (
@@ -1049,6 +1119,19 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           </div>
         </section>
       )}
+
+      {/* Developer access, kept out of the musician-facing hero */}
+      <p className="pt-2 text-center text-[11px] text-stone-400 dark:text-stone-500">
+        <a
+          href={`/api/v1/works/${work.slug || work.id}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 hover:text-stone-700 dark:hover:text-stone-300 transition-colors"
+        >
+          This work as JSON (API v1)
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      </p>
     </div>
   );
 }

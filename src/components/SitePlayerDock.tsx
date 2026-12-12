@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -128,7 +128,122 @@ export function SitePlayerDock() {
     closePlayer,
     initialStartSeconds,
     initialAutoPlay,
+    videoAnchors,
   } = useGlobalPlayer();
+
+  /* ---------- Docked video: inline stage <-> corner mini-player ---------- */
+  // One iframe, never re-mounted: it is positioned over the page's inline stage
+  // while that stage is on screen, and over the corner slot above the dock otherwise.
+  const frameRef = useRef<HTMLDivElement>(null);
+  const pipSlotRef = useRef<HTMLDivElement>(null);
+  const dockRootRef = useRef<HTMLDivElement>(null);
+  const currentYtId =
+    track?.platform === "youtube" ? extractYouTubeId(track.youtubeUrl) : null;
+  const anchorEl = currentYtId ? videoAnchors[currentYtId] ?? null : null;
+  const [docked, setDocked] = useState(false);
+
+  // Decide inline vs. corner from how much of the stage is visible between
+  // the sticky page chrome (top) and the dock (bottom), with hysteresis.
+  useEffect(() => {
+    if (!anchorEl) {
+      setDocked(false);
+      return;
+    }
+    let frame = 0;
+    const evaluate = () => {
+      frame = 0;
+      const r = anchorEl.getBoundingClientRect();
+      const top = 112; // site navbar + section bar
+      const dockTop = dockRootRef.current?.querySelector<HTMLElement>("[data-dock-bar]")
+        ?.getBoundingClientRect().top ?? window.innerHeight;
+      const visible = Math.max(0, Math.min(r.bottom, dockTop) - Math.max(r.top, top));
+      const ratio = r.height > 0 ? visible / r.height : 0;
+      setDocked((prev) => (prev ? ratio > 0.35 : ratio > 0.6));
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(evaluate);
+    };
+    evaluate();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [anchorEl]);
+
+  const placeFrame = useCallback(
+    (animate: boolean) => {
+      const el = frameRef.current;
+      const target = docked && anchorEl ? anchorEl : pipSlotRef.current;
+      if (!el || !target) return;
+      const first = el.getBoundingClientRect();
+      const r = target.getBoundingClientRect();
+      if (docked && anchorEl) {
+        // Absolute in document coordinates: scrolls natively with the page, no lag.
+        el.style.position = "absolute";
+        el.style.top = `${r.top + window.scrollY}px`;
+        el.style.left = `${r.left + window.scrollX}px`;
+        el.style.zIndex = "20"; // below site navbar / section bar / modals
+        el.style.borderRadius = getComputedStyle(anchorEl).borderRadius;
+      } else {
+        el.style.position = "fixed";
+        el.style.top = `${r.top}px`;
+        el.style.left = `${r.left}px`;
+        el.style.zIndex = "61";
+        el.style.borderRadius = "12px";
+      }
+      el.style.width = `${r.width}px`;
+      el.style.height = `${r.height}px`;
+      el.style.visibility = r.width > 0 ? "visible" : "hidden";
+
+      const last = el.getBoundingClientRect();
+      const moved =
+        Math.abs(first.left - last.left) > 2 ||
+        Math.abs(first.top - last.top) > 2 ||
+        Math.abs(first.width - last.width) > 2;
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (animate && moved && first.width > 0 && last.width > 0 && !reduce) {
+        // FLIP: start from the old box, glide into the new one.
+        el.getAnimations().forEach((a) => a.cancel());
+        el.animate(
+          [
+            {
+              transformOrigin: "top left",
+              transform: `translate(${first.left - last.left}px, ${first.top - last.top}px) scale(${
+                first.width / last.width
+              }, ${first.height / last.height})`,
+            },
+            { transformOrigin: "top left", transform: "none" },
+          ],
+          { duration: 560, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      }
+    },
+    [docked, anchorEl]
+  );
+
+  // Fly between modes.
+  useLayoutEffect(() => {
+    placeFrame(true);
+  }, [placeFrame, currentYtId, videoExpanded]);
+
+  // Keep the frame glued to its target when layout around it changes.
+  useEffect(() => {
+    if (!currentYtId) return;
+    const ro = new ResizeObserver(() => placeFrame(false));
+    if (pipSlotRef.current) ro.observe(pipSlotRef.current);
+    if (dockRootRef.current) ro.observe(dockRootRef.current);
+    if (anchorEl) ro.observe(anchorEl);
+    ro.observe(document.body);
+    const onResize = () => placeFrame(false);
+    window.addEventListener("resize", onResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [placeFrame, currentYtId, anchorEl]);
 
   // Auth
   const [signedIn, setSignedIn] = useState(false);
@@ -563,20 +678,18 @@ export function SitePlayerDock() {
   }
 
   return (
-    <div className="fixed bottom-0 inset-x-0 z-[60] pointer-events-none print:hidden">
-      {/* ======= Floating media frame (YouTube must stay visible while playing) ======= */}
-      <div className="max-w-7xl mx-auto px-4 flex justify-end mb-2">
-        <div
-          className={`pointer-events-auto rounded-xl overflow-hidden ring-1 ring-white/10 bg-black shadow-2xl transition-all duration-300 ${
-            track.platform === "youtube"
-              ? videoExpanded
-                ? "w-[360px] sm:w-[440px]"
-                : "w-48 sm:w-56"
-              : "w-80 sm:w-96"
-          }`}
-        >
-          {track.platform === "youtube" && ytId && (
-            <div className="aspect-video w-full">
+    <>
+    {/* ======= YouTube frame: docks into the page's inline stage or floats in the corner.
+        Always visibly rendered while playing (YouTube ToS). ======= */}
+    {isYt && ytId && (
+      <div
+        ref={frameRef}
+        className={`invisible fixed left-0 top-0 w-0 h-0 overflow-hidden bg-black pointer-events-auto print:hidden transition-[box-shadow] duration-500 ${
+          docked
+            ? "shadow-[0_20px_60px_-20px_rgba(0,0,0,0.6)] ring-1 ring-[#d4af6a]/40"
+            : "shadow-2xl ring-1 ring-white/10"
+        }`}
+      >
               <iframe
                 ref={registerYouTubeIframe}
                 key={`dock-yt-${ytId}`}
@@ -598,8 +711,21 @@ export function SitePlayerDock() {
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
               />
-            </div>
-          )}
+      </div>
+    )}
+    <div ref={dockRootRef} className="fixed bottom-0 inset-x-0 z-[60] pointer-events-none print:hidden">
+      {/* Corner slot: where the YouTube frame sits when it is not docked inline */}
+      <div className="max-w-7xl mx-auto px-4 flex justify-end mb-2">
+        {isYt && ytId ? (
+          <div
+            ref={pipSlotRef}
+            aria-hidden
+            className={`aspect-video transition-[width] duration-300 ${
+              docked ? "w-0" : videoExpanded ? "w-[360px] sm:w-[440px]" : "w-48 sm:w-56"
+            }`}
+          />
+        ) : (
+        <div className="pointer-events-auto rounded-xl overflow-hidden ring-1 ring-white/10 bg-black shadow-2xl transition-all duration-300 w-80 sm:w-96">
           {track.platform === "apple" && appleEmbed && (
             <iframe
               key={`dock-apple-${appleEmbed.embedUrl}`}
@@ -624,10 +750,11 @@ export function SitePlayerDock() {
             />
           )}
         </div>
+        )}
       </div>
 
       {/* ======= Dock ======= */}
-      <div className="pointer-events-auto bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] text-[#f3efe6] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+      <div data-dock-bar className="pointer-events-auto bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] text-[#f3efe6] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
         {/* ---------- Expanded panel: Structure + Comments ---------- */}
         {panelOpen && (
           <div className="border-b border-white/[0.06]">
@@ -1532,6 +1659,7 @@ export function SitePlayerDock() {
         </div>
       </div>
     </div>
+    </>
   );
 }
 

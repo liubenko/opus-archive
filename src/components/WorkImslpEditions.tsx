@@ -1353,8 +1353,9 @@ export function WorkImslpEditions({
   return (
     <section className="relative bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 sm:px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-col gap-3.5">
         <div className="min-w-0">
+          <div className="flex items-start justify-between gap-3">
           <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2 flex-wrap">
             <BookMarked className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
             <span>Scores, Parts &amp; Shared Overlays</span>
@@ -1365,7 +1366,17 @@ export function WorkImslpEditions({
               </span>
             )}
           </h2>
-          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+            <a
+              href={imslpUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline underline-offset-2"
+            >
+              All editions on IMSLP
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
             Hover any edition to preview page 1, filter by instrument, or open your local PDF with synced bowings &amp; fingerings.
           </p>
         </div>
@@ -1412,7 +1423,7 @@ export function WorkImslpEditions({
               }
               setShowCreateForm((v) => !v);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
             New Layer
@@ -1433,15 +1444,6 @@ export function WorkImslpEditions({
               Index ({scoreFiles.length})
             </button>
           )}
-          <a
-            href={imslpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline pl-1"
-          >
-            IMSLP
-            <ExternalLink className="w-3 h-3" />
-          </a>
         </div>
       </div>
 

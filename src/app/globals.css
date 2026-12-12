@@ -134,3 +134,131 @@ body {
 .opus-avatar-out {
   animation: opus-avatar-out 280ms cubic-bezier(0.4, 0, 1, 1) both;
 }
+
+/* ------------------------------------------------------------------
+   Work page motion system (Phase 22 polish)
+   Everything here is progressive: with reduced motion, or without
+   scroll-driven animation support, content is simply shown.
+------------------------------------------------------------------- */
+@keyframes opus-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes opus-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.opus-work-page) {
+    scroll-behavior: smooth;
+  }
+
+  /* Hero entrance: children rise in sequence, set --i per element */
+  .opus-stagger > * {
+    animation: opus-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--i, 0) * 70ms + 40ms);
+  }
+
+  /* Sections ease in as they enter the viewport (CSS scroll timeline, no JS) */
+  @supports (animation-timeline: view()) {
+    .opus-reveal {
+      animation: opus-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 28%;
+    }
+  }
+
+  /* Card lift on hover */
+  .opus-lift {
+    transition:
+      transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.25s ease,
+      box-shadow 0.35s ease;
+  }
+  .opus-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 30px -14px rgb(0 0 0 / 0.35);
+  }
+  .opus-lift .opus-lift-arrow {
+    transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .opus-lift:hover .opus-lift-arrow {
+    transform: translateX(3px);
+  }
+}
+
+/* Brief gold glow on a section reached from the section navigator */
+@keyframes opus-section-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgb(212 175 106 / 0);
+  }
+  25% {
+    box-shadow: 0 0 0 2px rgb(212 175 106 / 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(212 175 106 / 0);
+  }
+}
+.opus-section-flash > section,
+.opus-section-flash > div > section {
+  border-radius: 1rem;
+  animation: opus-section-flash 1.4s ease-out;
+}
+
+/* Inline video stage opening inside a recording card */
+/* opacity only: the docked video frame measures this element's box */
+@keyframes opus-stage-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opus-stage-in {
+    animation: opus-stage-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* Structure ribbon segments grow in; a movement row glows when reached from it */
+@keyframes opus-seg-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opus-ribbon-seg {
+    transform-origin: left center;
+    animation: opus-seg-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+@keyframes opus-row-flash {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  30% {
+    background-color: rgb(212 175 106 / 0.14);
+  }
+}
+.opus-row-flash {
+  animation: opus-row-flash 1.6s ease-out;
+}

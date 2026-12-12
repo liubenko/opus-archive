@@ -92,6 +92,13 @@ interface GlobalPlayerContextValue {
   closePlayer: () => void;
   initialStartSeconds: number;
   initialAutoPlay: boolean;
+  /**
+   * Inline video slots on the current page, keyed by YouTube video id. When the
+   * playing video has a visible slot, the dock's single iframe docks into it
+   * instead of floating as a picture-in-picture (the iframe is never re-mounted).
+   */
+  videoAnchors: Record<string, HTMLElement>;
+  registerVideoAnchor: (youtubeId: string, el: HTMLElement | null) => void;
 }
 
 const GlobalPlayerContext = createContext<GlobalPlayerContextValue | null>(null);
@@ -114,6 +121,19 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const [currentTimeSeconds, setCurrentTimeSeconds] = useState(0);
   const [reportedDuration, setReportedDuration] = useState(0);
   const [videoExpanded, setVideoExpanded] = useState(false);
+  const [videoAnchors, setVideoAnchors] = useState<Record<string, HTMLElement>>({});
+  const registerVideoAnchor = useCallback((youtubeId: string, el: HTMLElement | null) => {
+    setVideoAnchors((prev) => {
+      if (el) {
+        if (prev[youtubeId] === el) return prev;
+        return { ...prev, [youtubeId]: el };
+      }
+      if (!(youtubeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[youtubeId];
+      return next;
+    });
+  }, []);
   const [initialStartSeconds, setInitialStartSeconds] = useState(0);
   const [initialAutoPlay, setInitialAutoPlay] = useState(true);
 
@@ -588,6 +608,8 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   return (
     <GlobalPlayerContext.Provider
       value={{
+        videoAnchors,
+        registerVideoAnchor,
         track,
         isPlaying,
         currentTimeSeconds,

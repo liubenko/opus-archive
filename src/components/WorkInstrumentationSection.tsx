@@ -49,6 +49,8 @@ interface WorkInstrumentationSectionProps {
   rawInstrumentation: string | null;
   initialRows: WorkInstrumentationWithInstrument[];
   fullWidth?: boolean;
+  /** Render without its own card chrome (used inside the work hero). */
+  flat?: boolean;
 }
 
 function buildSummaryText(
@@ -73,6 +75,7 @@ export function WorkInstrumentationSection({
   rawInstrumentation,
   initialRows,
   fullWidth = false,
+  flat = false,
 }: WorkInstrumentationSectionProps) {
   const router = useRouter();
   const [isAdmin, setIsAdmin] = useState(false);
@@ -216,9 +219,13 @@ export function WorkInstrumentationSection({
 
   return (
     <div
-      className={`p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 space-y-2.5 ${
-        fullWidth ? "md:col-span-2" : ""
-      }`}
+      className={
+        flat
+          ? "space-y-2.5"
+          : `p-4 rounded-2xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 space-y-2.5 ${
+              fullWidth ? "md:col-span-2" : ""
+            }`
+      }
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 flex items-center gap-1.5">
@@ -250,23 +257,19 @@ export function WorkInstrumentationSection({
                     key={row.id}
                     href={`/works?instrument=${encodeURIComponent(inst.slug)}`}
                     title={`Filter catalog by ${inst.name}`}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
                       isSolo
-                        ? "bg-amber-50/90 dark:bg-amber-950/50 border-amber-300/80 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 hover:bg-amber-100/80"
-                        : "bg-white dark:bg-[#1e1b17] border-stone-200 dark:border-stone-800 text-stone-800 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                        ? "bg-amber-50/90 dark:bg-amber-950/40 border-amber-300/80 dark:border-[#d4af6a]/40 text-amber-900 dark:text-[#e9cf98] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                        : "bg-white dark:bg-white/[0.03] border-stone-200 dark:border-stone-800 text-stone-800 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
                     }`}
                   >
                     {isSolo && (
-                      <span className="text-[9px] uppercase tracking-wider font-bold text-[#9a7432] dark:text-[#d4af6a]">
-                        Solo
-                      </span>
+                      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[#9a7432] dark:bg-[#d4af6a]" />
                     )}
-                    {row.quantity > 1 && (
-                      <span className="font-mono text-[11px] font-bold text-[#9a7432] dark:text-[#d4af6a]">
-                        {row.quantity}×
-                      </span>
-                    )}
-                    <span>{inst.name}</span>
+                    <span>
+                      {row.quantity > 1 ? `${row.quantity} × ` : ""}
+                      {isSolo ? `Solo ${inst.name.toLowerCase()}` : inst.name}
+                    </span>
                     {row.doubling_notes && (
                       <span className="text-[10px] text-stone-500 dark:text-stone-400">
                         ({row.doubling_notes})
@@ -278,7 +281,7 @@ export function WorkInstrumentationSection({
             </div>
           )}
 
-          {rawInstrumentation && (
+          {rawInstrumentation && !(flat && rows.length > 0) && (
             <p
               className={
                 rows.length > 0
