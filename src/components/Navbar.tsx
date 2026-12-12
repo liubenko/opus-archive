@@ -15,6 +15,8 @@ import {
   Calendar,
   FileMusic,
   BookOpen,
+  Menu,
+  X,
 } from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
 import { supabase } from "@/lib/supabase";
@@ -35,6 +37,21 @@ export function Navbar() {
   const pathname = usePathname();
   const [isAdmin, setIsAdmin] = useState(false);
   const [userInitials, setUserInitials] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Close the mobile menu on navigation and on Escape.
+  useEffect(() => setMenuOpen(false), [pathname]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenuOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
+
+  const isActiveHref = (href: string) =>
+    href === "/"
+      ? pathname === "/" || pathname.startsWith("/composers")
+      : pathname.startsWith(href);
 
   useEffect(() => {
     let active = true;
@@ -96,12 +113,10 @@ export function Navbar() {
         </Link>
 
         <div className="flex items-center gap-2 min-w-0">
-          <nav className="flex items-center gap-1 sm:gap-1.5">
+          {/* Inline icon nav from md up; on phones it lives in the menu sheet below */}
+          <nav className="hidden md:flex items-center gap-1 sm:gap-1.5">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-              const isActive =
-                href === "/"
-                  ? pathname === "/" || pathname.startsWith("/composers")
-                  : pathname.startsWith(href);
+              const isActive = isActiveHref(href);
 
               return (
                 <Link
@@ -151,7 +166,60 @@ export function Navbar() {
               <span className="hidden xl:inline">Admin</span>
             </Link>
           )}
-          <ThemeToggle />
+          <div className="hidden md:block">
+            <ThemeToggle />
+          </div>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-expanded={menuOpen}
+            aria-controls="mobile-nav"
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191714] text-stone-700 dark:text-stone-200 cursor-pointer"
+          >
+            {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile menu sheet */}
+      <div
+        id="mobile-nav"
+        className={`md:hidden absolute inset-x-0 top-full origin-top border-b border-stone-200/80 dark:border-stone-800/80 bg-[#faf8f4] dark:bg-[#11100e] shadow-[0_18px_40px_-16px_rgba(0,0,0,0.55)] transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          menuOpen ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-2 pointer-events-none"
+        }`}
+        aria-hidden={!menuOpen}
+      >
+        <nav className="grid grid-cols-4 gap-1.5 px-4 py-3">
+          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+            const isActive = isActiveHref(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                tabIndex={menuOpen ? 0 : -1}
+                className={`flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-[11px] font-medium transition-colors ${
+                  isActive
+                    ? "bg-[#1a1816] dark:bg-[#f3efe6] text-[#faf8f4] dark:text-[#11100e]"
+                    : "text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-stone-800/70"
+                }`}
+              >
+                {href === "/studio" && userInitials ? (
+                  <span className="w-5 h-5 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-[10px] font-bold flex items-center justify-center">
+                    {userInitials}
+                  </span>
+                ) : (
+                  <Icon className="w-5 h-5" />
+                )}
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="px-4 pb-4 pt-1">
+          <div className="border-t border-stone-200/80 dark:border-stone-800/80 pt-3">
+            <ThemeToggle variant="segmented" />
+          </div>
         </div>
       </div>
     </header>
