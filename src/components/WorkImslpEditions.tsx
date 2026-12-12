@@ -877,24 +877,47 @@ export function WorkImslpEditions({
       .filter((g) => g.items.length > 0);
   }, [editions, voteCounts, getEditionCorrelatedInfo, instrumentFilter, searchQuery, sortMode]);
 
-  // ---- Hover Preview Handlers (with lazy on-demand PNG thumbnail fetch for expanded parts!) ----
+  // ---- Hover Preview Handlers (anchored cleanly away from action buttons!) ----
   const showHoverPreview = useCallback(
     (
-      e: React.MouseEvent,
+      e: React.MouseEvent<HTMLElement>,
       opts: {
         title: string;
         subtitle: string;
         fileName: string | null;
         thumbUrl?: string | null;
         fileSizeBytes?: number | null;
+        preferSide?: "left" | "right";
       }
     ) => {
       const cached = opts.fileName ? partThumbCache[opts.fileName] : undefined;
       const resolvedUrl = opts.thumbUrl ?? cached?.thumbUrl ?? null;
       const resolvedSize = opts.fileSizeBytes ?? cached?.fileSizeBytes ?? null;
 
-      const x = Math.min(window.innerWidth - 310, Math.max(16, e.clientX + 20));
-      const y = Math.min(window.innerHeight - 400, Math.max(16, e.clientY - 120));
+      const PREVIEW_W = 280;
+      const PREVIEW_H = 380;
+      const GAP = 14;
+      const rect = e.currentTarget.getBoundingClientRect();
+
+      let x: number;
+      if (opts.preferSide === "left") {
+        // Place cleanly to the LEFT of the Preview button so right-hand action buttons are NEVER covered!
+        x = rect.left - PREVIEW_W - GAP;
+        if (x < 12) {
+          x = Math.min(window.innerWidth - PREVIEW_W - 12, rect.right + GAP);
+        }
+      } else {
+        // Place cleanly to the RIGHT of left-edge miniature cover thumbnails
+        x = rect.right + GAP;
+        if (x + PREVIEW_W > window.innerWidth - 12) {
+          x = Math.max(12, rect.left - PREVIEW_W - GAP);
+        }
+      }
+
+      const y = Math.min(
+        window.innerHeight - PREVIEW_H - 12,
+        Math.max(12, rect.top - 90)
+      );
 
       setHoverPreview({
         title: opts.title,
@@ -2083,30 +2106,48 @@ export function WorkImslpEditions({
                                     </button>
 
                                     {!isMultiPart && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleOpenPartOrEdition({
-                                            title: ed.publisher || ed.description,
-                                            partName: ed.description,
-                                            publisher: ed.publisher,
-                                            imslpUrl: ed.url,
-                                            imslpFileId: ed.imslpId,
-                                            imslpFilename: ed.fileName,
-                                            scoreFileId: correlated.primaryReg?.id ?? null,
-                                            thumbUrl: ed.thumbUrl ?? null,
-                                            layerCount: correlated.layers.length,
-                                          })
-                                        }
-                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                                          correlated.vault
-                                            ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-                                            : "bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50"
-                                        }`}
-                                      >
-                                        <Eye className="w-3.5 h-3.5" />
-                                        {correlated.vault ? "Open Cached" : "Preview"}
-                                      </button>
+                                        <button
+                                          type="button"
+                                          onMouseEnter={(e) =>
+                                            showHoverPreview(e, {
+                                              title: ed.description || "IMSLP Score",
+                                              subtitle: [
+                                                ed.publisher,
+                                                ed.editor ? `Ed. ${ed.editor}` : null,
+                                                ed.plateNumber ? `Pl. ${ed.plateNumber}` : null,
+                                              ]
+                                                .filter(Boolean)
+                                                .join(" · "),
+                                              fileName: ed.fileName,
+                                              thumbUrl: ed.thumbUrl,
+                                              fileSizeBytes: ed.fileSizeBytes,
+                                              preferSide: "left",
+                                            })
+                                          }
+                                          onMouseLeave={() => setHoverPreview(null)}
+                                          onClick={() => {
+                                            setHoverPreview(null);
+                                            handleOpenPartOrEdition({
+                                              title: ed.publisher || ed.description,
+                                              partName: ed.description,
+                                              publisher: ed.publisher,
+                                              imslpUrl: ed.url,
+                                              imslpFileId: ed.imslpId,
+                                              imslpFilename: ed.fileName,
+                                              scoreFileId: correlated.primaryReg?.id ?? null,
+                                              thumbUrl: ed.thumbUrl ?? null,
+                                              layerCount: correlated.layers.length,
+                                            });
+                                          }}
+                                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                            correlated.vault
+                                              ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                              : "bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                          }`}
+                                        >
+                                          <Eye className="w-3.5 h-3.5" />
+                                          {correlated.vault ? "Open Cached" : "Preview"}
+                                        </button>
                                     )}
 
                                     <a
@@ -2142,21 +2183,6 @@ export function WorkImslpEditions({
                                       return (
                                         <div
                                           key={`${voteKey}-${part.fileIndex}-${part.fileName}`}
-                                          onMouseEnter={(e) =>
-                                            showHoverPreview(e, {
-                                              title: part.partName,
-                                              subtitle: [
-                                                ed.publisher,
-                                                ed.plateNumber ? `Pl. ${ed.plateNumber}` : null,
-                                              ]
-                                                .filter(Boolean)
-                                                .join(" · "),
-                                              fileName: part.fileName,
-                                              thumbUrl: partCachedThumb,
-                                              fileSizeBytes: part.fileSizeBytes,
-                                            })
-                                          }
-                                          onMouseLeave={() => setHoverPreview(null)}
                                           className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
                                             hasLayers
                                               ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300/70 dark:border-amber-800/70"
@@ -2192,7 +2218,24 @@ export function WorkImslpEditions({
                                           <div className="flex items-center gap-1 shrink-0">
                                             <button
                                               type="button"
-                                              onClick={() =>
+                                              onMouseEnter={(e) =>
+                                                showHoverPreview(e, {
+                                                  title: part.partName,
+                                                  subtitle: [
+                                                    ed.publisher,
+                                                    ed.plateNumber ? `Pl. ${ed.plateNumber}` : null,
+                                                  ]
+                                                    .filter(Boolean)
+                                                    .join(" · "),
+                                                  fileName: part.fileName,
+                                                  thumbUrl: partCachedThumb,
+                                                  fileSizeBytes: part.fileSizeBytes,
+                                                  preferSide: "left",
+                                                })
+                                              }
+                                              onMouseLeave={() => setHoverPreview(null)}
+                                              onClick={() => {
+                                                setHoverPreview(null);
                                                 handleOpenPartOrEdition({
                                                   title: ed.publisher || part.partName,
                                                   partName: part.partName,
@@ -2206,8 +2249,8 @@ export function WorkImslpEditions({
                                                   scoreFileId: partInfo.reg?.id ?? null,
                                                   thumbUrl: partCachedThumb ?? ed.thumbUrl ?? null,
                                                   layerCount: partInfo.layers.length,
-                                                })
-                                              }
+                                                });
+                                              }}
                                               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
                                                 partInfo.vault
                                                   ? "bg-emerald-600 hover:bg-emerald-500 text-white"

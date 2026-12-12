@@ -24,6 +24,11 @@ import {
   FlaskConical,
   ExternalLink,
   HardDrive,
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  ChevronDown,
+  AlertTriangle,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
@@ -395,10 +400,12 @@ export function ScorePdfPreviewModal({
   >({});
   const [loadingLayers, setLoadingLayers] = useState(false);
 
-  // Visual tuning
+  // Visual tuning & Window mode
   const [overlayOpacity, setOverlayOpacity] = useState(0.95);
   const [markScale, setMarkScale] = useState(1.0);
   const [showSidebar, setShowSidebar] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showOtherEditions, setShowOtherEditions] = useState(false);
 
   // Editing tools & state
   const [tool, setTool] = useState<PdfToolMode>("gesture");
@@ -533,9 +540,36 @@ export function ScorePdfPreviewModal({
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const pdfDocRef = useRef<PdfDocumentProxy | null>(null);
 
+  // Strict edition matching: ONLY layers belonging to the currently opened/matched score_file are active!
+  const activeScoreFileId = useMemo<number | null>(() => {
+    if (pdfFile) {
+      if (matchStatus) {
+        return matchStatus.matched ? (matchStatus.scoreFile?.id ?? null) : null;
+      }
+      return targetPartContext?.scoreFileId ?? null;
+    }
+    return targetPartContext?.scoreFileId ?? null;
+  }, [pdfFile, matchStatus, targetPartContext]);
+
+  const matchingLayers = useMemo(
+    () =>
+      activeScoreFileId !== null
+        ? layers.filter((l) => l.score_file_id === activeScoreFileId)
+        : [],
+    [layers, activeScoreFileId]
+  );
+
+  const otherEditionLayers = useMemo(
+    () =>
+      activeScoreFileId !== null
+        ? layers.filter((l) => l.score_file_id !== activeScoreFileId)
+        : layers,
+    [layers, activeScoreFileId]
+  );
+
   const ownedLayers = useMemo(
-    () => layers.filter((l) => userId && l.owner_user_id === userId),
-    [layers, userId]
+    () => matchingLayers.filter((l) => userId && l.owner_user_id === userId),
+    [matchingLayers, userId]
   );
 
   const canonicalPage = Math.max(1, currentPage + pageOffset);
@@ -1266,16 +1300,45 @@ export function ScorePdfPreviewModal({
     handleDeleteSelected,
   ]);
 
+  // Auto-select ONLY compatible layers for the current edition (at most 1 per category, preferring user's own fork!)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (matchingLayers.length === 0) {
+      setVisibleLayerIds(new Set());
+      setActiveEditLayerId("scratch");
+      return;
+    }
+
+    const bestByType = new Map<string, PreviewLayerItem>();
+    for (const layer of matchingLayers) {
+      const existing = bestByType.get(layer.layer_type);
+      if (!existing) {
+        bestByType.set(layer.layer_type, layer);
+        continue;
+      }
+      const layerOwned = Boolean(userId && layer.owner_user_id === userId);
+      const existingOwned = Boolean(userId && existing.owner_user_id === userId);
+      if (layerOwned && !existingOwned) {
+        bestByType.set(layer.layer_type, layer);
+      } else if (
+        layerOwned === existingOwned &&
+        (layer.upvotes > existing.upvotes ||
+          (layer.upvotes === existing.upvotes && layer.version > existing.version))
+      ) {
+        bestByType.set(layer.layer_type, layer);
+      }
+    }
+
+    setVisibleLayerIds(new Set(Array.from(bestByType.values()).map((l) => l.id)));
+    const firstOwned = matchingLayers.find((l) => userId && l.owner_user_id === userId);
+    setActiveEditLayerId(firstOwned ? firstOwned.id : "scratch");
+  }, [isOpen, activeScoreFileId, matchingLayers, userId]);
+
   // Fetch all pages for all available layers when modal opens
   useEffect(() => {
     if (!isOpen || layers.length === 0) return;
     let cancelled = false;
     setLoadingLayers(true);
-
-    setVisibleLayerIds(new Set(layers.map((l) => l.id)));
-    if (ownedLayers.length > 0 && activeEditLayerId === "scratch") {
-      setActiveEditLayerId(ownedLayers[0].id);
-    }
 
     const headers: Record<string, string> = accessToken
       ? { Authorization: `Bearer ${accessToken}` }
@@ -2999,11 +3062,28 @@ export function ScorePdfPreviewModal({
     }
   }
 
-  function toggleLayerVisibility(id: number) {
+  function toggleLayerVisibility(id: number, shiftKey = false) {
+    const target = layers.find((l) => l.id === id);
     setVisibleLayerIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+        return next;
+      }
+      // Smart 1-per-category switching: avoid overlapping two competing editions of the same type
+      // (hold Shift while clicking if you intentionally want to compare two side-by-side!)
+      if (!shiftKey && target) {
+        for (const other of layers) {
+          if (
+            other.id !== id &&
+            other.layer_type === target.layer_type &&
+            other.score_file_id === target.score_file_id
+          ) {
+            next.delete(other.id);
+          }
+        }
+      }
+      next.add(id);
       return next;
     });
   }
@@ -3674,19 +3754,43 @@ export function ScorePdfPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0e0d0b]/95 backdrop-blur-sm flex flex-col text-stone-100"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Live PDF Score & Shared Overlay Preview"
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center ${
+        isFullscreen ? "p-0" : "p-2 sm:p-4 md:p-6"
+      }`}
+      onClick={(e) => {
+        if (!isFullscreen && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
+      <div
+        className={`bg-[#0e0d0b] flex flex-col text-stone-100 overflow-hidden transition-all duration-150 ${
+          isFullscreen
+            ? "w-screen h-screen rounded-none border-0"
+            : "w-full max-w-[1440px] h-[92vh] rounded-2xl border border-stone-700/90 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
+        }`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Live PDF Score & Shared Overlay Preview"
+      >
       {/* Top Studio Bar */}
-      <div className="px-4 py-2 bg-[#171512] border-b border-stone-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="px-3.5 py-2 bg-[#171512] border-b border-stone-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            title="Back to work page (Esc)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-800/90 hover:bg-stone-700 border border-stone-700 text-xs font-semibold text-stone-100 transition-colors cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 text-[#d4af6a]" />
+            <span>Back</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowSidebar((v) => !v)}
             title={showSidebar ? "Hide Layers panel (L)" : "Show Layers panel (L)"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
               showSidebar
                 ? "bg-amber-950/50 border-amber-700/60 text-[#e3c27d] hover:bg-amber-950/80"
                 : "bg-stone-800/80 border-stone-700 text-stone-200 hover:bg-stone-700"
@@ -3697,20 +3801,32 @@ export function ScorePdfPreviewModal({
             ) : (
               <PanelLeftOpen className="w-3.5 h-3.5 text-[#d4af6a]" />
             )}
-            <span>Layers ({visibleLayerIds.size})</span>
+            <span>
+              Layers ({visibleLayerIds.size}
+              {matchingLayers.length > 0 ? `/${matchingLayers.length}` : ""})
+            </span>
           </button>
 
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-[#f3efe6] truncate max-w-[260px] sm:max-w-[380px]">
-              {pdfFile ? pdfFile.name : "Local PDF Overlay Previewer"}
+          <div className="min-w-0 pl-1">
+            <div className="text-xs font-semibold text-[#f3efe6] truncate max-w-[220px] sm:max-w-[340px]">
+              {pdfFile
+                ? pdfFile.name
+                : targetPartContext?.partName ||
+                  targetPartContext?.title ||
+                  "Local PDF Overlay Previewer"}
             </div>
             <div className="text-[11px] text-stone-400 flex items-center gap-2 flex-wrap">
-              <span>Zero upload — PDF stays in your browser</span>
+              <span>Zero upload — stays in your browser</span>
               {matchStatus?.matched && matchStatus.scoreFile && (
                 <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                   <CheckCircle2 className="w-3 h-3" />
                   Matched {matchStatus.scoreFile.imslp_file_id || matchStatus.scoreFile.part_name} (
-                  {Math.round((matchStatus.confidence ?? 1) * 100)}% · {matchStatus.tier})
+                  {Math.round((matchStatus.confidence ?? 1) * 100)}%)
+                </span>
+              )}
+              {pdfFile && matchStatus && !matchStatus.matched && (
+                <span className="text-amber-400/90">
+                  Unmatched edition · showing clean score
                 </span>
               )}
             </div>
@@ -3790,8 +3906,23 @@ export function ScorePdfPreviewModal({
 
           <button
             type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className="p-1.5 rounded-lg border border-stone-700 hover:bg-stone-800 text-stone-300 cursor-pointer"
+            title={isFullscreen ? "Exit fullscreen" : "Expand to fullscreen"}
+            aria-label={isFullscreen ? "Exit fullscreen" : "Expand to fullscreen"}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg border border-stone-700 hover:bg-stone-800 text-stone-300 cursor-pointer"
+            title="Close preview (Esc)"
             aria-label="Close preview"
           >
             <X className="w-4 h-4" />
@@ -4016,113 +4147,211 @@ export function ScorePdfPreviewModal({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                  Shared Layers ({layers.length})
+                  Matching Layers ({matchingLayers.length})
                 </span>
                 {loadingLayers && <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-400" />}
               </div>
 
-              {layers.length === 0 ? (
-                <p className="text-xs text-stone-500">
-                  No saved layers for this work yet. Use the toolbar above to test gestures, stamps
-                  & whiteout on your local scratch layer!
-                </p>
+              {matchingLayers.length === 0 ? (
+                <div className="rounded-xl bg-stone-900/60 border border-stone-800/80 p-3 text-xs text-stone-400 leading-relaxed">
+                  {pdfFile && matchStatus && !matchStatus.matched ? (
+                    <>
+                      No shared layers match this exact PDF edition yet. Markings from other editions are kept hidden so they don&apos;t misalign. Draw freely on your <strong>Scratch Layer</strong>!
+                    </>
+                  ) : (
+                    <>
+                      No shared layers attached to this edition yet. Draw freely on your <strong>Scratch Layer</strong> or create a layer on the work page.
+                    </>
+                  )}
+                </div>
               ) : (
-                <div className="space-y-2">
-                  {layers.map((layer) => {
-                    const isVisible = visibleLayerIds.has(layer.id);
-                    const pagesMap = layerPagesById[layer.id] ?? {};
-                    const annotatedNums = Object.entries(pagesMap)
-                      .filter(([, b]) => b.marks.length + b.strokes.length > 0)
-                      .map(([n]) => Number(n))
-                      .sort((a, b) => a - b);
-                    const isOwned = Boolean(userId && layer.owner_user_id === userId);
-                    const dotColor = LAYER_COLORS[layer.layer_type] ?? "#d4af6a";
+                <>
+                  <p className="text-[10px] text-stone-500">
+                    1 active per category to prevent overlap (Shift+Click to compare).
+                  </p>
+                  <div className="space-y-2">
+                    {matchingLayers.map((layer) => {
+                      const isVisible = visibleLayerIds.has(layer.id);
+                      const pagesMap = layerPagesById[layer.id] ?? {};
+                      const annotatedNums = Object.entries(pagesMap)
+                        .filter(([, b]) => b.marks.length + b.strokes.length > 0)
+                        .map(([n]) => Number(n))
+                        .sort((a, b) => a - b);
+                      const isOwned = Boolean(userId && layer.owner_user_id === userId);
+                      const dotColor = LAYER_COLORS[layer.layer_type] ?? "#d4af6a";
 
-                    return (
-                      <div
-                        key={layer.id}
-                        className={`rounded-xl border p-3 space-y-2 transition-colors ${
-                          isVisible
-                            ? "bg-stone-900/90 border-stone-700"
-                            : "bg-stone-950/60 border-stone-800/70 opacity-60"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => toggleLayerVisibility(layer.id)}
-                            className="flex items-start gap-2 text-left min-w-0 cursor-pointer"
-                          >
-                            <span
-                              className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
-                              style={{ backgroundColor: dotColor }}
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-stone-100 leading-snug">
-                                {layer.title}
+                      return (
+                        <div
+                          key={layer.id}
+                          className={`rounded-xl border p-3 space-y-2 transition-colors ${
+                            isVisible
+                              ? "bg-stone-900/90 border-stone-700"
+                              : "bg-stone-950/60 border-stone-800/70 opacity-60"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
+                              title={
+                                isVisible
+                                  ? "Hide layer"
+                                  : `Activate ${layer.layer_type} layer (Shift+Click to compare with another)`
+                              }
+                              className="flex items-start gap-2 text-left min-w-0 cursor-pointer"
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
+                                style={{ backgroundColor: dotColor }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-stone-100 leading-snug">
+                                  {layer.title}
+                                </div>
+                                <div className="text-[10px] text-stone-400">
+                                  {layer.layer_type} · {layer.author_name} · v{layer.version}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-stone-400">
-                                {layer.layer_type} · {layer.author_name} · v{layer.version}
-                              </div>
-                            </div>
-                          </button>
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => toggleLayerVisibility(layer.id)}
-                            className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
-                            title={isVisible ? "Hide layer" : "Show layer"}
-                          >
-                            {isVisible ? (
-                              <Eye className="w-3.5 h-3.5" />
-                            ) : (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-
-                        {annotatedNums.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-[10px] text-stone-500">Jump to:</span>
-                            {annotatedNums.map((canPg) => {
-                              const targetPdfPg = Math.max(
-                                1,
-                                Math.min(numPages || 999, canPg - pageOffset)
-                              );
-                              const isCurrent = canPg === canonicalPage;
-                              return (
-                                <button
-                                  key={canPg}
-                                  type="button"
-                                  onClick={() => {
-                                    if (numPages > 0) setCurrentPage(targetPdfPg);
-                                  }}
-                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
-                                    isCurrent
-                                      ? "bg-[#d4af6a] text-stone-950 font-bold"
-                                      : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                                  }`}
-                                >
-                                  p.{canPg}
-                                </button>
-                              );
-                            })}
+                            <button
+                              type="button"
+                              onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
+                              className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
+                              title={isVisible ? "Hide layer" : "Show layer"}
+                            >
+                              {isVisible ? (
+                                <Eye className="w-3.5 h-3.5" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              )}
+                            </button>
                           </div>
-                        )}
 
-                        {!isOwned && accessToken && (
-                          <button
-                            type="button"
-                            onClick={() => handleForkIntoEditable(layer)}
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#d4af6a] hover:underline cursor-pointer"
-                          >
-                            <GitFork className="w-3 h-3" />
-                            Fork to edit this layer
-                          </button>
-                        )}
+                          {annotatedNums.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] text-stone-500">Jump to:</span>
+                              {annotatedNums.map((canPg) => {
+                                const targetPdfPg = Math.max(
+                                  1,
+                                  Math.min(numPages || 999, canPg - pageOffset)
+                                );
+                                const isCurrent = canPg === canonicalPage;
+                                return (
+                                  <button
+                                    key={canPg}
+                                    type="button"
+                                    onClick={() => {
+                                      if (numPages > 0) setCurrentPage(targetPdfPg);
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                                      isCurrent
+                                        ? "bg-[#d4af6a] text-stone-950 font-bold"
+                                        : "bg-stone-800 text-stone-300 hover:bg-stone-700"
+                                    }`}
+                                  >
+                                    p.{canPg}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {!isOwned && accessToken && (
+                            <button
+                              type="button"
+                              onClick={() => handleForkIntoEditable(layer)}
+                              className="inline-flex items-center gap-1 text-[10px] font-medium text-[#d4af6a] hover:underline cursor-pointer"
+                            >
+                              <GitFork className="w-3 h-3" />
+                              Fork to edit this layer
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* Collapsed Drawer: Layers from OTHER IMSLP editions/parts (OFF by default!) */}
+              {otherEditionLayers.length > 0 && (
+                <div className="pt-2 border-t border-stone-800/80 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowOtherEditions((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-stone-400 hover:text-stone-200 cursor-pointer py-1"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      {showOtherEditions ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                      Other Editions ({otherEditionLayers.length})
+                    </span>
+                    <span className="text-[9.5px] font-mono text-stone-500">
+                      different layout
+                    </span>
+                  </button>
+
+                  {showOtherEditions && (
+                    <div className="space-y-2">
+                      <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-amber-950/30 border border-amber-900/50 text-[10px] text-amber-200/85 leading-snug">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                        <span>
+                          These layers belong to another IMSLP part/edition. Coordinates may not align with this PDF.
+                        </span>
                       </div>
-                    );
-                  })}
+                      {otherEditionLayers.map((layer) => {
+                        const isVisible = visibleLayerIds.has(layer.id);
+                        const dotColor = LAYER_COLORS[layer.layer_type] ?? "#d4af6a";
+                        return (
+                          <div
+                            key={layer.id}
+                            className={`rounded-xl border p-2.5 transition-colors ${
+                              isVisible
+                                ? "bg-stone-900/90 border-amber-700/60"
+                                : "bg-stone-950/50 border-stone-800/70 opacity-60"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
+                                className="flex items-start gap-2 text-left min-w-0 cursor-pointer"
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full mt-1 shrink-0"
+                                  style={{ backgroundColor: dotColor }}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-semibold text-stone-200 leading-snug">
+                                    {layer.title}
+                                  </div>
+                                  <div className="text-[9.5px] text-stone-400 truncate">
+                                    {layer.score_files?.part_name || "Other part"} · {layer.layer_type}
+                                  </div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
+                                className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
+                                title={isVisible ? "Hide layer" : "Force show on this PDF"}
+                              >
+                                {isVisible ? (
+                                  <Eye className="w-3.5 h-3.5" />
+                                ) : (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -5013,6 +5242,7 @@ export function ScorePdfPreviewModal({
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );
