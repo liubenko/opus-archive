@@ -158,6 +158,7 @@ export function WorkListeningPanel({
     null
   );
   const [isPlaying, setIsPlaying] = useState(false);
+  const [liveYtSeconds, setLiveYtSeconds] = useState<number>(0);
   const [pinningTs, setPinningTs] = useState(false);
   const [pinnedFeedback, setPinnedFeedback] = useState<string | null>(null);
   const [syncingChaptersId, setSyncingChaptersId] = useState<number | null>(null);
@@ -192,19 +193,10 @@ export function WorkListeningPanel({
     const base = ytCurrentTimeRef.current || activePlayerRef.current?.startSeconds || 0;
     const nextSec = Math.max(0, Math.round(base + deltaSec));
     ytCurrentTimeRef.current = nextSec;
+    setLiveYtSeconds(nextSec);
     sendYtCommand("seekTo", [nextSec, true]);
     sendYtCommand("playVideo");
     setIsPlaying(true);
-    setActivePlayer((prev) => {
-      if (!prev) return prev;
-      const ts = formatRecordingDuration(nextSec) || "0:00";
-      return {
-        ...prev,
-        movementHint: prev.movementLabelTitle
-          ? `${prev.movementLabelTitle} · ${ts}`
-          : `Playback at ${ts}`,
-      };
-    });
   };
 
   const handlePinCurrentTimestamp = async () => {
@@ -330,6 +322,7 @@ export function WorkListeningPanel({
           : `${labelTitle} · ~${tsLabel} est.`;
 
         ytCurrentTimeRef.current = jumpSec;
+        setLiveYtSeconds(jumpSec);
         sendYtCommand("seekTo", [jumpSec, true]);
         sendYtCommand("playVideo");
         setActivePlayer((prev) =>
@@ -367,6 +360,7 @@ export function WorkListeningPanel({
           : `${labelTitle} · ~${tsLabel} est.`;
 
         ytCurrentTimeRef.current = jumpSec;
+        setLiveYtSeconds(jumpSec);
         setActivePlayer({
           id: `rec-${ytRec.id}`,
           recordingId: ytRec.id,
@@ -397,6 +391,7 @@ export function WorkListeningPanel({
       if (extractYouTubeId(youtubeUrl)) {
         const tsLabel = formatRecordingDuration(estimatedSec) || "0:00";
         ytCurrentTimeRef.current = estimatedSec;
+        setLiveYtSeconds(estimatedSec);
         setActivePlayer({
           id: "work-default",
           label: `${title} — Curated Reference`,
@@ -442,6 +437,7 @@ export function WorkListeningPanel({
           }
           if (typeof data.info.currentTime === "number") {
             ytCurrentTimeRef.current = data.info.currentTime;
+            setLiveYtSeconds(Math.floor(data.info.currentTime));
           }
         }
       } catch {
@@ -693,6 +689,7 @@ export function WorkListeningPanel({
     }
 
     ytCurrentTimeRef.current = 0;
+    setLiveYtSeconds(0);
     setActivePlayer({
       id: targetId,
       recordingId: rec.id,
@@ -739,6 +736,85 @@ export function WorkListeningPanel({
   const activeSpotify = activePlayer
     ? toSpotifyEmbedUrl(activePlayer.spotifyUrl)
     : null;
+
+  // Build live movement chapter list for the active YouTube player (exact recording chapters or cumulative estimates)
+  const activeRecordingObj = activePlayer?.recordingId
+    ? recordings.find((r) => r.id === activePlayer.recordingId) ?? null
+    : null;
+  const activeRecTsMap = parseMovementTimestamps(
+    activeRecordingObj?.movement_timestamps
+  );
+  const activeMovementChapters = (() => {
+    let running = 0;
+    return movements.map((m) => {
+      const movKey = String(m.movement_number);
+      const hasExact = typeof activeRecTsMap[movKey] === "number";
+      const startSeconds = hasExact ? activeRecTsMap[movKey] : running;
+      running += m.duration_seconds ?? 0;
+      const cleanLabel = m.label || `${m.movement_number}.`;
+      const cleanTitle = m.title
+        .trim()
+        .replace(
+          new RegExp(
+            `^${cleanLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`,
+            "i"
+          ),
+          ""
+        );
+      return {
+        movementNumber: m.movement_number,
+        label: cleanLabel,
+        title: cleanTitle,
+        startSeconds,
+        isExact: hasExact,
+      };
+    });
+  })();
+
+  // Continuously track whichever movement matches live YouTube currentTime
+  const liveActiveChapter = (() => {
+    if (
+      activePlayer?.platform !== "youtube" ||
+      !activeYtId ||
+      activeMovementChapters.length === 0
+    ) {
+      return null;
+    }
+    let current = activeMovementChapters[0];
+    for (const ch of activeMovementChapters) {
+      if (liveYtSeconds + 1 >= ch.startSeconds) {
+        current = ch;
+      }
+    }
+    return current;
+  })();
+
+  const jumpActivePlayerToChapter = (ch: {
+    movementNumber: number;
+    label: string;
+    title: string;
+    startSeconds: number;
+    isExact: boolean;
+  }) => {
+    ytCurrentTimeRef.current = ch.startSeconds;
+    setLiveYtSeconds(ch.startSeconds);
+    sendYtCommand("seekTo", [ch.startSeconds, true]);
+    sendYtCommand("playVideo");
+    setIsPlaying(true);
+    setActivePlayer((prev) =>
+      prev
+        ? {
+            ...prev,
+            movementNumber: ch.movementNumber,
+            movementLabelTitle: `${ch.label} ${ch.title}`.trim(),
+            isExactTimestamp: ch.isExact,
+            movementHint: `${ch.label} ${ch.title} · ${
+              formatRecordingDuration(ch.startSeconds) || "0:00"
+            }${ch.isExact ? "" : " est."}`,
+          }
+        : prev
+    );
+  };
 
   return (
     <section
@@ -827,56 +903,70 @@ export function WorkListeningPanel({
                   {activePlayer.subtitle}
                 </p>
               )}
-              {activePlayer.movementHint && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                      activePlayer.isExactTimestamp
-                        ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
-                        : "bg-amber-500/15 border-amber-400/30 text-[#e5c27b]"
-                    }`}
-                  >
-                    <Play className="w-2.5 h-2.5 fill-current" />
-                    {activePlayer.movementHint}
-                  </span>
+              {activePlayer.platform === "youtube" &&
+                activeYtId &&
+                (liveActiveChapter || activePlayer.movementHint) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                        (liveActiveChapter?.isExact ?? activePlayer.isExactTimestamp)
+                          ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
+                          : "bg-amber-500/15 border-amber-400/30 text-[#e5c27b]"
+                      }`}
+                    >
+                      <Play className="w-2.5 h-2.5 fill-current" />
+                      {liveActiveChapter
+                        ? `${liveActiveChapter.label} ${liveActiveChapter.title} · ${
+                            formatRecordingDuration(liveYtSeconds) || "0:00"
+                          }${liveActiveChapter.isExact ? "" : " est."}`
+                        : activePlayer.movementHint}
+                    </span>
 
-                  {activePlayer.platform === "youtube" && activeYtId && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => nudgeYtPlayback(-15)}
-                        className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
-                        title="Nudge back 15 seconds"
-                      >
-                        -15s
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => nudgeYtPlayback(15)}
-                        className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
-                        title="Nudge forward 15 seconds"
-                      >
-                        +15s
-                      </button>
-                      {isAdmin &&
-                        activePlayer.recordingId &&
-                        activePlayer.movementNumber && (
-                          <button
-                            type="button"
-                            disabled={pinningTs}
-                            onClick={handlePinCurrentTimestamp}
-                            className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[10px] font-semibold text-[#e5c27b] cursor-pointer transition-colors disabled:opacity-50"
-                            title="Save current playback timestamp as exact start for this movement"
-                          >
-                            {pinningTs
-                              ? "Saving..."
-                              : pinnedFeedback || "Pin exact start"}
-                          </button>
-                        )}
-                    </>
-                  )}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => nudgeYtPlayback(-15)}
+                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
+                      title="Nudge back 15 seconds"
+                    >
+                      -15s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => nudgeYtPlayback(15)}
+                      className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
+                      title="Nudge forward 15 seconds"
+                    >
+                      +15s
+                    </button>
+                    {isAdmin &&
+                      activePlayer.recordingId &&
+                      (liveActiveChapter?.movementNumber ??
+                        activePlayer.movementNumber) && (
+                        <button
+                          type="button"
+                          disabled={pinningTs}
+                          onClick={() => {
+                            const movNum =
+                              liveActiveChapter?.movementNumber ??
+                              activePlayer.movementNumber;
+                            if (movNum && activePlayerRef.current) {
+                              activePlayerRef.current = {
+                                ...activePlayerRef.current,
+                                movementNumber: movNum,
+                              };
+                            }
+                            handlePinCurrentTimestamp();
+                          }}
+                          className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[10px] font-semibold text-[#e5c27b] cursor-pointer transition-colors disabled:opacity-50"
+                          title="Save current playback timestamp as exact start for this movement"
+                        >
+                          {pinningTs
+                            ? "Saving..."
+                            : pinnedFeedback || "Pin exact start"}
+                        </button>
+                      )}
+                  </div>
+                )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -948,6 +1038,47 @@ export function WorkListeningPanel({
             </div>
           </div>
 
+          {/* Interactive Movement Chapter Switcher Strip */}
+          {activePlayer.platform === "youtube" &&
+            activeYtId &&
+            activeMovementChapters.length >= 2 && (
+              <div className="px-4 py-2 border-b border-stone-800/90 bg-[#141210] flex items-center gap-1.5 overflow-x-auto">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-500 shrink-0 mr-1">
+                  Movements:
+                </span>
+                {activeMovementChapters.map((ch) => {
+                  const isActiveCh =
+                    liveActiveChapter?.movementNumber === ch.movementNumber;
+                  const ts = formatRecordingDuration(ch.startSeconds) || "0:00";
+                  return (
+                    <button
+                      key={ch.movementNumber}
+                      type="button"
+                      onClick={() => jumpActivePlayerToChapter(ch)}
+                      title={`Jump to ${ch.label} ${ch.title} (${
+                        ch.isExact ? ts : `~${ts} est.`
+                      })`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer shrink-0 border ${
+                        isActiveCh
+                          ? ch.isExact
+                            ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                            : "bg-[#d4af6a]/20 border-[#d4af6a]/60 text-[#f3dfae]"
+                          : "bg-stone-900/70 border-stone-800 text-stone-300 hover:border-stone-600 hover:text-white"
+                      }`}
+                    >
+                      <span className="font-serif font-bold text-[#d4af6a]">
+                        {ch.label}
+                      </span>
+                      <span className="max-w-[140px] truncate">{ch.title}</span>
+                      <span className="font-mono text-[10px] opacity-70">
+                        {ch.isExact ? ts : `~${ts}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
           {/* Embedded Player Frame */}
           {activePlayer.platform === "youtube" && activeYtId && (
             <div className="aspect-video w-full bg-black">
@@ -962,10 +1093,18 @@ export function WorkListeningPanel({
                     : ""
                 }`}
                 onLoad={() => {
-                  ytIframeRef.current?.contentWindow?.postMessage(
-                    JSON.stringify({ event: "listening" }),
-                    "*"
-                  );
+                  const register = () => {
+                    ytIframeRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({
+                        event: "listening",
+                        id: 1,
+                        channel: "widget",
+                      }),
+                      "*"
+                    );
+                  };
+                  register();
+                  setTimeout(register, 450);
                 }}
                 title={`${activePlayer.label} — YouTube`}
                 className="w-full h-full border-0"

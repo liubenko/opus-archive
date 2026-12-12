@@ -190,20 +190,26 @@
 
 ---
 
-## Phase 20 — Persistent Site-Wide Docked Player 🔜
+## Phase 20 — Persistent Site-Wide Docked Player & Score-Synced Auto-Turning Follower 🔜
 
-**Why third:** Unlocks uninterrupted listening across the entire website and provides the live running playback engine required for timestamped reflections.
+**Why third:** Unlocks uninterrupted listening across the entire website, provides the live running playback engine for timestamped reflections, and bridges YouTube recordings directly with our local IMSLP PDF score viewer for true two-way score following.
 
 - [ ] **Global Player Context (`GlobalPlayerProvider.tsx` mounted in root `src/app/layout.tsx`):**
-  - Holds active track/recording state (`work`, `recording`, `movements`, `platform`, `isPlaying`, `currentTimeSeconds`, `durationSeconds`, `activeMovementNumber`), surviving Next.js App Router client navigation seamlessly.
-  - Exposes `playRecording(...)`, `jumpToMovement(...)`, `togglePlay()`, `seekTo(seconds)`, and `nudge(delta)`.
+  - Holds active track/recording state (`work`, `recording`, `movements`, `landmarks`, `platform`, `isPlaying`, `currentTimeSeconds`, `durationSeconds`, `activeMovementNumber`), surviving Next.js App Router client navigation seamlessly.
+  - Exposes `playRecording(...)`, `jumpToMovement(...)`, `jumpToLandmark(...)`, `togglePlay()`, `seekTo(seconds)`, and `nudge(delta)`.
 - [ ] **Compact Fixed Bottom Dock (`SitePlayerDock.tsx`):**
   - Slim, concert-hall dark glass bar docked cleanly at the bottom of every page whenever audio is active:
-    - Left: Work link + Recording performers + active Movement pill (`II. Andante con moto`).
-    - Center: Play/Pause, `-15s` / `+15s` nudges, **live running scrubber timeline** partitioned by exact movement chapter markers (`I.`, `II.`, `III.`, `IV.`), and current time / total duration.
-    - Right: Expand/collapse **Mini-Video Popout** (keeps YouTube iframe visible per YouTube ToS while letting you browse scores, Deep Study drawers, or other works), platform switcher (`YouTube` / `Apple Music` / `Spotify`), and Close button.
-- [ ] **Work Page Integration:**
-  - Clicking **Listen** on any movement row or **Play** in `WorkListeningPanel` starts/seeks inside the persistent bottom dock directly — no jarring page scroll away from the movement list or score!
+    - Left: Work link + Recording performers + live active Movement & Rehearsal Letter pill (`II. Adagio · [C] Second Theme`).
+    - Center: Play/Pause, `-15s` / `+15s` nudges, **live running scrubber timeline** partitioned by exact movement & landmark markers, and current time / total duration.
+    - Right: Expand/collapse **Mini-Video Popout** (keeps YouTube iframe visible per YouTube ToS while browsing scores, Deep Study drawers, or other works), platform switcher (`YouTube` / `Apple Music` / `Spotify`), and Close button.
+- [ ] **Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Score Follower (Decoupled 3-Layer Schema):**
+  - `public.work_landmarks`: Canonical work-level landmarks shared across all editions & recordings — rehearsal letters/numbers (`A`, `B`, `C`, `[1]`, `[2]`), measure numbers (`m. 90`), and formal sections (`Orchestral Exposition`, `Solo Entrance`, `Second Theme`, `Development`, `Recapitulation`, `Cadenza`, `Coda`), linked to `work_id` + `movement_id`.
+  - `public.recording_landmark_times`: Maps `(recording_id, landmark_id) → timestamp_seconds`, authored rapidly via a **"Tap-to-Sync"** mode while listening (tap each landmark on the beat to capture its exact recording timestamp).
+  - `public.score_file_landmarks`: Maps `(score_file_id, landmark_id) → (page_number, x_ratio, y_ratio)`, authored with a **Rehearsal Letter / Section Stamp tool** inside `ScorePdfPreviewModal.tsx`.
+  - **Bi-Directional Auto-Turn inside Floating Score Preview (`ScorePdfPreviewModal.tsx`):**
+    - Dock a sleek collapsible **YouTube PiP Player** in the corner of the floating PDF viewer with clickable movement / rehearsal letter / form section chips along the top.
+    - **Score → Audio:** Click `[C]` or `Development` on the PDF (or top chip bar) to jump YouTube straight to that exact timestamp.
+    - **Audio → Score:** As YouTube playback crosses each stamped landmark, the PDF **automatically turns to the corresponding page** and highlights the rehearsal mark/section on the page — working across *every* combination of synced recording and synced IMSLP full score or orchestral part!
 
 ---
 
