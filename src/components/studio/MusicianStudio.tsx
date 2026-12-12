@@ -32,6 +32,7 @@ import {
   Copy,
   ExternalLink,
   Flame,
+  Heart,
   Wand2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -108,6 +109,8 @@ type RepertoireEntry = UserRepertoire & {
         | "key_signature"
         | "duration_minutes"
         | "imslp_url"
+        | "featured_instruments"
+        | "instrumentation"
       > & { composers: { name: string; slug: string } | null })
     | null;
 };
@@ -216,6 +219,9 @@ export function MusicianStudio() {
   const [selectedProgramId, setSelectedProgramId] = useState<number | null>(
     null
   );
+  const [likesInstrumentFilter, setLikesInstrumentFilter] =
+    useState<string>("all");
+  const [likesGenreFilter, setLikesGenreFilter] = useState<string>("all");
   const [programItems, setProgramItems] = useState<ProgramItemWithWork[]>([]);
   const [showNewProgram, setShowNewProgram] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
@@ -279,7 +285,7 @@ export function MusicianStudio() {
       supabase
         .from("user_repertoire")
         .select(
-          "*, work_movements(id, movement_number, label, title, duration_seconds), works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, imslp_url, composers(name, slug))"
+          "*, work_movements(id, movement_number, label, title, duration_seconds), works(id, slug, title, catalog_display, genre, key_signature, duration_minutes, imslp_url, featured_instruments, instrumentation, composers(name, slug))"
         )
         .order("updated_at", { ascending: false }),
       supabase
@@ -780,6 +786,40 @@ export function MusicianStudio() {
     }
   }
 
+  async function handleAddLikedEntryToProgram(
+    entry: RepertoireEntry,
+    half: 1 | 2
+  ) {
+    if (!user || !selectedProgramId || !entry.works) return;
+    const halfItems = programItems.filter((i) => i.half === half);
+    const mov = entry.work_movements ?? null;
+    const durSec =
+      mov?.duration_seconds && mov.duration_seconds > 0
+        ? mov.duration_seconds
+        : null;
+    const durMin = durSec
+      ? Math.max(1, Math.round(durSec / 60))
+      : (entry.works.duration_minutes ?? null);
+
+    const { error } = await supabase.from("recital_program_items").insert({
+      program_id: selectedProgramId,
+      user_id: user.id,
+      work_id: entry.work_id,
+      movement_id: mov ? mov.id : null,
+      half,
+      position: halfItems.length + 1,
+      custom_duration_minutes: durMin,
+      custom_duration_seconds: durSec,
+    });
+    if (!error) {
+      const label = mov
+        ? `${entry.works.title} — ${mov.label ? `${mov.label} ` : ""}${mov.title}`
+        : entry.works.title;
+      showToast(`Added "${label}" to Half ${half === 1 ? "I" : "II"}`);
+      loadProgramItems(selectedProgramId);
+    }
+  }
+
   async function handleAddCuratorWorksToProgram(
     worksToAdd: CuratorWork[],
     half: 1 | 2
@@ -843,6 +883,79 @@ export function MusicianStudio() {
     await supabase.from("recital_program_items").delete().eq("id", id);
     if (selectedProgramId) loadProgramItems(selectedProgramId);
   }
+
+  const likedProgramSuggestions = useMemo(() => {
+    const valid = repertoire.filter((r) => Boolean(r.works));
+    const instruments = new Set<string>();
+    const genres = new Set<string>();
+
+    for (const r of valid) {
+      const w = r.works!;
+      if (w.genre) genres.add(w.genre);
+      const feats = Array.isArray(w.featured_instruments)
+        ? w.featured_instruments
+        : [];
+      for (const inst of feats) {
+        if (inst && inst.trim()) instruments.add(inst.trim());
+      }
+      if (feats.length === 0 && w.instrumentation) {
+        const lower = w.instrumentation.toLowerCase();
+        for (const known of [
+          "Cello",
+          "Violin",
+          "Viola",
+          "Piano",
+          "Orchestra",
+          "Voice",
+          "Flute",
+          "Clarinet",
+          "Horn",
+        ]) {
+          if (lower.includes(known.toLowerCase())) instruments.add(known);
+        }
+      }
+    }
+
+    const inProgramKeys = new Set(
+      programItems.map((pi) => `${pi.work_id}:${pi.movement_id ?? "all"}`)
+    );
+
+    const filtered = valid
+      .filter((r) => {
+        const w = r.works!;
+        if (likesGenreFilter !== "all" && w.genre !== likesGenreFilter) {
+          return false;
+        }
+        if (likesInstrumentFilter !== "all") {
+          const feats = Array.isArray(w.featured_instruments)
+            ? w.featured_instruments.map((x) => x.toLowerCase())
+            : [];
+          const instRaw = (w.instrumentation ?? "").toLowerCase();
+          const target = likesInstrumentFilter.toLowerCase();
+          if (!feats.includes(target) && !instRaw.includes(target)) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aIn = inProgramKeys.has(`${a.work_id}:${a.movement_id ?? "all"}`)
+          ? 1
+          : 0;
+        const bIn = inProgramKeys.has(`${b.work_id}:${b.movement_id ?? "all"}`)
+          ? 1
+          : 0;
+        return aIn - bIn;
+      });
+
+    return {
+      totalCount: valid.length,
+      instruments: Array.from(instruments).sort(),
+      genres: Array.from(genres).sort(),
+      items: filtered,
+      inProgramKeys,
+    };
+  }, [repertoire, programItems, likesInstrumentFilter, likesGenreFilter]);
 
   // Practice 7-day analytics & streak
   const practiceAnalytics = useMemo(() => {
@@ -2129,6 +2242,213 @@ export function MusicianStudio() {
                 );
               })}
             </div>
+          )}
+
+          {/* From Your Likes — Personal Cabinet Program Suggestions */}
+          {activeProgram && (
+            <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-5 sm:p-6 space-y-4 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-serif text-lg font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
+                    <Heart className="w-4 h-4 text-rose-500 fill-current" />
+                    From Your Likes &amp; Saved Repertoire
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                    Works and movements you liked across Opus Archive — filter by
+                    instrument or genre and add directly to Half I or Half II.
+                  </p>
+                </div>
+                {likedProgramSuggestions.totalCount > 0 && (
+                  <span className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                    {likedProgramSuggestions.items.length} of{" "}
+                    {likedProgramSuggestions.totalCount} saved
+                  </span>
+                )}
+              </div>
+
+              {likedProgramSuggestions.totalCount === 0 ? (
+                <div className="p-5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-dashed border-stone-200 dark:border-stone-800 text-center space-y-1.5">
+                  <p className="text-xs text-stone-600 dark:text-stone-300">
+                    No liked works or movements yet.
+                  </p>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    Tap <strong>♡ Like</strong> on any work or movement while
+                    exploring the catalog and it will appear here ready for
+                    programming.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Instrument & Genre Filter Pills */}
+                  {(likedProgramSuggestions.instruments.length > 0 ||
+                    likedProgramSuggestions.genres.length > 1) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {likedProgramSuggestions.instruments.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 mr-0.5">
+                            Instrument:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLikesInstrumentFilter("all")}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                              likesInstrumentFilter === "all"
+                                ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+                                : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:border-[#d4af6a]"
+                            }`}
+                          >
+                            All
+                          </button>
+                          {likedProgramSuggestions.instruments
+                            .slice(0, 8)
+                            .map((inst) => (
+                              <button
+                                key={inst}
+                                type="button"
+                                onClick={() =>
+                                  setLikesInstrumentFilter((cur) =>
+                                    cur === inst ? "all" : inst
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                  likesInstrumentFilter === inst
+                                    ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+                                    : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:border-[#d4af6a]"
+                                }`}
+                              >
+                                {inst}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+
+                      {likedProgramSuggestions.genres.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 mr-0.5">
+                            Genre:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLikesGenreFilter("all")}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                              likesGenreFilter === "all"
+                                ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+                                : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:border-[#d4af6a]"
+                            }`}
+                          >
+                            All
+                          </button>
+                          {likedProgramSuggestions.genres
+                            .slice(0, 8)
+                            .map((g) => (
+                              <button
+                                key={g}
+                                type="button"
+                                onClick={() =>
+                                  setLikesGenreFilter((cur) =>
+                                    cur === g ? "all" : g
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                                  likesGenreFilter === g
+                                    ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] border-transparent"
+                                    : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:border-[#d4af6a]"
+                                }`}
+                              >
+                                {g}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {likedProgramSuggestions.items.length === 0 ? (
+                    <p className="text-xs italic text-stone-400 py-2">
+                      No liked items match those instrument/genre filters.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {likedProgramSuggestions.items.slice(0, 12).map((entry) => {
+                        const w = entry.works!;
+                        const mov = entry.work_movements;
+                        const alreadyIn =
+                          likedProgramSuggestions.inProgramKeys.has(
+                            `${entry.work_id}:${entry.movement_id ?? "all"}`
+                          );
+                        const movDur = formatSecMMSS(mov?.duration_seconds);
+                        return (
+                          <div
+                            key={entry.id}
+                            className="p-3.5 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[11px] font-semibold text-[#9a7432] dark:text-[#d4af6a] truncate">
+                                  {w.composers?.name}
+                                </span>
+                                {w.genre && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white dark:bg-[#1e1b17] border border-stone-200/80 dark:border-stone-800 text-stone-500 dark:text-stone-400">
+                                    {w.genre}
+                                  </span>
+                                )}
+                                {alreadyIn && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-medium">
+                                    In program
+                                  </span>
+                                )}
+                              </div>
+                              <Link
+                                href={`/works/${w.slug || w.id}`}
+                                className="font-serif text-sm font-semibold text-stone-900 dark:text-[#f3efe6] hover:underline block truncate"
+                              >
+                                {w.title}
+                                {w.catalog_display ? `, ${w.catalog_display}` : ""}
+                              </Link>
+                              <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                                {mov
+                                  ? `${mov.label ? `${mov.label} ` : ""}${mov.title}${
+                                      movDur ? ` · ${movDur}` : ""
+                                    }`
+                                  : [
+                                      w.key_signature,
+                                      w.duration_minutes
+                                        ? `~${w.duration_minutes}m`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ") || "Full work"}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddLikedEntryToProgram(entry, 1)
+                                }
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-[#211e1a] border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] cursor-pointer transition-colors"
+                              >
+                                + Half I
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddLikedEntryToProgram(entry, 2)
+                                }
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-[#211e1a] border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] cursor-pointer transition-colors"
+                              >
+                                + Half II
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
           )}
         </div>
       )}

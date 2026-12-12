@@ -8,13 +8,11 @@ import {
   ArrowUp,
   ArrowUpRight,
   BookOpen,
-  BookmarkCheck,
-  BookmarkPlus,
   Check,
   Clock,
   ExternalLink,
+  Heart,
   ListMusic,
-  ListPlus,
   Loader2,
   Music2,
   Pencil,
@@ -26,7 +24,7 @@ import {
 } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
-import type { RecitalProgram, WorkMovement } from "@/types/database";
+import type { WorkMovement } from "@/types/database";
 import type { OpusListenMovementDetail } from "@/components/WorkListeningPanel";
 
 const ROMAN_NUMERALS = [
@@ -242,10 +240,8 @@ export function WorkMovementsSection({
   const [openTerm, setOpenTerm] = useState<ActivePopoverState | null>(null);
   const sectionContainerRef = useRef<HTMLElement | null>(null);
 
-  // Per-movement Repertoire & Program actions
-  const [trackedMovements, setTrackedMovements] = useState<Record<number, string>>({});
-  const [programs, setPrograms] = useState<RecitalProgram[]>([]);
-  const [openProgramMovId, setOpenProgramMovId] = useState<number | null>(null);
+  // Per-movement Like (saved to personal cabinet / Studio)
+  const [likedMovements, setLikedMovements] = useState<Record<number, boolean>>({});
   const [actionBusyMovId, setActionBusyMovId] = useState<number | null>(null);
   const [movFeedback, setMovFeedback] = useState<{ movId: number; text: string } | null>(null);
 
@@ -295,13 +291,11 @@ export function WorkMovementsSection({
         !sectionContainerRef.current.contains(e.target as Node)
       ) {
         setOpenTerm(null);
-        setOpenProgramMovId(null);
       }
     }
     function handleEsc(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setOpenTerm(null);
-        setOpenProgramMovId(null);
       }
     }
     document.addEventListener("mousedown", handleOutside);
@@ -319,28 +313,20 @@ export function WorkMovementsSection({
       setUser(u);
       setIsAdmin(u?.app_metadata?.role === "admin");
       if (u) {
-        const [repRes, progRes] = await Promise.all([
-          supabase
-            .from("user_repertoire")
-            .select("movement_id, status")
-            .eq("user_id", u.id)
-            .eq("work_id", workId)
-            .not("movement_id", "is", null),
-          supabase
-            .from("recital_programs")
-            .select("*")
-            .order("created_at", { ascending: false }),
-        ]);
+        const repRes = await supabase
+          .from("user_repertoire")
+          .select("movement_id")
+          .eq("user_id", u.id)
+          .eq("work_id", workId)
+          .not("movement_id", "is", null);
         if (!active) return;
-        const map: Record<number, string> = {};
+        const map: Record<number, boolean> = {};
         for (const r of repRes.data ?? []) {
-          if (r.movement_id != null) map[r.movement_id] = r.status;
+          if (r.movement_id != null) map[r.movement_id] = true;
         }
-        setTrackedMovements(map);
-        setPrograms((progRes.data ?? []) as RecitalProgram[]);
+        setLikedMovements(map);
       } else {
-        setTrackedMovements({});
-        setPrograms([]);
+        setLikedMovements({});
       }
     }
 
@@ -401,6 +387,7 @@ export function WorkMovementsSection({
   }
 
   function handleListenMovement(
+    movementNumber: number,
     label: string,
     displayTitle: string,
     startSeconds: number
@@ -408,6 +395,7 @@ export function WorkMovementsSection({
     if (hasYoutubeRecording) {
       const detail: OpusListenMovementDetail = {
         workId,
+        movementNumber,
         label,
         title: displayTitle,
         startSeconds,
@@ -430,18 +418,21 @@ export function WorkMovementsSection({
     );
   }
 
-  async function handleToggleMovementRepertoire(m: WorkMovement) {
-    if (!user) return;
+  async function handleToggleLikeMovement(m: WorkMovement) {
+    if (!user) {
+      window.location.href = "/studio";
+      return;
+    }
     setActionBusyMovId(m.id);
     try {
-      const existingStatus = trackedMovements[m.id];
-      if (existingStatus) {
+      const alreadyLiked = Boolean(likedMovements[m.id]);
+      if (alreadyLiked) {
         await supabase
           .from("user_repertoire")
           .delete()
           .eq("user_id", user.id)
           .eq("movement_id", m.id);
-        setTrackedMovements((prev) => {
+        setLikedMovements((prev) => {
           const next = { ...prev };
           delete next[m.id];
           return next;
@@ -456,46 +447,9 @@ export function WorkMovementsSection({
           updated_at: new Date().toISOString(),
         });
         if (!error) {
-          setTrackedMovements((prev) => ({ ...prev, [m.id]: "learning" }));
-          flashMov(m.id, "Tracked in Studio");
+          setLikedMovements((prev) => ({ ...prev, [m.id]: true }));
+          flashMov(m.id, "Saved to Likes");
         }
-      }
-    } finally {
-      setActionBusyMovId(null);
-    }
-  }
-
-  async function handleAddMovementToProgram(
-    m: WorkMovement,
-    programId: number,
-    half: 1 | 2
-  ) {
-    if (!user) return;
-    setActionBusyMovId(m.id);
-    try {
-      const { count } = await supabase
-        .from("recital_program_items")
-        .select("*", { count: "exact", head: true })
-        .eq("program_id", programId)
-        .eq("half", half);
-
-      const durSec =
-        m.duration_seconds && m.duration_seconds > 0 ? m.duration_seconds : null;
-      const durMin = durSec ? Math.max(1, Math.round(durSec / 60)) : null;
-
-      const { error } = await supabase.from("recital_program_items").insert({
-        program_id: programId,
-        user_id: user.id,
-        work_id: workId,
-        movement_id: m.id,
-        half,
-        position: (count ?? 0) + 1,
-        custom_duration_minutes: durMin,
-        custom_duration_seconds: durSec,
-      });
-      setOpenProgramMovId(null);
-      if (!error) {
-        flashMov(m.id, `Added to Half ${half === 1 ? "I" : "II"}`);
       }
     } finally {
       setActionBusyMovId(null);
@@ -1135,7 +1089,7 @@ export function WorkMovementsSection({
           )}
 
           {/* Structured Movement Rows */}
-          <ol className="divide-y divide-stone-100 dark:divide-stone-800/70">
+          <ol>
             {enrichedMovements.map((item) => {
               const m = item.movement;
               const dur = formatDuration(m.duration_seconds);
@@ -1146,14 +1100,16 @@ export function WorkMovementsSection({
               const isHighlighted =
                 hoveredMovId === m.id || focusedMovId === m.id;
               const tone = SEGMENT_TONES[item.idx % SEGMENT_TONES.length];
-              const isTracked = Boolean(trackedMovements[m.id]);
+              const isLiked = Boolean(likedMovements[m.id]);
               const attaccaKey = `attacca-${m.id}`;
+              const hasNextAttacca =
+                Boolean(m.attacca_next) &&
+                item.idx < enrichedMovements.length - 1;
               const hasMetaPills = Boolean(
                 m.key_signature ||
                   m.time_signature ||
                   m.metronome_marking ||
-                  m.measure_count ||
-                  m.attacca_next
+                  m.measure_count
               );
 
               return (
@@ -1162,331 +1118,265 @@ export function WorkMovementsSection({
                   id={`movement-row-${m.id}`}
                   onMouseEnter={() => setHoveredMovId(m.id)}
                   onMouseLeave={() => setHoveredMovId(null)}
-                  className={`relative px-5 sm:px-6 py-4 transition-colors ${
-                    isHighlighted
-                      ? "bg-[#faf6ec] dark:bg-[#231f19]"
-                      : "hover:bg-[#faf8f4]/70 dark:hover:bg-[#201d19]/70"
+                  className={`relative transition-colors ${
+                    item.idx > 0 && !item.prevAttacca
+                      ? "border-t border-stone-100 dark:border-stone-800/70"
+                      : ""
                   }`}
                 >
-                  {/* Left active proportion indicator bar */}
-                  <span
-                    aria-hidden="true"
-                    className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full transition-opacity duration-150 ${
-                      tone.bar
-                    } ${isHighlighted ? "opacity-100" : "opacity-0"}`}
-                  />
-
-                  {/* Vertical attacca connector line continuing from previous movement */}
-                  {item.prevAttacca && (
+                  <div
+                    className={`relative px-5 sm:px-6 ${
+                      hasNextAttacca ? "pt-4 pb-2.5" : "py-4"
+                    } ${item.prevAttacca ? "pt-2.5" : ""} transition-colors ${
+                      isHighlighted
+                        ? "bg-[#faf6ec] dark:bg-[#231f19]"
+                        : "hover:bg-[#faf8f4]/70 dark:hover:bg-[#201d19]/70"
+                    }`}
+                  >
+                    {/* Left active proportion indicator bar */}
                     <span
                       aria-hidden="true"
-                      className="hidden sm:block absolute left-[2.65rem] top-0 h-4 w-px bg-gradient-to-b from-[#d4af6a] to-[#d4af6a]/40"
+                      className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full transition-opacity duration-150 ${
+                        tone.bar
+                      } ${isHighlighted ? "opacity-100" : "opacity-0"}`}
                     />
-                  )}
-                  {/* Vertical attacca connector line continuing to next movement */}
-                  {m.attacca_next && (
-                    <span
-                      aria-hidden="true"
-                      className="hidden sm:block absolute left-[2.65rem] bottom-0 h-4 w-px bg-gradient-to-b from-[#d4af6a]/40 to-[#d4af6a]"
-                    />
-                  )}
 
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
-                    {/* Left: Roman Medallion + Title + Notes + Musical Metadata Pills */}
-                    <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                      <div
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border transition-colors mt-0.5 ${
-                          isHighlighted
-                            ? "bg-[#d4af6a]/20 border-[#9a7432]/50 dark:border-[#d4af6a]/50 text-[#9a7432] dark:text-[#e5c27b]"
-                            : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800 text-[#9a7432] dark:text-[#d4af6a]"
-                        }`}
-                      >
-                        <span className="font-serif font-bold text-sm">
-                          {item.label}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        {/* Title + Tempo */}
-                        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                          <h3 className="text-sm sm:text-[15px] font-semibold text-stone-900 dark:text-[#f3efe6] leading-snug">
-                            {renderDictionaryText(
-                              item.displayTitle,
-                              `title-${m.id}`
-                            )}
-                          </h3>
-                          {showTempo && m.tempo_marking && (
-                            <span className="text-xs italic text-stone-500 dark:text-stone-400">
-                              {renderDictionaryText(
-                                m.tempo_marking,
-                                `tempo-${m.id}`
-                              )}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
+                      {/* Left: Roman Medallion + Title + Notes + Musical Metadata Pills */}
+                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                        <div className="w-9 flex flex-col items-center shrink-0 mt-0.5">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center border transition-colors ${
+                              isHighlighted
+                                ? "bg-[#d4af6a]/20 border-[#9a7432]/50 dark:border-[#d4af6a]/50 text-[#9a7432] dark:text-[#e5c27b]"
+                                : "bg-[#faf8f4] dark:bg-[#141210] border-stone-200/80 dark:border-stone-800 text-[#9a7432] dark:text-[#d4af6a]"
+                            }`}
+                          >
+                            <span className="font-serif font-bold text-sm">
+                              {item.label}
                             </span>
-                          )}
+                          </div>
                         </div>
 
-                        {/* Scholarly Form / Character Note */}
-                        {m.notes && (
-                          <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                            {renderDictionaryText(m.notes, `note-${m.id}`)}
-                          </p>
-                        )}
-
-                        {/* Compact Musical Metadata Pills */}
-                        {hasMetaPills && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            {m.key_signature && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-[11px] font-medium text-stone-700 dark:text-stone-300">
-                                <Music2 className="w-2.5 h-2.5 text-[#9a7432] dark:text-[#d4af6a]" />
-                                {m.key_signature}
-                              </span>
-                            )}
-                            {m.time_signature && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] font-medium text-stone-600 dark:text-stone-300">
-                                {m.time_signature}
-                              </span>
-                            )}
-                            {m.metronome_marking && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-600 dark:text-stone-300">
-                                {m.metronome_marking}
-                              </span>
-                            )}
-                            {m.measure_count && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-500 dark:text-stone-400">
-                                {m.measure_count} mm.
-                              </span>
-                            )}
-                            {m.attacca_next && (
-                              <span className="relative inline-block">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (!attaccaTerm) return;
-                                    setOpenTerm((cur) =>
-                                      cur?.key === attaccaKey
-                                        ? null
-                                        : { key: attaccaKey, term: attaccaTerm }
-                                    );
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-300/70 dark:border-amber-700/60 text-[10px] uppercase tracking-wider font-semibold text-[#9a7432] dark:text-[#e5c27b] hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
-                                  title="Proceeds immediately into the next movement without pause"
-                                >
-                                  attacca →
-                                </button>
-                                {openTerm?.key === attaccaKey && attaccaTerm && (
-                                  <div
-                                    role="dialog"
-                                    aria-label="Music dictionary: Attacca"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="absolute left-0 top-full mt-2 z-50 w-72 rounded-xl bg-white dark:bg-[#1e1b17] border border-stone-200 dark:border-[#d4af6a]/30 shadow-2xl p-3.5 text-left"
-                                  >
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div>
-                                        <span className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6]">
-                                          {attaccaTerm.term}
-                                        </span>
-                                        <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                                          {attaccaTerm.language}
-                                          {attaccaTerm.pronunciation
-                                            ? ` · /${attaccaTerm.pronunciation}/`
-                                            : ""}
-                                        </p>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        onClick={() => setOpenTerm(null)}
-                                        className="text-stone-400 hover:text-stone-600 cursor-pointer"
-                                      >
-                                        <X className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                    <p className="mt-2 text-xs leading-relaxed text-stone-700 dark:text-stone-300">
-                                      {attaccaTerm.short_definition}
-                                    </p>
-                                    <div className="mt-2.5 pt-2 border-t border-stone-100 dark:border-stone-800 flex justify-end">
-                                      <Link
-                                        href={`/dictionary/${attaccaTerm.slug}`}
-                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
-                                      >
-                                        Full entry
-                                        <ArrowUpRight className="w-3 h-3" />
-                                      </Link>
-                                    </div>
-                                  </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          {/* Title + Tempo */}
+                          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                            <h3 className="text-sm sm:text-[15px] font-semibold text-stone-900 dark:text-[#f3efe6] leading-snug">
+                              {renderDictionaryText(
+                                item.displayTitle,
+                                `title-${m.id}`
+                              )}
+                            </h3>
+                            {showTempo && m.tempo_marking && (
+                              <span className="text-xs italic text-stone-500 dark:text-stone-400">
+                                {renderDictionaryText(
+                                  m.tempo_marking,
+                                  `tempo-${m.id}`
                                 )}
                               </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                    </div>
 
-                    {/* Right: Duration + Direct Listen + Clear Labeled Studio Actions */}
-                    <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 pl-12 md:pl-0 shrink-0">
-                      {dur && (
-                        <div className="flex items-baseline gap-1.5 mr-1 text-right">
-                          <span className="font-mono text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
-                            {dur}
-                          </span>
-                          {item.sharePct != null && (
-                            <span className="font-mono text-[10px] text-stone-400 dark:text-stone-500">
-                              {item.sharePct}%
-                            </span>
+                          {/* Scholarly Form / Character Note */}
+                          {m.notes && (
+                            <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
+                              {renderDictionaryText(m.notes, `note-${m.id}`)}
+                            </p>
+                          )}
+
+                          {/* Compact Musical Metadata Pills */}
+                          {hasMetaPills && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {m.key_signature && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-[11px] font-medium text-stone-700 dark:text-stone-300">
+                                  <Music2 className="w-2.5 h-2.5 text-[#9a7432] dark:text-[#d4af6a]" />
+                                  {m.key_signature}
+                                </span>
+                              )}
+                              {m.time_signature && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] font-medium text-stone-600 dark:text-stone-300">
+                                  {m.time_signature}
+                                </span>
+                              )}
+                              {m.metronome_marking && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-600 dark:text-stone-300">
+                                  {m.metronome_marking}
+                                </span>
+                              )}
+                              {m.measure_count && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                                  {m.measure_count} mm.
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
+                      </div>
 
-                      <div className="flex items-center gap-1.5 relative">
-                        {movFeedback?.movId === m.id && (
-                          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mr-1 whitespace-nowrap">
-                            {movFeedback.text}
-                          </span>
-                        )}
-
-                        {/* Direct Listen / Seek Button */}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleListenMovement(
-                              item.label,
-                              item.displayTitle,
-                              item.startSeconds
-                            )
-                          }
-                          title={
-                            hasYoutubeRecording
-                              ? `Jump inline player to ${item.label} (~${formatTimestamp(
-                                  item.startSeconds
-                                )})`
-                              : `Listen to ${item.label} ${item.displayTitle} on YouTube`
-                          }
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700/90 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors cursor-pointer"
-                        >
-                          <Play className="w-3 h-3 fill-current text-[#9a7432] dark:text-[#d4af6a]" />
-                          <span>Listen</span>
-                          {!hasYoutubeRecording && (
-                            <ExternalLink className="w-2.5 h-2.5 opacity-60" />
-                          )}
-                        </button>
-
-                        {user && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={actionBusyMovId === m.id}
-                              onClick={() => handleToggleMovementRepertoire(m)}
-                              title={
-                                isTracked
-                                  ? "Tracked in My Studio (click to remove)"
-                                  : "Track this movement in My Studio"
-                              }
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                                isTracked
-                                  ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
-                                  : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
-                              }`}
-                            >
-                              {isTracked ? (
-                                <BookmarkCheck className="w-3.5 h-3.5" />
-                              ) : (
-                                <BookmarkPlus className="w-3.5 h-3.5" />
-                              )}
-                              <span className="hidden sm:inline">
-                                {isTracked ? "Tracked" : "Track"}
+                      {/* Right: Duration + Direct Listen + Simple Like Button */}
+                      <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 pl-12 md:pl-0 shrink-0">
+                        {dur && (
+                          <div className="flex items-baseline gap-1.5 mr-1 text-right">
+                            <span className="font-mono text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
+                              {dur}
+                            </span>
+                            {item.sharePct != null && (
+                              <span className="font-mono text-[10px] text-stone-400 dark:text-stone-500">
+                                {item.sharePct}%
                               </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={actionBusyMovId === m.id}
-                              onClick={() =>
-                                setOpenProgramMovId((cur) =>
-                                  cur === m.id ? null : m.id
-                                )
-                              }
-                              title="Add this movement to a Recital Program"
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                                openProgramMovId === m.id
-                                  ? "bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-[#9a7432] dark:text-[#d4af6a]"
-                                  : "border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
-                              }`}
-                            >
-                              <ListPlus className="w-3.5 h-3.5" />
-                              <span className="hidden sm:inline">Program</span>
-                            </button>
-
-                            {openProgramMovId === m.id && (
-                              <div className="absolute right-0 top-full mt-1.5 w-60 bg-white dark:bg-[#1f1c18] rounded-xl border border-stone-200 dark:border-stone-700 shadow-xl z-40 p-2 space-y-1.5">
-                                <div className="flex items-center justify-between px-1 pb-1 border-b border-stone-100 dark:border-stone-800">
-                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                                    Add {item.label} {dur ? `(${dur})` : ""}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setOpenProgramMovId(null)}
-                                    className="text-stone-400 hover:text-stone-600 cursor-pointer"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                </div>
-                                {programs.length === 0 ? (
-                                  <div className="p-1.5 text-xs text-stone-500 dark:text-stone-400 space-y-1.5">
-                                    <p>No recital programs yet.</p>
-                                    <Link
-                                      href="/studio"
-                                      className="inline-block font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
-                                    >
-                                      Create one in My Studio →
-                                    </Link>
-                                  </div>
-                                ) : (
-                                  programs.map((prog) => (
-                                    <div
-                                      key={prog.id}
-                                      className="p-2 rounded-lg bg-[#faf8f4] dark:bg-[#141210] space-y-1.5"
-                                    >
-                                      <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
-                                        {prog.title}
-                                      </p>
-                                      <div className="flex gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleAddMovementToProgram(
-                                              m,
-                                              prog.id,
-                                              1
-                                            )
-                                          }
-                                          className="flex-1 py-1 text-[11px] font-medium rounded-md bg-white dark:bg-[#23201c] border border-stone-200 dark:border-stone-700 hover:border-[#d4af6a] cursor-pointer"
-                                        >
-                                          + Half I
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleAddMovementToProgram(
-                                              m,
-                                              prog.id,
-                                              2
-                                            )
-                                          }
-                                          className="flex-1 py-1 text-[11px] font-medium rounded-md bg-white dark:bg-[#23201c] border border-stone-200 dark:border-stone-700 hover:border-[#d4af6a] cursor-pointer"
-                                        >
-                                          + Half II
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))
-                                )}
-                              </div>
                             )}
-                          </>
+                          </div>
                         )}
+
+                        <div className="flex items-center gap-1.5">
+                          {movFeedback?.movId === m.id && (
+                            <span className="text-[11px] font-medium text-rose-600 dark:text-rose-300 mr-1 whitespace-nowrap">
+                              {movFeedback.text}
+                            </span>
+                          )}
+
+                          {/* Direct Listen / Seek Button */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleListenMovement(
+                                m.movement_number,
+                                item.label,
+                                item.displayTitle,
+                                item.startSeconds
+                              )
+                            }
+                            title={
+                              hasYoutubeRecording
+                                ? `Play from ${item.label} in inline player (uses exact recording chapters when available)`
+                                : `Listen to ${item.label} ${item.displayTitle} on YouTube`
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700/90 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3 h-3 fill-current text-[#9a7432] dark:text-[#d4af6a]" />
+                            <span>Listen</span>
+                            {!hasYoutubeRecording && (
+                              <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                            )}
+                          </button>
+
+                          {/* Simple Like Button (feeds personal cabinet & Program Builder suggestions) */}
+                          <button
+                            type="button"
+                            disabled={actionBusyMovId === m.id}
+                            onClick={() => handleToggleLikeMovement(m)}
+                            title={
+                              !user
+                                ? "Sign in to like movements & get recital suggestions in My Studio"
+                                : isLiked
+                                  ? "Liked — saved to your Studio (click to remove)"
+                                  : "Like this movement (saves to your Studio for program suggestions)"
+                            }
+                            aria-label={
+                              isLiked
+                                ? `Unlike ${item.label} ${item.displayTitle}`
+                                : `Like ${item.label} ${item.displayTitle}`
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                              isLiked
+                                ? "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/80 text-rose-600 dark:text-rose-300"
+                                : "border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:text-rose-600 dark:hover:text-rose-300 hover:border-rose-300 dark:hover:border-rose-800/80"
+                            }`}
+                          >
+                            <Heart
+                              className={`w-3.5 h-3.5 ${
+                                isLiked ? "fill-current" : ""
+                              }`}
+                            />
+                            <span className="hidden sm:inline">
+                              {isLiked ? "Liked" : "Like"}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
+
+                  {/* Aligned Attacca Seam Bridge directly beneath the Roman Numeral column */}
+                  {hasNextAttacca && (
+                    <div className="relative px-5 sm:px-6 flex items-center gap-3.5 bg-gradient-to-r from-[#d4af6a]/10 via-transparent to-transparent">
+                      {/* Exact w-9 column centered under the III. -> IV. medallions */}
+                      <div className="w-9 flex flex-col items-center shrink-0">
+                        <span className="w-px h-2 bg-[#9a7432]/60 dark:bg-[#d4af6a]/60" />
+                        <span className="w-2 h-2 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] ring-2 ring-white dark:ring-[#191714]" />
+                        <span className="w-px h-2 bg-[#9a7432]/60 dark:bg-[#d4af6a]/60" />
+                      </div>
+
+                      <div className="flex items-center gap-2.5 flex-1 min-w-0 py-0.5">
+                        <span className="relative inline-block">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!attaccaTerm) return;
+                              setOpenTerm((cur) =>
+                                cur?.key === attaccaKey
+                                  ? null
+                                  : { key: attaccaKey, term: attaccaTerm }
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/70 border border-amber-300/80 dark:border-[#d4af6a]/45 text-[10px] uppercase tracking-wider font-semibold text-[#9a7432] dark:text-[#e5c27b] hover:bg-amber-100/80 dark:hover:bg-amber-900/60 transition-colors cursor-pointer"
+                            title="Proceeds immediately into the next movement without pause"
+                          >
+                            attacca ↓
+                          </button>
+
+                          {openTerm?.key === attaccaKey && attaccaTerm && (
+                            <div
+                              role="dialog"
+                              aria-label="Music dictionary: Attacca"
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute left-0 top-full mt-2 z-50 w-72 rounded-xl bg-white dark:bg-[#1e1b17] border border-stone-200 dark:border-[#d4af6a]/30 shadow-2xl p-3.5 text-left"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <span className="font-serif font-bold text-sm text-stone-900 dark:text-[#f3efe6]">
+                                    {attaccaTerm.term}
+                                  </span>
+                                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                                    {attaccaTerm.language}
+                                    {attaccaTerm.pronunciation
+                                      ? ` · /${attaccaTerm.pronunciation}/`
+                                      : ""}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenTerm(null)}
+                                  className="text-stone-400 hover:text-stone-600 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <p className="mt-2 text-xs leading-relaxed text-stone-700 dark:text-stone-300">
+                                {attaccaTerm.short_definition}
+                              </p>
+                              <div className="mt-2.5 pt-2 border-t border-stone-100 dark:border-stone-800 flex justify-end">
+                                <Link
+                                  href={`/dictionary/${attaccaTerm.slug}`}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline"
+                                >
+                                  Full entry
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </Link>
+                              </div>
+                            </div>
+                          )}
+                        </span>
+
+                        <span className="text-[11px] text-stone-400 dark:text-stone-500 italic hidden sm:inline">
+                          Flows without pause into{" "}
+                          {enrichedMovements[item.idx + 1]?.label}
+                        </span>
+                        <span className="flex-1 border-t border-dashed border-[#d4af6a]/30" />
+                      </div>
+                    </div>
+                  )}
                 </li>
               );
             })}

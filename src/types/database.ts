@@ -1476,6 +1476,7 @@ export type Database = {
           id: number;
           is_reference: boolean;
           label: string | null;
+          movement_timestamps: Json | null;
           notes: string | null;
           orchestra_or_ensemble: string | null;
           performers_text: string;
@@ -1492,6 +1493,7 @@ export type Database = {
           id?: never;
           is_reference?: boolean;
           label?: string | null;
+          movement_timestamps?: Json | null;
           notes?: string | null;
           orchestra_or_ensemble?: string | null;
           performers_text: string;
@@ -1508,6 +1510,7 @@ export type Database = {
           id?: never;
           is_reference?: boolean;
           label?: string | null;
+          movement_timestamps?: Json | null;
           notes?: string | null;
           orchestra_or_ensemble?: string | null;
           performers_text?: string;

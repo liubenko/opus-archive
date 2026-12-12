@@ -40,6 +40,7 @@ interface WorkListeningPanelProps {
 
 interface ActivePlayerTarget {
   id: string; // "work-default" or `rec-${id}`
+  recordingId?: number;
   label: string;
   subtitle?: string | null;
   youtubeUrl?: string | null;
@@ -49,13 +50,28 @@ interface ActivePlayerTarget {
   autoPlay?: boolean;
   startSeconds?: number;
   movementHint?: string | null;
+  movementNumber?: number;
+  movementLabelTitle?: string;
+  isExactTimestamp?: boolean;
 }
 
 export interface OpusListenMovementDetail {
   workId: number;
+  movementNumber: number;
   label: string;
   title: string;
   startSeconds: number;
+}
+
+function parseMovementTimestamps(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+      out[k] = Math.floor(v);
+    }
+  }
+  return out;
 }
 
 interface ItunesCandidate {
@@ -122,7 +138,11 @@ export function WorkListeningPanel({
     null
   );
   const [isPlaying, setIsPlaying] = useState(false);
+  const [pinningTs, setPinningTs] = useState(false);
+  const [pinnedFeedback, setPinnedFeedback] = useState<string | null>(null);
+  const [syncingChaptersId, setSyncingChaptersId] = useState<number | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const ytCurrentTimeRef = useRef<number>(0);
   const sectionRef = useRef<HTMLElement | null>(null);
   const activePlayerRef = useRef<ActivePlayerTarget | null>(null);
   const recordingsRef = useRef<WorkRecording[]>(initialRecordings);
@@ -147,6 +167,109 @@ export function WorkListeningPanel({
     );
   };
 
+  const nudgeYtPlayback = (deltaSec: number) => {
+    const base = ytCurrentTimeRef.current || activePlayerRef.current?.startSeconds || 0;
+    const nextSec = Math.max(0, Math.round(base + deltaSec));
+    ytCurrentTimeRef.current = nextSec;
+    sendYtCommand("seekTo", [nextSec, true]);
+    sendYtCommand("playVideo");
+    setIsPlaying(true);
+    setActivePlayer((prev) => {
+      if (!prev) return prev;
+      const ts = formatRecordingDuration(nextSec) || "0:00";
+      return {
+        ...prev,
+        movementHint: prev.movementLabelTitle
+          ? `${prev.movementLabelTitle} · ${ts}`
+          : `Playback at ${ts}`,
+      };
+    });
+  };
+
+  const handlePinCurrentTimestamp = async () => {
+    const cur = activePlayerRef.current;
+    if (!isAdmin || !cur?.recordingId || !cur.movementNumber) return;
+    const rec = recordingsRef.current.find((r) => r.id === cur.recordingId);
+    if (!rec) return;
+    const pinnedSec = Math.max(
+      0,
+      Math.round(ytCurrentTimeRef.current || cur.startSeconds || 0)
+    );
+    setPinningTs(true);
+    try {
+      const existing = parseMovementTimestamps(rec.movement_timestamps);
+      const updatedMap = { ...existing, [String(cur.movementNumber)]: pinnedSec };
+      const { error } = await supabase
+        .from("work_recordings")
+        .update({ movement_timestamps: updatedMap })
+        .eq("id", rec.id);
+      if (!error) {
+        setRecordings((prev) =>
+          prev.map((r) =>
+            r.id === rec.id ? { ...r, movement_timestamps: updatedMap } : r
+          )
+        );
+        const ts = formatRecordingDuration(pinnedSec) || "0:00";
+        setActivePlayer((prev) =>
+          prev
+            ? {
+                ...prev,
+                isExactTimestamp: true,
+                movementHint: prev.movementLabelTitle
+                  ? `${prev.movementLabelTitle} · ${ts}`
+                  : prev.movementHint,
+              }
+            : prev
+        );
+        setPinnedFeedback(`Saved ${ts}`);
+        setTimeout(() => setPinnedFeedback(null), 2400);
+      }
+    } finally {
+      setPinningTs(false);
+    }
+  };
+
+  const handleSyncRecordingChapters = async (rec: WorkRecording) => {
+    if (!rec.youtube_url) return;
+    setSyncingChaptersId(rec.id);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const res = await fetch("/api/v1/recordings/chapters", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          youtubeUrl: rec.youtube_url,
+          recordingId: rec.id,
+        }),
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        movement_timestamps?: Record<string, number>;
+      };
+      if (
+        json.movement_timestamps &&
+        Object.keys(json.movement_timestamps).length >= 2
+      ) {
+        setRecordings((prev) =>
+          prev.map((r) =>
+            r.id === rec.id
+              ? { ...r, movement_timestamps: json.movement_timestamps! }
+              : r
+          )
+        );
+      }
+    } finally {
+      setSyncingChaptersId(null);
+    }
+  };
+
   // Listen for direct movement jump events dispatched by WorkMovementsSection
   useEffect(() => {
     function onListenMovement(e: Event) {
@@ -155,9 +278,9 @@ export function WorkListeningPanel({
 
       sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
 
-      const startSec = Math.max(0, Math.round(detail.startSeconds || 0));
-      const tsLabel = startSec > 0 ? formatRecordingDuration(startSec) : "0:00";
-      const hint = `${detail.label} ${detail.title}${tsLabel ? ` · ~${tsLabel}` : ""}`;
+      const estimatedSec = Math.max(0, Math.round(detail.startSeconds || 0));
+      const movKey = String(detail.movementNumber);
+      const labelTitle = `${detail.label} ${detail.title}`.trim();
 
       const current = activePlayerRef.current;
       if (
@@ -165,21 +288,57 @@ export function WorkListeningPanel({
         current.platform === "youtube" &&
         extractYouTubeId(current.youtubeUrl)
       ) {
-        sendYtCommand("seekTo", [startSec, true]);
+        const activeRec = current.recordingId
+          ? recordingsRef.current.find((r) => r.id === current.recordingId)
+          : undefined;
+        const tsMap = parseMovementTimestamps(activeRec?.movement_timestamps);
+        const hasExact = typeof tsMap[movKey] === "number";
+        const jumpSec = hasExact ? tsMap[movKey] : estimatedSec;
+        const tsLabel = formatRecordingDuration(jumpSec) || "0:00";
+        const hint = hasExact
+          ? `${labelTitle} · ${tsLabel}`
+          : `${labelTitle} · ~${tsLabel} est.`;
+
+        ytCurrentTimeRef.current = jumpSec;
+        sendYtCommand("seekTo", [jumpSec, true]);
         sendYtCommand("playVideo");
         setActivePlayer((prev) =>
-          prev ? { ...prev, movementHint: hint } : prev
+          prev
+            ? {
+                ...prev,
+                movementHint: hint,
+                movementNumber: detail.movementNumber,
+                movementLabelTitle: labelTitle,
+                isExactTimestamp: hasExact,
+              }
+            : prev
         );
         setIsPlaying(true);
         return;
       }
 
-      const ytRec = recordingsRef.current.find((r) =>
-        Boolean(extractYouTubeId(r.youtube_url))
-      );
+      // Prefer a YouTube recording that already has exact chapter timestamps for this movement
+      const ytRec =
+        recordingsRef.current.find((r) => {
+          if (!extractYouTubeId(r.youtube_url)) return false;
+          const map = parseMovementTimestamps(r.movement_timestamps);
+          return typeof map[movKey] === "number";
+        }) ??
+        recordingsRef.current.find((r) => Boolean(extractYouTubeId(r.youtube_url)));
+
       if (ytRec) {
+        const tsMap = parseMovementTimestamps(ytRec.movement_timestamps);
+        const hasExact = typeof tsMap[movKey] === "number";
+        const jumpSec = hasExact ? tsMap[movKey] : estimatedSec;
+        const tsLabel = formatRecordingDuration(jumpSec) || "0:00";
+        const hint = hasExact
+          ? `${labelTitle} · ${tsLabel}`
+          : `${labelTitle} · ~${tsLabel} est.`;
+
+        ytCurrentTimeRef.current = jumpSec;
         setActivePlayer({
           id: `rec-${ytRec.id}`,
+          recordingId: ytRec.id,
           label: ytRec.performers_text,
           subtitle: [
             ytRec.conductor ? `cond. ${ytRec.conductor}` : null,
@@ -193,14 +352,19 @@ export function WorkListeningPanel({
           spotifyUrl: ytRec.spotify_url,
           platform: "youtube",
           autoPlay: true,
-          startSeconds: startSec,
+          startSeconds: jumpSec,
           movementHint: hint,
+          movementNumber: detail.movementNumber,
+          movementLabelTitle: labelTitle,
+          isExactTimestamp: hasExact,
         });
         setIsPlaying(true);
         return;
       }
 
       if (extractYouTubeId(youtubeUrl)) {
+        const tsLabel = formatRecordingDuration(estimatedSec) || "0:00";
+        ytCurrentTimeRef.current = estimatedSec;
         setActivePlayer({
           id: "work-default",
           label: `${title} — Curated Reference`,
@@ -210,8 +374,11 @@ export function WorkListeningPanel({
           spotifyUrl,
           platform: "youtube",
           autoPlay: true,
-          startSeconds: startSec,
-          movementHint: hint,
+          startSeconds: estimatedSec,
+          movementHint: `${labelTitle} · ~${tsLabel} est.`,
+          movementNumber: detail.movementNumber,
+          movementLabelTitle: labelTitle,
+          isExactTimestamp: false,
         });
         setIsPlaying(true);
       }
@@ -234,14 +401,15 @@ export function WorkListeningPanel({
       }
       try {
         const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
-        if (
-          data &&
-          data.event === "infoDelivery" &&
-          typeof data.info?.playerState === "number"
-        ) {
-          const st = data.info.playerState;
-          if (st === 1 || st === 3) setIsPlaying(true);
-          else if (st === 2 || st === 0 || st === -1) setIsPlaying(false);
+        if (data && data.event === "infoDelivery" && data.info) {
+          if (typeof data.info.playerState === "number") {
+            const st = data.info.playerState;
+            if (st === 1 || st === 3) setIsPlaying(true);
+            else if (st === 2 || st === 0 || st === -1) setIsPlaying(false);
+          }
+          if (typeof data.info.currentTime === "number") {
+            ytCurrentTimeRef.current = data.info.currentTime;
+          }
         }
       } catch {
         // Ignore non-JSON postMessage payloads
@@ -381,6 +549,33 @@ export function WorkListeningPanel({
       const yearNum = recForm.recording_year.trim()
         ? parseInt(recForm.recording_year.trim(), 10)
         : null;
+      const ytUrlTrimmed = recForm.youtube_url.trim() || null;
+
+      // Auto-parse YouTube chapter timestamps if a YouTube URL was provided
+      let parsedChapters: Record<string, number> | null = null;
+      if (ytUrlTrimmed && extractYouTubeId(ytUrlTrimmed)) {
+        try {
+          const chRes = await fetch("/api/v1/recordings/chapters", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ youtubeUrl: ytUrlTrimmed }),
+          });
+          if (chRes.ok) {
+            const chJson = (await chRes.json()) as {
+              movement_timestamps?: Record<string, number>;
+            };
+            if (
+              chJson.movement_timestamps &&
+              Object.keys(chJson.movement_timestamps).length >= 2
+            ) {
+              parsedChapters = chJson.movement_timestamps;
+            }
+          }
+        } catch {
+          // ignore chapter lookup error
+        }
+      }
+
       const { data, error } = await supabase
         .from("work_recordings")
         .insert({
@@ -392,10 +587,11 @@ export function WorkListeningPanel({
           label: recForm.label.trim() || null,
           duration_seconds: parseDurationInputToSec(recForm.duration_mmss),
           is_reference: recForm.is_reference,
-          youtube_url: recForm.youtube_url.trim() || null,
+          youtube_url: ytUrlTrimmed,
           spotify_url: recForm.spotify_url.trim() || null,
           apple_music_url: recForm.apple_music_url.trim() || null,
           notes: recForm.notes.trim() || null,
+          movement_timestamps: parsedChapters,
         })
         .select("*")
         .single();
@@ -476,8 +672,10 @@ export function WorkListeningPanel({
       return;
     }
 
+    ytCurrentTimeRef.current = 0;
     setActivePlayer({
       id: targetId,
+      recordingId: rec.id,
       label: rec.performers_text,
       subtitle: [
         rec.conductor ? `cond. ${rec.conductor}` : null,
@@ -594,10 +792,54 @@ export function WorkListeningPanel({
                 </p>
               )}
               {activePlayer.movementHint && (
-                <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-[10px] font-medium text-[#e5c27b]">
-                  <Play className="w-2.5 h-2.5 fill-current" />
-                  {activePlayer.movementHint}
-                </span>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                      activePlayer.isExactTimestamp
+                        ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
+                        : "bg-amber-500/15 border-amber-400/30 text-[#e5c27b]"
+                    }`}
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                    {activePlayer.movementHint}
+                  </span>
+
+                  {activePlayer.platform === "youtube" && activeYtId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => nudgeYtPlayback(-15)}
+                        className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
+                        title="Nudge back 15 seconds"
+                      >
+                        -15s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => nudgeYtPlayback(15)}
+                        className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-[10px] font-mono text-stone-300 hover:text-white cursor-pointer transition-colors"
+                        title="Nudge forward 15 seconds"
+                      >
+                        +15s
+                      </button>
+                      {isAdmin &&
+                        activePlayer.recordingId &&
+                        activePlayer.movementNumber && (
+                          <button
+                            type="button"
+                            disabled={pinningTs}
+                            onClick={handlePinCurrentTimestamp}
+                            className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[10px] font-semibold text-[#e5c27b] cursor-pointer transition-colors disabled:opacity-50"
+                            title="Save current playback timestamp as exact start for this movement"
+                          >
+                            {pinningTs
+                              ? "Saving..."
+                              : pinnedFeedback || "Pin exact start"}
+                          </button>
+                        )}
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
@@ -916,6 +1158,28 @@ export function WorkListeningPanel({
                             <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/70">
                               Reference
                             </span>
+                          )}
+                          {Object.keys(
+                            parseMovementTimestamps(rec.movement_timestamps)
+                          ).length >= 2 ? (
+                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60">
+                              Exact Chapters
+                            </span>
+                          ) : (
+                            isAdmin &&
+                            hasYt && (
+                              <button
+                                type="button"
+                                disabled={syncingChaptersId === rec.id}
+                                onClick={() => handleSyncRecordingChapters(rec)}
+                                className="text-[10px] font-medium px-2 py-0.5 rounded-full border border-stone-200 dark:border-stone-700 text-stone-500 dark:text-stone-400 hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] cursor-pointer transition-colors"
+                                title="Parse exact movement timestamps from YouTube chapters"
+                              >
+                                {syncingChaptersId === rec.id
+                                  ? "Syncing..."
+                                  : "Sync Chapters"}
+                              </button>
+                            )
                           )}
                         </div>
                         <p className="text-xs text-stone-500 dark:text-stone-400">
