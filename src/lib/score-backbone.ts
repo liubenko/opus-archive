@@ -152,6 +152,8 @@ export interface ParsedImslpFile {
   editionYear: number | null;
   copyright: string | null;
   imageType: string | null;
+  thumbUrl?: string | null;
+  fileSizeBytes?: number | null;
 }
 
 export interface ParsedImslpBlock {
@@ -168,12 +170,14 @@ export interface ParsedImslpBlock {
   fileName: string | null;
   imslpId: string | null;
   url: string;
+  thumbUrl?: string | null;
+  fileSizeBytes?: number | null;
   partCount: number;
   files: ParsedImslpFile[];
 }
 
 function cleanWikiValue(raw: string): string {
-  return raw
+  let out = raw
     .replace(/\{\{flat\}\}/gi, "♭")
     .replace(/\{\{sharp\}\}/gi, "♯")
     .replace(/\{\{natural\}\}/gi, "♮")
@@ -182,11 +186,15 @@ function cleanWikiValue(raw: string): string {
       /\{\{(?:LinkEd|LinkCopy|LinkArr|LinkName)\|([^|}]*)\|([^|}]*)[^}]*\}\}/gi,
       (_m, first, last) => `${first} ${last}`.trim()
     )
-    .replace(
-      /\{\{P\|([^|}]*)\|([^|}]*)\|([^|}]*)\|([^|}]*)\|([^|}]*)[^}]*\}\}/gi,
-      (_m, pub, _a, loc, _b, yr) =>
-        [pub, loc, yr].filter((s) => s && s.trim()).join(", ")
-    )
+    .replace(/\{\{P\|([^}]+)\}\}/gi, (_m, inner: string) => {
+      const f = inner.split("|").map((s) => s.trim());
+      const pub = f[0] || "";
+      const loc = f[2] || "";
+      const yrSrc = f[3] || f[4] || "";
+      const yrMatch = yrSrc.match(/\b(1[6-9]\d{2}|20[0-2]\d)\b/);
+      const yr = yrMatch ? yrMatch[1] : "";
+      return [pub, loc, yr].filter(Boolean).join(", ");
+    })
     .replace(
       /\{\{BachComplete\|[^|}]*\|(\d{4})[^}]*\}\}/gi,
       "Bach-Gesellschaft Ausgabe ($1)"
@@ -195,10 +203,21 @@ function cleanWikiValue(raw: string): string {
     .replace(/\[mailto:[^\]]+\]/gi, " ")
     .replace(/\[https?:\/\/[^\s\]]+\s+([^\]]+)\]/gi, "$1")
     .replace(/<[^>]+>/g, " ")
-    .replace(/\{\{[^}]+\}\}/g, " ")
-    .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
+    .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1");
+
+  // Iteratively strip any remaining nested {{...}} templates
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(/\{\{[^{}]*\}\}/g, " ");
+    if (next === out) break;
+    out = next;
+  }
+
+  return out
     .replace(/'''?/g, "")
+    .replace(/\{\{|\}\}|\[\[|\]\]/g, " ")
+    .replace(/\|+/g, " ")
     .replace(/\s+/g, " ")
+    .replace(/[:;,\-\s]+$/g, "")
     .trim();
 }
 
@@ -218,7 +237,7 @@ function extractPlateAndYear(rawPublisher: string | null): {
     const yrCandidate = fields[4] || fields[3] || "";
     const yrMatch = yrCandidate.match(/\b(1[6-9]\d{2}|20[0-2]\d)\b/);
     if (yrMatch) editionYear = Number(yrMatch[1]);
-    const plateCandidate = fields[6] || fields[5] || "";
+    const plateCandidate = cleanWikiValue(fields[6] || fields[5] || "");
     if (plateCandidate && !/^(?:1[6-9]\d{2}|20[0-2]\d)$/.test(plateCandidate)) {
       plateNumber = plateCandidate.slice(0, 60);
     }
@@ -226,7 +245,10 @@ function extractPlateAndYear(rawPublisher: string | null): {
     const yrMatch = rawPublisher.match(/\b(1[6-9]\d{2}|20[0-2]\d)\b/);
     if (yrMatch) editionYear = Number(yrMatch[1]);
     const plMatch = rawPublisher.match(/\bPlate\s+([A-Za-z0-9.\-/\s]{2,32})/i);
-    if (plMatch) plateNumber = plMatch[1].trim();
+    if (plMatch) {
+      const cleaned = cleanWikiValue(plMatch[1]);
+      if (cleaned) plateNumber = cleaned.slice(0, 60);
+    }
   }
 
   return { plateNumber, editionYear };
@@ -498,7 +520,89 @@ export function parseImslpWikitext(
   return { blocks, allFiles };
 }
 
-export async function fetchAndParseImslpCatalog(imslpUrl: string): Promise<{
+/**
+ * Batch-fetches official IMSLP first-page PNG thumbnail URLs (`cdn.imslp.org/images/thumb/...`)
+ * via MediaWiki's public `imageinfo` API (up to 45 files per call, no PDF download needed).
+ */
+export async function fetchImslpThumbnails(
+  fileNames: string[],
+  width = 380
+): Promise<Map<string, { thumbUrl: string | null; fileSizeBytes: number | null }>> {
+  const result = new Map<string, { thumbUrl: string | null; fileSizeBytes: number | null }>();
+  const unique = Array.from(
+    new Set(fileNames.map((f) => f.trim()).filter(Boolean))
+  ).slice(0, 90);
+  if (unique.length === 0) return result;
+
+  const normalizeKey = (raw: string) =>
+    raw
+      .replace(/^File:/i, "")
+      .replace(/_/g, " ")
+      .trim()
+      .toLowerCase();
+
+  for (let start = 0; start < unique.length; start += 45) {
+    const batch = unique.slice(start, start + 45);
+    const titles = batch
+      .map((f) => `File:${f.replace(/^File:/i, "").replace(/ /g, "_")}`)
+      .join("|");
+
+    try {
+      const url = new URL("https://imslp.org/api.php");
+      url.searchParams.set("action", "query");
+      url.searchParams.set("prop", "imageinfo");
+      url.searchParams.set("iiprop", "url|size");
+      url.searchParams.set("iiurlwidth", String(width));
+      url.searchParams.set("format", "json");
+      url.searchParams.set("titles", titles);
+
+      const res = await fetch(url.toString(), {
+        headers: {
+          "User-Agent":
+            "OpusArchive/1.0 (https://opus-archive.mykolaliubenko.workers.dev; classical music catalog)",
+        },
+      });
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as {
+        query?: {
+          pages?: Record<
+            string,
+            {
+              title?: string;
+              imageinfo?: Array<{
+                thumburl?: string;
+                size?: number;
+              }>;
+            }
+          >;
+        };
+      };
+
+      const pages = data.query?.pages ? Object.values(data.query.pages) : [];
+      for (const page of pages) {
+        if (!page.title) continue;
+        const info = page.imageinfo?.[0];
+        if (!info) continue;
+        let thumbUrl: string | null = info.thumburl ?? null;
+        if (thumbUrl && thumbUrl.startsWith("//")) {
+          thumbUrl = `https:${thumbUrl}`;
+        }
+        const fileSizeBytes = typeof info.size === "number" ? info.size : null;
+        result.set(normalizeKey(page.title), { thumbUrl, fileSizeBytes });
+      }
+    } catch {
+      // Non-fatal: editions still render cleanly without thumbnails
+    }
+  }
+
+  return result;
+}
+
+export async function fetchAndParseImslpCatalog(
+  imslpUrl: string,
+  options?: { includeThumbnails?: boolean }
+): Promise<{
   pageTitle: string;
   blocks: ParsedImslpBlock[];
   allFiles: ParsedImslpFile[];
@@ -543,6 +647,32 @@ export async function fetchAndParseImslpCatalog(imslpUrl: string): Promise<{
   }
 
   const { blocks, allFiles } = parseImslpWikitext(wikitext, imslpUrl);
+
+  if (options?.includeThumbnails !== false && blocks.length > 0) {
+    const primaryNames = blocks
+      .map((b) => b.fileName)
+      .filter((f): f is string => Boolean(f));
+    const thumbMap = await fetchImslpThumbnails(primaryNames, 380);
+    const norm = (s: string) => s.replace(/^File:/i, "").replace(/_/g, " ").trim().toLowerCase();
+
+    for (const block of blocks) {
+      if (block.fileName) {
+        const hit = thumbMap.get(norm(block.fileName));
+        if (hit) {
+          block.thumbUrl = hit.thumbUrl;
+          block.fileSizeBytes = hit.fileSizeBytes;
+        }
+      }
+      for (const f of block.files) {
+        const hit = thumbMap.get(norm(f.fileName));
+        if (hit) {
+          f.thumbUrl = hit.thumbUrl;
+          f.fileSizeBytes = hit.fileSizeBytes;
+        }
+      }
+    }
+  }
+
   return { pageTitle, blocks, allFiles };
 }
 

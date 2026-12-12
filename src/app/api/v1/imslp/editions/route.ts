@@ -1,6 +1,7 @@
 import { apiError, apiJson, apiOptions } from "@/lib/api";
 import {
   fetchAndParseImslpCatalog,
+  fetchImslpThumbnails,
   type ParsedImslpBlock,
   type ParsedImslpFile,
 } from "@/lib/score-backbone";
@@ -20,15 +21,46 @@ export interface ImslpEdition {
   plateNumber: string | null;
   editionYear: number | null;
   copyright: string | null;
+  imageType: string | null;
   fileName: string | null;
   imslpId: string | null;
   url: string;
+  thumbUrl: string | null;
+  fileSizeBytes: number | null;
   partCount: number;
   files: ParsedImslpFile[];
 }
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
+
+  // Lazy single/multi-part first-page PNG thumbnail lookup (e.g. when hovering a part inside a 23-part set!)
+  const thumbFile = searchParams.get("thumb_file")?.trim();
+  if (thumbFile) {
+    const names = thumbFile
+      .split("|")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 30);
+    const map = await fetchImslpThumbnails(names, 420);
+    const norm = (s: string) => s.replace(/^File:/i, "").replace(/_/g, " ").trim().toLowerCase();
+    const thumbnails: Record<string, { thumbUrl: string | null; fileSizeBytes: number | null }> = {};
+    for (const n of names) {
+      const hit = map.get(norm(n));
+      if (hit) thumbnails[n] = hit;
+    }
+    const first = names[0] ? thumbnails[names[0]] ?? null : null;
+    return apiJson(
+      {
+        file: names[0] ?? null,
+        thumbUrl: first?.thumbUrl ?? null,
+        fileSizeBytes: first?.fileSizeBytes ?? null,
+        thumbnails,
+      },
+      { cacheSeconds: 86400 }
+    );
+  }
+
   const imslpUrl = searchParams.get("url")?.trim();
 
   if (!imslpUrl || !imslpUrl.startsWith("https://imslp.org/wiki/")) {
@@ -36,7 +68,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const { pageTitle, blocks, allFiles } = await fetchAndParseImslpCatalog(imslpUrl);
+    const { pageTitle, blocks, allFiles } = await fetchAndParseImslpCatalog(imslpUrl, {
+      includeThumbnails: true,
+    });
 
     const editions: ImslpEdition[] = blocks.map((b: ParsedImslpBlock) => ({
       description: b.description,
@@ -47,9 +81,12 @@ export async function GET(request: Request) {
       plateNumber: b.plateNumber,
       editionYear: b.editionYear,
       copyright: b.copyright,
+      imageType: b.imageType,
       fileName: b.fileName,
       imslpId: b.imslpId,
       url: b.url,
+      thumbUrl: b.thumbUrl ?? null,
+      fileSizeBytes: b.fileSizeBytes ?? null,
       partCount: b.partCount,
       files: b.files,
     }));

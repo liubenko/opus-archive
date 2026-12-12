@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileMusic,
   ExternalLink,
@@ -20,10 +20,25 @@ import {
   Sparkles,
   ThumbsUp,
   Eye,
+  Search,
+  HardDrive,
+  SlidersHorizontal,
+  Trash2,
+  ArrowUpDown,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { ScoreFile, ScoreLayer } from "@/types/database";
-import { ScorePdfPreviewModal } from "@/components/ScorePdfPreviewModal";
+import {
+  ScorePdfPreviewModal,
+  type TargetPartPreviewContext,
+} from "@/components/ScorePdfPreviewModal";
+import {
+  deleteLocalVaultEntry,
+  findCachedPdfInLocalVault,
+  listLocalVaultEntries,
+  savePdfToLocalVault,
+  type LocalVaultSummary,
+} from "@/lib/pdf-local-vault";
 
 interface ParsedImslpFile {
   blockIndex: number;
@@ -40,6 +55,9 @@ interface ParsedImslpFile {
   plateNumber: string | null;
   editionYear: number | null;
   copyright: string | null;
+  imageType?: string | null;
+  thumbUrl?: string | null;
+  fileSizeBytes?: number | null;
 }
 
 interface ImslpEdition {
@@ -51,9 +69,12 @@ interface ImslpEdition {
   plateNumber?: string | null;
   editionYear?: number | null;
   copyright: string | null;
+  imageType?: string | null;
   fileName: string | null;
   imslpId: string | null;
   url: string;
+  thumbUrl?: string | null;
+  fileSizeBytes?: number | null;
   partCount?: number;
   files?: ParsedImslpFile[];
 }
@@ -87,8 +108,12 @@ interface ScoreEditionBundle {
   author_name: string;
   instrument: string | null;
   upvotes: number;
+  score_file_id?: number;
   score_files?: {
+    id?: number;
     imslp_file_id: string | null;
+    imslp_filename?: string | null;
+    imslp_page_url?: string | null;
     part_name: string | null;
     publisher: string | null;
   } | null;
@@ -115,6 +140,20 @@ interface LocalMatchSummary {
   layerCount: number;
 }
 
+interface HoverPreviewState {
+  title: string;
+  subtitle: string;
+  fileName: string | null;
+  thumbUrl: string | null;
+  fileSizeBytes?: number | null;
+  loading?: boolean;
+  x: number;
+  y: number;
+}
+
+type SortMode = "smart" | "likes" | "imslp" | "newest" | "oldest";
+type CategoryGroupKey = "full_score" | "part" | "arrangement";
+
 interface WorkImslpEditionsProps {
   workId: number;
   workTitle?: string | null;
@@ -124,44 +163,132 @@ interface WorkImslpEditionsProps {
 
 const LAYER_TYPE_META: Record<
   string,
-  { label: string; badgeClass: string }
+  { label: string; badgeClass: string; dotColor: string }
 > = {
   bowings: {
     label: "Bowings",
     badgeClass:
       "bg-rose-50 dark:bg-rose-950/50 border-rose-200/80 dark:border-rose-900/70 text-rose-700 dark:text-rose-300",
+    dotColor: "#b91c1c",
   },
   fingerings: {
     label: "Fingerings",
     badgeClass:
       "bg-sky-50 dark:bg-sky-950/50 border-sky-200/80 dark:border-sky-900/70 text-sky-700 dark:text-sky-300",
+    dotColor: "#1d4ed8",
   },
   dynamics: {
     label: "Dynamics",
     badgeClass:
       "bg-violet-50 dark:bg-violet-950/50 border-violet-200/80 dark:border-violet-900/70 text-violet-700 dark:text-violet-300",
+    dotColor: "#7c3aed",
   },
   cuts: {
     label: "Cuts & Form",
     badgeClass:
       "bg-amber-50 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-900/70 text-amber-800 dark:text-amber-300",
+    dotColor: "#b45309",
   },
   analysis: {
     label: "Analysis",
     badgeClass:
       "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-900/70 text-emerald-700 dark:text-emerald-300",
+    dotColor: "#047857",
   },
   freehand: {
     label: "Freehand Ink",
     badgeClass:
       "bg-stone-100 dark:bg-stone-800/80 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300",
+    dotColor: "#57534e",
   },
   mixed: {
     label: "Full Edition",
     badgeClass:
       "bg-amber-50 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-900/70 text-[#8a6526] dark:text-[#e3c27d]",
+    dotColor: "#9a7432",
   },
 };
+
+const INSTRUMENT_LABELS: Record<string, string> = {
+  full_score: "Full Score",
+  violin: "Violin",
+  viola: "Viola",
+  cello: "Cello",
+  double_bass: "Double Bass",
+  piano: "Piano",
+  flute: "Flute",
+  oboe: "Oboe",
+  clarinet: "Clarinet",
+  bassoon: "Bassoon",
+  horn: "Horn",
+  trumpet: "Trumpet",
+  trombone: "Trombone",
+  tuba: "Tuba",
+  percussion: "Timpani / Perc.",
+  harp: "Harp",
+  organ: "Organ",
+  guitar: "Guitar",
+  voice: "Voice / Choir",
+  other: "Other",
+};
+
+const INSTRUMENT_ORDER = [
+  "cello",
+  "violin",
+  "viola",
+  "double_bass",
+  "piano",
+  "flute",
+  "oboe",
+  "clarinet",
+  "bassoon",
+  "horn",
+  "trumpet",
+  "trombone",
+  "tuba",
+  "percussion",
+  "harp",
+  "voice",
+  "organ",
+  "guitar",
+  "full_score",
+];
+
+function stripFilenamePrefix(name: string | null | undefined): string {
+  if (!name) return "";
+  return name
+    .trim()
+    .replace(/^IMSLP\d+-/i, "")
+    .replace(/_/g, " ")
+    .toLowerCase();
+}
+
+function formatFileSize(bytes?: number | null): string | null {
+  if (!bytes || bytes <= 0) return null;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function computePublisherQualityScore(ed: ImslpEdition): number {
+  const hay = `${ed.publisher || ""} ${ed.editor || ""} ${ed.description || ""}`.toLowerCase();
+  let score = 0;
+  if (/\bbärenreiter|barenreiter|henle\b/.test(hay)) score += 45;
+  else if (/\bbreitkopf\b/.test(hay)) score += 38;
+  else if (/\bpeters|schott|boosey|eulenburg|universal|durand|ricordi|norton\b/.test(hay)) score += 30;
+  else if (/\bkalmus|dover|litolff|richault\b/.test(hay)) score += 18;
+
+  if (/\burtext|critical|del mar|clive brown|new edition|neue ausgabe\b/.test(hay)) score += 16;
+  if (/\bmanuscript|autograph\b/.test(hay)) score += 6;
+  if (/\bcomplete\b/.test(hay)) score += 5;
+  return score;
+}
+
+function getEditionCategory(ed: ImslpEdition): CategoryGroupKey {
+  const k = ed.scoreKind || "other";
+  if (k === "full_score" || k === "study_score") return "full_score";
+  if (k === "part") return "part";
+  return "arrangement";
+}
 
 async function computeFileSha256Hex(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
@@ -188,21 +315,40 @@ export function WorkImslpEditions({
   const [voteCounts, setVoteCounts] = useState<Record<string, number>>({});
   const [myVotes, setMyVotes] = useState<Set<string>>(new Set());
 
-  const [activeTab, setActiveTab] = useState<"layers" | "imslp">("imslp");
-  const [kindFilter, setKindFilter] = useState<"all" | "full_score" | "part" | "other">("all");
-  const [expandedBlocks, setExpandedBlocks] = useState<Set<number>>(new Set());
+  // Unified UX Filters, Sorting & Collapsible Category State
+  const [instrumentFilter, setInstrumentFilter] = useState<string>("all");
+  const [sortMode, setSortMode] = useState<SortMode>("smart");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<CategoryGroupKey>>(
+    () => new Set<CategoryGroupKey>(["arrangement"])
+  );
+  const [expandedCategories, setExpandedCategories] = useState<Set<CategoryGroupKey>>(new Set());
+  const [expandedBlocks, setExpandedBlocks] = useState<Set<string>>(new Set());
+  const [expandedInlineLayers, setExpandedInlineLayers] = useState<Set<string>>(new Set());
+
+  // Local IndexedDB PDF Vault summaries
+  const [vaultEntries, setVaultEntries] = useState<LocalVaultSummary[]>([]);
+
+  // Hover First-Page PNG Preview + Lazy Part Thumbnail Cache
+  const [partThumbCache, setPartThumbCache] = useState<
+    Record<string, { thumbUrl: string | null; fileSizeBytes: number | null }>
+  >({});
+  const pendingThumbFetches = useRef<Set<string>>(new Set());
+  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+
+  // Misc actions & modals
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [indexingParts, setIndexingParts] = useState(false);
 
-  // Client-side local PDF matcher & live overlay preview modal
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [matchingPdf, setMatchingPdf] = useState(false);
   const [localMatch, setLocalMatch] = useState<LocalMatchSummary | null>(null);
   const [selectedLocalPdf, setSelectedLocalPdf] = useState<File | null>(null);
+  const [targetPartContext, setTargetPartContext] = useState<TargetPartPreviewContext | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
 
-  // Quick "Create Layer" inline form
+  // Quick "+ New Layer" inline form
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newScoreFileId, setNewScoreFileId] = useState<string>("");
   const [newTitle, setNewTitle] = useState("");
@@ -212,41 +358,48 @@ export function WorkImslpEditions({
   const [newDescription, setNewDescription] = useState("");
   const [creatingLayer, setCreatingLayer] = useState(false);
 
-  async function refreshBackboneData(token?: string | null) {
-    const headers: Record<string, string> = token
-      ? { Authorization: `Bearer ${token}` }
-      : {};
-    const [filesRes, layersRes, bundlesRes] = await Promise.all([
-      fetch(`/api/v1/scores/files?work_id=${workId}&limit=100`).then((r) =>
-        r.ok ? (r.json() as Promise<{ files?: ScoreFileWithCount[] }>) : { files: [] }
-      ),
-      fetch(`/api/v1/scores/layers?work_id=${workId}&limit=50`, { headers }).then((r) =>
-        r.ok ? (r.json() as Promise<{ layers?: ScoreLayerWithFile[] }>) : { layers: [] }
-      ),
-      fetch(`/api/v1/scores/editions?work_id=${workId}&limit=20`, { headers }).then((r) =>
-        r.ok ? (r.json() as Promise<{ editions?: ScoreEditionBundle[] }>) : { editions: [] }
-      ),
-    ]);
-    const nextFiles = filesRes.files ?? [];
-    const nextLayers = layersRes.layers ?? [];
-    const nextBundles = bundlesRes.editions ?? [];
-    setScoreFiles(nextFiles);
-    setLayers(nextLayers);
-    setBundles(nextBundles);
-    if (nextFiles.length > 0 && !newScoreFileId) {
-      setNewScoreFileId(String(nextFiles[0].id));
-    }
-    return { files: nextFiles, layers: nextLayers };
-  }
+  const refreshVault = useCallback(async () => {
+    const list = await listLocalVaultEntries();
+    setVaultEntries(list);
+  }, []);
+
+  const refreshBackboneData = useCallback(
+    async (token?: string | null) => {
+      const headers: Record<string, string> = token
+        ? { Authorization: `Bearer ${token}` }
+        : {};
+      const [filesRes, layersRes, bundlesRes] = await Promise.all([
+        fetch(`/api/v1/scores/files?work_id=${workId}&limit=100`).then((r) =>
+          r.ok ? (r.json() as Promise<{ files?: ScoreFileWithCount[] }>) : { files: [] }
+        ),
+        fetch(`/api/v1/scores/layers?work_id=${workId}&limit=50`, { headers }).then((r) =>
+          r.ok ? (r.json() as Promise<{ layers?: ScoreLayerWithFile[] }>) : { layers: [] }
+        ),
+        fetch(`/api/v1/scores/editions?work_id=${workId}&limit=20`, { headers }).then((r) =>
+          r.ok ? (r.json() as Promise<{ editions?: ScoreEditionBundle[] }>) : { editions: [] }
+        ),
+      ]);
+      const nextFiles = filesRes.files ?? [];
+      const nextLayers = layersRes.layers ?? [];
+      const nextBundles = bundlesRes.editions ?? [];
+      setScoreFiles(nextFiles);
+      setLayers(nextLayers);
+      setBundles(nextBundles);
+      if (nextFiles.length > 0 && !newScoreFileId) {
+        setNewScoreFileId(String(nextFiles[0].id));
+      }
+      return { files: nextFiles, layers: nextLayers };
+    },
+    [workId, newScoreFileId]
+  );
 
   useEffect(() => {
     let cancelled = false;
+    refreshVault();
+
     Promise.all([
-      fetch(`/api/v1/imslp/editions?url=${encodeURIComponent(imslpUrl)}`).then(
-        (res) =>
-          res.ok
-            ? (res.json() as Promise<{ editions?: ImslpEdition[] }>)
-            : { editions: [] }
+      fetch(`/api/v1/imslp/editions?url=${encodeURIComponent(imslpUrl)}`).then((res) =>
+        res.ok ? (res.json() as Promise<{ editions?: ImslpEdition[] }>) : { editions: [] }
       ),
       supabase.auth.getSession(),
       supabase
@@ -274,13 +427,8 @@ export function WorkImslpEditions({
         setVoteCounts(counts);
         setMyVotes(mine);
 
-        const bb = await refreshBackboneData(tok);
-        if (!cancelled) {
-          if (bb.layers.length > 0) {
-            setActiveTab("layers");
-          }
-          setLoading(false);
-        }
+        await refreshBackboneData(tok);
+        if (!cancelled) setLoading(false);
       })
       .catch(() => {
         if (!cancelled) setLoading(false);
@@ -292,11 +440,14 @@ export function WorkImslpEditions({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workId, imslpUrl]);
 
-  // Map registered score_files by lower(imslp_filename) and upper(imslp_file_id) for instant "Overlay Ready" pills
+  // ---- Correlate ScoreFiles, Shared Layers & Local Vault Entries ----
   const registeredByFilename = useMemo(() => {
     const map = new Map<string, ScoreFileWithCount>();
     for (const sf of scoreFiles) {
-      if (sf.imslp_filename) map.set(sf.imslp_filename.toLowerCase(), sf);
+      if (sf.imslp_filename) {
+        map.set(sf.imslp_filename.toLowerCase(), sf);
+        map.set(stripFilenamePrefix(sf.imslp_filename), sf);
+      }
     }
     return map;
   }, [scoreFiles]);
@@ -309,16 +460,513 @@ export function WorkImslpEditions({
     return map;
   }, [scoreFiles]);
 
-  const filteredEditions = useMemo(() => {
-    if (kindFilter === "all") return editions;
-    return editions.filter((ed) => {
-      const k = ed.scoreKind || "other";
-      if (kindFilter === "full_score") return k === "full_score" || k === "study_score";
-      if (kindFilter === "part") return k === "part";
-      return k !== "full_score" && k !== "study_score" && k !== "part";
-    });
-  }, [editions, kindFilter]);
+  const layersByScoreFileId = useMemo(() => {
+    const map = new Map<number, ScoreLayerWithFile[]>();
+    for (const layer of layers) {
+      const sfId = layer.score_file_id;
+      const list = map.get(sfId) ?? [];
+      list.push(layer);
+      map.set(sfId, list);
+    }
+    return map;
+  }, [layers]);
 
+  // Quick lookup from IMSLP fileName / imslpId to parsed IMSLP metadata (for thumbnails in Spotlight!)
+  const parsedFileLookup = useMemo(() => {
+    const byName = new Map<string, { file: ParsedImslpFile; edition: ImslpEdition }>();
+    const byId = new Map<string, { file: ParsedImslpFile; edition: ImslpEdition }>();
+    for (const ed of editions) {
+      for (const f of ed.files ?? []) {
+        byName.set(f.fileName.toLowerCase(), { file: f, edition: ed });
+        byName.set(stripFilenamePrefix(f.fileName), { file: f, edition: ed });
+        if (f.imslpFileId) {
+          byId.set(f.imslpFileId.toUpperCase(), { file: f, edition: ed });
+        }
+      }
+    }
+    return { byName, byId };
+  }, [editions]);
+
+  // Helper: check if a specific scoreFile / IMSLP file is cached in local browser IndexedDB
+  const findVaultMatch = useCallback(
+    (q: {
+      scoreFileId?: number | null;
+      imslpFileId?: string | null;
+      fileName?: string | null;
+    }): LocalVaultSummary | null => {
+      const normId = q.imslpFileId ? q.imslpFileId.toUpperCase() : null;
+      const stripped = stripFilenamePrefix(q.fileName);
+      return (
+        (q.scoreFileId
+          ? vaultEntries.find((v) => v.scoreFileId === q.scoreFileId)
+          : undefined) ??
+        (normId ? vaultEntries.find((v) => v.imslpFileId === normId) : undefined) ??
+        (stripped
+          ? vaultEntries.find((v) => v.strippedFileName === stripped)
+          : undefined) ??
+        null
+      );
+    },
+    [vaultEntries]
+  );
+
+  // Helper: resolve all correlated shared layers for an entire IMSLP edition block OR a single part
+  const getPartCorrelatedInfo = useCallback(
+    (part: ParsedImslpFile) => {
+      const reg =
+        registeredByFilename.get(part.fileName.toLowerCase()) ||
+        registeredByFilename.get(stripFilenamePrefix(part.fileName)) ||
+        (part.imslpFileId
+          ? registeredByImslpId.get(part.imslpFileId.toUpperCase())
+          : undefined) ||
+        null;
+      const partLayers = reg ? layersByScoreFileId.get(reg.id) ?? [] : [];
+      const vault = findVaultMatch({
+        scoreFileId: reg?.id ?? null,
+        imslpFileId: part.imslpFileId ?? reg?.imslp_file_id ?? null,
+        fileName: part.fileName,
+      });
+      return { reg, layers: partLayers, vault };
+    },
+    [registeredByFilename, registeredByImslpId, layersByScoreFileId, findVaultMatch]
+  );
+
+  const getEditionCorrelatedInfo = useCallback(
+    (ed: ImslpEdition) => {
+      const matchedLayersMap = new Map<number, ScoreLayerWithFile>();
+      let primaryReg: ScoreFileWithCount | null = null;
+      let cachedVault: LocalVaultSummary | null = null;
+
+      const files = ed.files ?? [];
+      for (const f of files) {
+        const info = getPartCorrelatedInfo(f);
+        if (!primaryReg && info.reg) primaryReg = info.reg;
+        if (!cachedVault && info.vault) cachedVault = info.vault;
+        for (const l of info.layers) matchedLayersMap.set(l.id, l);
+      }
+
+      if (files.length === 0) {
+        const reg =
+          (ed.fileName
+            ? registeredByFilename.get(ed.fileName.toLowerCase()) ||
+              registeredByFilename.get(stripFilenamePrefix(ed.fileName))
+            : undefined) ||
+          (ed.imslpId ? registeredByImslpId.get(ed.imslpId.toUpperCase()) : undefined) ||
+          null;
+        primaryReg = reg;
+        if (reg) {
+          for (const l of layersByScoreFileId.get(reg.id) ?? []) {
+            matchedLayersMap.set(l.id, l);
+          }
+        }
+        cachedVault = findVaultMatch({
+          scoreFileId: reg?.id ?? null,
+          imslpFileId: ed.imslpId ?? reg?.imslp_file_id ?? null,
+          fileName: ed.fileName,
+        });
+      }
+
+      // Also match layers whose score_files publisher + plate matches this edition block (e.g. Breitkopf Orch.-B. 10)
+      if (ed.plateNumber) {
+        const normPlate = ed.plateNumber.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (normPlate.length >= 3) {
+          for (const l of layers) {
+            const lp = l.score_files?.plate_number
+              ?.toLowerCase()
+              .replace(/[^a-z0-9]/g, "");
+            if (lp && lp === normPlate && !matchedLayersMap.has(l.id)) {
+              matchedLayersMap.set(l.id, l);
+            }
+          }
+        }
+      }
+
+      return {
+        primaryReg,
+        layers: Array.from(matchedLayersMap.values()),
+        vault: cachedVault,
+      };
+    },
+    [
+      getPartCorrelatedInfo,
+      registeredByFilename,
+      registeredByImslpId,
+      layersByScoreFileId,
+      findVaultMatch,
+      layers,
+    ]
+  );
+
+  // ---- Unified Spotlight: Group all Shared Overlays by their correlated ScoreFile ----
+  const spotlightGroups = useMemo(() => {
+    const groups = new Map<
+      number,
+      {
+        scoreFileId: number;
+        partName: string;
+        publisher: string | null;
+        plateNumber: string | null;
+        imslpFileId: string | null;
+        imslpFilename: string | null;
+        imslpPageUrl: string;
+        thumbUrl: string | null;
+        layers: ScoreLayerWithFile[];
+        bundles: ScoreEditionBundle[];
+        vault: LocalVaultSummary | null;
+      }
+    >();
+
+    for (const layer of layers) {
+      const sf = layer.score_files;
+      const sfId = layer.score_file_id;
+      let existing = groups.get(sfId);
+      if (!existing) {
+        const matchedParsed =
+          (sf?.imslp_filename
+            ? parsedFileLookup.byName.get(sf.imslp_filename.toLowerCase()) ||
+              parsedFileLookup.byName.get(stripFilenamePrefix(sf.imslp_filename))
+            : undefined) ||
+          (sf?.imslp_file_id
+            ? parsedFileLookup.byId.get(sf.imslp_file_id.toUpperCase())
+            : undefined);
+
+        const cachedThumb = sf?.imslp_filename
+          ? partThumbCache[sf.imslp_filename]?.thumbUrl ?? null
+          : null;
+
+        existing = {
+          scoreFileId: sfId,
+          partName:
+            sf?.part_name ||
+            matchedParsed?.file.partName ||
+            "Orchestral Part / Score",
+          publisher:
+            sf?.publisher || matchedParsed?.edition.publisher || null,
+          plateNumber:
+            sf?.plate_number || matchedParsed?.edition.plateNumber || null,
+          imslpFileId:
+            sf?.imslp_file_id || matchedParsed?.file.imslpFileId || null,
+          imslpFilename:
+            sf?.imslp_filename || matchedParsed?.file.fileName || null,
+          imslpPageUrl:
+            sf?.imslp_page_url || matchedParsed?.file.imslpPageUrl || imslpUrl,
+          thumbUrl:
+            cachedThumb ||
+            matchedParsed?.file.thumbUrl ||
+            matchedParsed?.edition.thumbUrl ||
+            null,
+          layers: [],
+          bundles: [],
+          vault: findVaultMatch({
+            scoreFileId: sfId,
+            imslpFileId: sf?.imslp_file_id ?? null,
+            fileName: sf?.imslp_filename ?? null,
+          }),
+        };
+        groups.set(sfId, existing);
+      }
+      existing.layers.push(layer);
+    }
+
+    // Attach Audition Edition Bundles to their matching group (or first group)
+    for (const b of bundles) {
+      const sfId = b.score_file_id ?? b.score_files?.id;
+      const target =
+        (sfId ? groups.get(sfId) : undefined) ??
+        Array.from(groups.values()).find(
+          (g) =>
+            b.score_files?.imslp_file_id &&
+            g.imslpFileId?.toUpperCase() ===
+              b.score_files.imslp_file_id.toUpperCase()
+        ) ??
+        Array.from(groups.values())[0];
+      if (target) target.bundles.push(b);
+    }
+
+    return Array.from(groups.values()).sort(
+      (a, b) => b.layers.length - a.layers.length
+    );
+  }, [layers, bundles, parsedFileLookup, partThumbCache, imslpUrl, findVaultMatch]);
+
+  // Lazily warm thumbnails for spotlight score_files that didn't match a primary block thumb
+  useEffect(() => {
+    const missing = spotlightGroups
+      .filter((g) => !g.thumbUrl && g.imslpFilename && !pendingThumbFetches.current.has(g.imslpFilename))
+      .map((g) => g.imslpFilename!)
+      .slice(0, 10);
+    if (missing.length === 0) return;
+
+    for (const f of missing) pendingThumbFetches.current.add(f);
+    fetch(`/api/v1/imslp/editions?thumb_file=${encodeURIComponent(missing.join("|"))}`)
+      .then((r) =>
+        r.ok
+          ? (r.json() as Promise<{
+              thumbnails?: Record<
+                string,
+                { thumbUrl: string | null; fileSizeBytes: number | null }
+              >;
+            }>)
+          : null
+      )
+      .then((data) => {
+        if (!data?.thumbnails) return;
+        setPartThumbCache((prev) => ({ ...prev, ...data.thumbnails }));
+      })
+      .catch(() => {});
+  }, [spotlightGroups]);
+
+  // ---- Available Instrument Pills (auto-populated from all IMSLP parts) ----
+  const instrumentFacets = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ed of editions) {
+      const seenInEd = new Set<string>();
+      const files = ed.files ?? [];
+      if (files.length === 0) {
+        const k = getEditionCategory(ed) === "full_score" ? "full_score" : "other";
+        seenInEd.add(k);
+      } else {
+        for (const f of files) {
+          seenInEd.add(f.instrumentGroup || "other");
+        }
+      }
+      for (const inst of seenInEd) {
+        counts.set(inst, (counts.get(inst) ?? 0) + 1);
+      }
+    }
+
+    const entries = Array.from(counts.entries())
+      .filter(([key]) => key !== "other")
+      .sort((a, b) => {
+        const ia = INSTRUMENT_ORDER.indexOf(a[0]);
+        const ib = INSTRUMENT_ORDER.indexOf(b[0]);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+    return entries.map(([key, count]) => ({
+      key,
+      label: INSTRUMENT_LABELS[key] ?? key,
+      count,
+    }));
+  }, [editions]);
+
+  // ---- Filtered, Ranked & Category-Grouped Editions ----
+  const groupedEditions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    const decorated = editions
+      .map((ed, originalIndex) => {
+        const voteKey = ed.imslpId || ed.fileName || `ed-${originalIndex}`;
+        const likes = voteCounts[voteKey] ?? 0;
+        const correlated = getEditionCorrelatedInfo(ed);
+        const qualityScore = computePublisherQualityScore(ed);
+        const category = getEditionCategory(ed);
+        return {
+          ed,
+          originalIndex,
+          voteKey,
+          likes,
+          correlated,
+          qualityScore,
+          category,
+        };
+      })
+      .filter((item) => {
+        // Instrument filter
+        if (instrumentFilter !== "all") {
+          const files = item.ed.files ?? [];
+          if (instrumentFilter === "full_score") {
+            if (item.category !== "full_score") return false;
+          } else {
+            const hasInst = files.some((f) => f.instrumentGroup === instrumentFilter);
+            if (!hasInst) return false;
+          }
+        }
+
+        // Text filter (publisher, editor, plate, description, or part name)
+        if (q) {
+          const hay = [
+            item.ed.description,
+            item.ed.publisher,
+            item.ed.editor,
+            item.ed.plateNumber,
+            item.ed.sectionHeading,
+            item.ed.imslpId,
+            ...(item.ed.files ?? []).map((f) => `${f.partName} ${f.instrumentGroup}`),
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    // Sort according to user's selected mode
+    decorated.sort((a, b) => {
+      if (sortMode === "imslp") {
+        return a.originalIndex - b.originalIndex;
+      }
+      if (sortMode === "likes") {
+        return (
+          b.likes - a.likes ||
+          b.correlated.layers.length - a.correlated.layers.length ||
+          a.originalIndex - b.originalIndex
+        );
+      }
+      if (sortMode === "newest") {
+        return (
+          (b.ed.editionYear ?? 0) - (a.ed.editionYear ?? 0) ||
+          a.originalIndex - b.originalIndex
+        );
+      }
+      if (sortMode === "oldest") {
+        const ay = a.ed.editionYear ?? 9999;
+        const by = b.ed.editionYear ?? 9999;
+        return ay - by || a.originalIndex - b.originalIndex;
+      }
+      // Smart Default: ① Shared Overlays → ② Local Cached → ③ Likes → ④ Urtext/Standard Publisher → ⑤ IMSLP Order
+      const aOverlay = a.correlated.layers.length > 0 ? 1 : 0;
+      const bOverlay = b.correlated.layers.length > 0 ? 1 : 0;
+      if (aOverlay !== bOverlay) return bOverlay - aOverlay;
+      if (a.correlated.layers.length !== b.correlated.layers.length) {
+        return b.correlated.layers.length - a.correlated.layers.length;
+      }
+      const aCached = a.correlated.vault ? 1 : 0;
+      const bCached = b.correlated.vault ? 1 : 0;
+      if (aCached !== bCached) return bCached - aCached;
+      if (a.likes !== b.likes) return b.likes - a.likes;
+      if (a.qualityScore !== b.qualityScore) return b.qualityScore - a.qualityScore;
+      return a.originalIndex - b.originalIndex;
+    });
+
+    const buckets: Record<CategoryGroupKey, typeof decorated> = {
+      full_score: [],
+      part: [],
+      arrangement: [],
+    };
+    for (const item of decorated) {
+      buckets[item.category].push(item);
+    }
+
+    const order: CategoryGroupKey[] =
+      instrumentFilter !== "all" && instrumentFilter !== "full_score"
+        ? ["part", "full_score", "arrangement"]
+        : ["full_score", "part", "arrangement"];
+
+    const META: Record<CategoryGroupKey, { title: string; subtitle: string }> = {
+      full_score: {
+        title: "Full & Study Scores",
+        subtitle: "Complete orchestral scores, manuscripts, and critical Urtext editions",
+      },
+      part: {
+        title: "Orchestral & Solo Parts",
+        subtitle: "Individual instrument parts — expand any set or filter by instrument above",
+      },
+      arrangement: {
+        title: "Arrangements, Vocal & Reductions",
+        subtitle: "Piano reductions, chamber transcriptions, and alternate scorings",
+      },
+    };
+
+    return order
+      .map((key) => ({
+        key,
+        title: META[key].title,
+        subtitle: META[key].subtitle,
+        items: buckets[key],
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [editions, voteCounts, getEditionCorrelatedInfo, instrumentFilter, searchQuery, sortMode]);
+
+  // ---- Hover Preview Handlers (with lazy on-demand PNG thumbnail fetch for expanded parts!) ----
+  const showHoverPreview = useCallback(
+    (
+      e: React.MouseEvent,
+      opts: {
+        title: string;
+        subtitle: string;
+        fileName: string | null;
+        thumbUrl?: string | null;
+        fileSizeBytes?: number | null;
+      }
+    ) => {
+      const cached = opts.fileName ? partThumbCache[opts.fileName] : undefined;
+      const resolvedUrl = opts.thumbUrl ?? cached?.thumbUrl ?? null;
+      const resolvedSize = opts.fileSizeBytes ?? cached?.fileSizeBytes ?? null;
+
+      const x = Math.min(window.innerWidth - 310, Math.max(16, e.clientX + 20));
+      const y = Math.min(window.innerHeight - 400, Math.max(16, e.clientY - 120));
+
+      setHoverPreview({
+        title: opts.title,
+        subtitle: opts.subtitle,
+        fileName: opts.fileName,
+        thumbUrl: resolvedUrl,
+        fileSizeBytes: resolvedSize,
+        loading: !resolvedUrl && Boolean(opts.fileName) && cached === undefined,
+        x,
+        y,
+      });
+
+      if (!resolvedUrl && opts.fileName && cached === undefined && !pendingThumbFetches.current.has(opts.fileName)) {
+        const fn = opts.fileName;
+        pendingThumbFetches.current.add(fn);
+        fetch(`/api/v1/imslp/editions?thumb_file=${encodeURIComponent(fn)}`)
+          .then((r) =>
+            r.ok
+              ? (r.json() as Promise<{ thumbUrl?: string | null; fileSizeBytes?: number | null }>)
+              : null
+          )
+          .then((data) => {
+            const entry = {
+              thumbUrl: data?.thumbUrl ?? null,
+              fileSizeBytes: data?.fileSizeBytes ?? null,
+            };
+            setPartThumbCache((prev) => ({ ...prev, [fn]: entry }));
+            setHoverPreview((cur) =>
+              cur && cur.fileName === fn
+                ? {
+                    ...cur,
+                    thumbUrl: entry.thumbUrl,
+                    fileSizeBytes: entry.fileSizeBytes,
+                    loading: false,
+                  }
+                : cur
+            );
+          })
+          .catch(() => {
+            setPartThumbCache((prev) => ({
+              ...prev,
+              [fn]: { thumbUrl: null, fileSizeBytes: null },
+            }));
+            setHoverPreview((cur) =>
+              cur && cur.fileName === fn ? { ...cur, loading: false } : cur
+            );
+          });
+      }
+    },
+    [partThumbCache]
+  );
+
+  // ---- Open Cached PDF in 1 Click OR Launch Guided 2-Step Preview Modal ----
+  const handleOpenPartOrEdition = useCallback(
+    async (ctx: TargetPartPreviewContext) => {
+      const cachedFile = await findCachedPdfInLocalVault({
+        scoreFileId: ctx.scoreFileId ?? null,
+        imslpFileId: ctx.imslpFileId ?? null,
+        fileName: ctx.imslpFilename ?? null,
+      });
+      setTargetPartContext(ctx);
+      if (cachedFile) {
+        setSelectedLocalPdf(cachedFile);
+      } else {
+        setSelectedLocalPdf(null);
+      }
+      setPreviewOpen(true);
+    },
+    []
+  );
+
+  // ---- Existing Actions (Votes, Indexing, Local Match, Layer CRUD) ----
   async function toggleVote(key: string) {
     if (!userId) {
       window.location.href = "/studio";
@@ -373,7 +1021,11 @@ export function WorkImslpEditions({
         },
         body: JSON.stringify({ work_id: workId, sync_imslp: true, imslp_url: imslpUrl }),
       });
-      const data = (await res.json()) as { indexed?: number; total_for_work?: number; error?: string };
+      const data = (await res.json()) as {
+        indexed?: number;
+        total_for_work?: number;
+        error?: string;
+      };
       if (!res.ok) {
         setActionMsg(data.error || "Could not index IMSLP files.");
       } else {
@@ -395,6 +1047,7 @@ export function WorkImslpEditions({
     setMatchingPdf(true);
     setLocalMatch(null);
     setSelectedLocalPdf(file);
+    setTargetPartContext(null);
     try {
       const sha256 = await computeFileSha256Hex(file);
       const imslpMatch = file.name.match(/IMSLP\d{4,}/i);
@@ -423,13 +1076,24 @@ export function WorkImslpEditions({
         available_layers?: unknown[];
       };
 
+      const matchedSf = data.best_match?.score_file ?? null;
+      await savePdfToLocalVault(file, {
+        workId,
+        scoreFileId: matchedSf?.id ?? null,
+        imslpFileId:
+          matchedSf?.imslp_file_id ?? (imslpMatch ? imslpMatch[0].toUpperCase() : null),
+        imslpFilename: matchedSf?.imslp_filename ?? file.name,
+        sha256,
+      });
+      await refreshVault();
+
       setLocalMatch({
         fileName: file.name,
         sha256,
         matched: Boolean(data.matched && data.best_match),
         tier: data.best_match?.tier,
         confidence: data.best_match?.confidence,
-        matchedFile: data.best_match?.score_file,
+        matchedFile: matchedSf ?? undefined,
         layerCount: data.available_layers?.length ?? 0,
       });
     } catch {
@@ -523,9 +1187,8 @@ export function WorkImslpEditions({
         setNewTradition("");
         setNewDescription("");
         setShowCreateForm(false);
-        setActionMsg("Overlay layer created and bound to the exact IMSLP score file.");
+        setActionMsg("Overlay layer created and linked to its IMSLP score file.");
         await refreshBackboneData(accessToken);
-        setActiveTab("layers");
       }
     } finally {
       setCreatingLayer(false);
@@ -540,26 +1203,147 @@ export function WorkImslpEditions({
     setTimeout(() => setCopiedId(null), 2000);
   }
 
-  function toggleExpandBlock(idx: number) {
-    setExpandedBlocks((prev) => {
+  function toggleCategoryCollapsed(key: CategoryGroupKey) {
+    setCollapsedCategories((prev) => {
       const next = new Set(prev);
-      if (next.has(idx)) next.delete(idx);
-      else next.add(idx);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   }
 
+  function toggleCategoryShowAll(key: CategoryGroupKey) {
+    setExpandedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleExpandBlock(key: string) {
+    setExpandedBlocks((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleInlineLayers(key: string) {
+    setExpandedInlineLayers((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  const workVaultCount = useMemo(
+    () =>
+      vaultEntries.filter(
+        (v) =>
+          v.workId === workId ||
+          scoreFiles.some((sf) => sf.id === v.scoreFileId)
+      ).length,
+    [vaultEntries, workId, scoreFiles]
+  );
+
+  function renderCompactLayerRow(layer: ScoreLayerWithFile) {
+    const meta = LAYER_TYPE_META[layer.layer_type] ?? LAYER_TYPE_META.mixed;
+    const isOwner = Boolean(userId && layer.owner_user_id === userId);
+    return (
+      <div
+        key={layer.id}
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800/90 text-xs"
+      >
+        <div className="min-w-0 flex items-center gap-2 flex-wrap">
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: meta.dotColor }}
+          />
+          <span
+            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${meta.badgeClass}`}
+          >
+            {meta.label}
+          </span>
+          <span className="font-medium text-stone-900 dark:text-[#f3efe6] truncate">
+            {layer.title}
+          </span>
+          {layer.tradition_tag && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+              {layer.tradition_tag}
+            </span>
+          )}
+          {layer.visibility !== "public" && (
+            <span className="inline-flex items-center gap-0.5 text-[10px] text-stone-400">
+              <Lock className="w-2.5 h-2.5" />
+              {layer.visibility}
+            </span>
+          )}
+          <span className="text-[11px] text-stone-400">
+            by {layer.author_name} · {layer.mark_count} marks · v{layer.version}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleLayerVote(layer.id)}
+            title="Upvote layer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-stone-200 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer"
+          >
+            <ThumbsUp className="w-3 h-3" />
+            {layer.upvotes}
+          </button>
+          {!isOwner && (
+            <button
+              type="button"
+              onClick={() => handleForkLayer(layer)}
+              title="Fork layer into your private workspace"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-stone-200 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer"
+            >
+              <GitFork className="w-3 h-3" />
+              Fork
+            </button>
+          )}
+          {layer.share_code && (
+            <button
+              type="button"
+              onClick={() => copyShareLink(layer)}
+              title="Copy JSON sync share link"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-stone-200 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] cursor-pointer"
+            >
+              {copiedId === `share-${layer.id}` ? (
+                <Check className="w-3 h-3 text-emerald-500" />
+              ) : (
+                <Share2 className="w-3 h-3" />
+              )}
+              {copiedId === `share-${layer.id}` ? "Copied" : "Share"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden">
+    <section className="relative bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 overflow-hidden">
       {/* Header */}
       <div className="px-6 py-4 border-b border-stone-200/80 dark:border-stone-800/80 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
-            <BookMarked className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-            Scores, Parts & Shared Overlay Layers
+        <div className="min-w-0">
+          <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2 flex-wrap">
+            <BookMarked className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
+            <span>Scores, Parts &amp; Shared Overlays</span>
+            {workVaultCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-sans font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300">
+                <HardDrive className="w-3 h-3" />
+                {workVaultCount} PDF{workVaultCount === 1 ? "" : "s"} cached locally
+              </span>
+            )}
           </h2>
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-            Match local IMSLP PDFs by fingerprint to sync bowings, fingerings, cuts & freehand ink.
+            Hover any edition to preview page 1, filter by instrument, or open your local PDF with synced bowings &amp; fingerings.
           </p>
         </div>
 
@@ -573,95 +1357,28 @@ export function WorkImslpEditions({
           />
           <button
             type="button"
-            onClick={() => setPreviewOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] hover:bg-[#826026] text-xs font-medium text-white transition-colors cursor-pointer"
+            onClick={() => {
+              setTargetPartContext(null);
+              setPreviewOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
-            Preview on Local PDF
+            Open Local PDF
           </button>
-
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={matchingPdf}
-            title="Hashes your local PDF in-browser (zero upload) to find matching bowing/fingering overlays"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900/70 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
+            title="Hash a local PDF in your browser to match it & save to your local vault"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer disabled:opacity-50"
           >
             {matchingPdf ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <FileSearch className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
             )}
-            Match Local PDF
-          </button>
-
-          <a
-            href={imslpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline px-1.5"
-          >
-            All files on IMSLP
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-      </div>
-
-      {/* Mode Switcher Tabs */}
-      <div className="px-6 py-2.5 bg-[#faf8f4]/70 dark:bg-[#141210] border-b border-stone-200/70 dark:border-stone-800/70 flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-stone-200/70 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800">
-          <button
-            type="button"
-            onClick={() => setActiveTab("layers")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === "layers"
-                ? "bg-white dark:bg-[#24201b] text-stone-900 dark:text-[#f3efe6] shadow-xs"
-                : "text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-            Shared Overlays
-            <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100/80 dark:bg-amber-950/70 text-[#8a6526] dark:text-[#e3c27d]">
-              {layers.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("imslp")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === "imslp"
-                ? "bg-white dark:bg-[#24201b] text-stone-900 dark:text-[#f3efe6] shadow-xs"
-                : "text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
-            }`}
-          >
-            <FileMusic className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-            IMSLP Scores & Parts
-            <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-stone-200/80 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
-              {editions.length}
-            </span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {scoreFiles.length > 0 && (
-            <span className="text-[11px] text-stone-500 dark:text-stone-400 inline-flex items-center gap-1">
-              <Database className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              {scoreFiles.length} canonical {scoreFiles.length === 1 ? "PDF" : "PDFs"} indexed
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={handleIndexImslpParts}
-            disabled={indexingParts}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-200 dark:border-stone-800 text-[11px] font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
-          >
-            {indexingParts ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Sparkles className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a]" />
-            )}
-            Index IMSLP Parts
+            Match PDF
           </button>
           <button
             type="button"
@@ -670,20 +1387,44 @@ export function WorkImslpEditions({
                 window.location.href = "/studio";
                 return;
               }
-              setActiveTab("layers");
               setShowCreateForm((v) => !v);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/70 text-[11px] font-medium text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
             New Layer
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleIndexImslpParts}
+              disabled={indexingParts}
+              title={`Index IMSLP parts into Opus Archive (${scoreFiles.length} indexed)`}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer disabled:opacity-50"
+            >
+              {indexingParts ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Database className="w-3 h-3" />
+              )}
+              Index ({scoreFiles.length})
+            </button>
+          )}
+          <a
+            href={imslpUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#9a7432] dark:text-[#d4af6a] hover:underline pl-1"
+          >
+            IMSLP
+            <ExternalLink className="w-3 h-3" />
+          </a>
         </div>
       </div>
 
-      {/* Feedback Banner / Local PDF Match Result */}
+      {/* Action Feedback Banner */}
       {actionMsg && (
-        <div className="px-6 py-2.5 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200/60 dark:border-amber-900/50 text-xs text-[#7c5a1f] dark:text-[#e3c27d] flex items-center justify-between gap-2">
+        <div className="px-6 py-2.5 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200/70 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
           <span>{actionMsg}</span>
           <button
             type="button"
@@ -695,619 +1436,872 @@ export function WorkImslpEditions({
         </div>
       )}
 
+      {/* Local PDF Match Result Banner */}
       {localMatch && (
-        <div className="px-6 py-3 bg-emerald-50/60 dark:bg-emerald-950/25 border-b border-emerald-200/70 dark:border-emerald-900/60 text-xs space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-stone-900 dark:text-stone-100">
-              Local PDF Fingerprint Check: <span className="font-mono text-[11px]">{localMatch.fileName}</span>
-            </span>
-            <div className="flex items-center gap-2">
+        <div className="px-6 py-3 bg-emerald-50/60 dark:bg-emerald-950/25 border-b border-emerald-200/80 dark:border-emerald-900/50 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2 flex-wrap">
+              <span>{localMatch.fileName}</span>
+              <span className="text-[10px] font-mono text-stone-500">
+                SHA-256: {localMatch.sha256.slice(0, 14)}…
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 font-semibold">
+                <HardDrive className="w-2.5 h-2.5" />
+                Saved to local browser vault
+              </span>
+            </div>
+            {localMatch.matched && localMatch.matchedFile ? (
+              <div className="text-emerald-700 dark:text-emerald-300">
+                Matched{" "}
+                <strong>
+                  {localMatch.matchedFile.part_name || localMatch.matchedFile.imslp_filename}
+                </strong>{" "}
+                ({localMatch.tier}, {Math.round((localMatch.confidence ?? 1) * 100)}%) ·{" "}
+                {localMatch.layerCount} overlay layer{localMatch.layerCount === 1 ? "" : "s"} available.
+              </div>
+            ) : (
+              <div className="text-stone-600 dark:text-stone-400">
+                Not registered in Opus Archive yet — open it in the viewer to draw overlays or save its fingerprint.
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {selectedLocalPdf && (
               <button
                 type="button"
                 onClick={() => setPreviewOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold cursor-pointer"
               >
-                <Eye className="w-3 h-3" />
-                Open Live Overlay Preview
+                <Eye className="w-3.5 h-3.5" />
+                Open in Viewer
               </button>
-              <button
-                type="button"
-                onClick={() => setLocalMatch(null)}
-                className="text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setLocalMatch(null)}
+              className="text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+            >
+              Close
+            </button>
           </div>
-          {localMatch.matched && localMatch.matchedFile ? (
-            <p className="text-emerald-800 dark:text-emerald-300">
-              Matched <strong>{localMatch.matchedFile.part_name || "Score"}</strong>{" "}
-              ({localMatch.matchedFile.imslp_file_id || localMatch.matchedFile.imslp_filename}) via{" "}
-              <code className="px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 font-mono text-[10px]">
-                {localMatch.tier}
-              </code>{" "}
-              ({Math.round((localMatch.confidence ?? 1) * 100)}% confidence) —{" "}
-              <strong>{localMatch.layerCount}</strong> compatible overlay{" "}
-              {localMatch.layerCount === 1 ? "layer" : "layers"} ready.
-            </p>
-          ) : (
-            <p className="text-stone-600 dark:text-stone-400">
-              No exact canonical match yet (SHA-256{" "}
-              <code className="font-mono text-[10px]">{localMatch.sha256.slice(0, 12)}…</code>). Index
-              IMSLP parts above or register this PDF via <code className="font-mono text-[10px]">POST /api/v1/scores/files</code> to anchor shared overlays.
-            </p>
-          )}
         </div>
       )}
 
-      {loading ? (
-        <div className="px-6 py-8 text-center text-xs text-stone-500 dark:text-stone-400 flex items-center justify-center gap-2">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          Loading IMSLP editions and shared overlay layers...
-        </div>
-      ) : activeTab === "layers" ? (
-        <div className="divide-y divide-stone-100 dark:divide-stone-800/80">
-          {/* Quick Create Layer Form */}
-          {showCreateForm && (
-            <form
-              onSubmit={handleCreateLayer}
-              className="px-6 py-4 bg-[#faf8f4] dark:bg-[#1f1c18] space-y-3"
+      {/* Create New Layer Inline Form */}
+      {showCreateForm && (
+        <form
+          onSubmit={handleCreateLayer}
+          className="px-6 py-4 bg-stone-50/90 dark:bg-[#141210] border-b border-stone-200/80 dark:border-stone-800/80 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-stone-800 dark:text-stone-200 uppercase tracking-wider">
+              Create Composable Overlay Layer
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowCreateForm(false)}
+              className="text-xs text-stone-400 hover:text-stone-600 cursor-pointer"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700 dark:text-stone-300">
-                  Create Shared Overlay Layer
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateForm(false)}
-                  className="text-xs text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 cursor-pointer"
+              Cancel
+            </button>
+          </div>
+
+          {scoreFiles.length === 0 ? (
+            <div className="text-xs text-stone-600 dark:text-stone-400 flex flex-wrap items-center gap-2">
+              <span>No IMSLP PDFs indexed for this work yet.</span>
+              <button
+                type="button"
+                onClick={handleIndexImslpParts}
+                disabled={indexingParts}
+                className="px-2.5 py-1 rounded bg-[#9a7432] text-white font-medium cursor-pointer"
+              >
+                Index IMSLP Parts First
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-[11px] text-stone-500">Target IMSLP Score / Part</span>
+                <select
+                  value={newScoreFileId}
+                  onChange={(e) => setNewScoreFileId(e.target.value)}
+                  required
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
                 >
-                  Cancel
+                  {scoreFiles.map((sf) => (
+                    <option key={sf.id} value={sf.id}>
+                      {sf.part_name || sf.imslp_filename || `File #${sf.id}`}
+                      {sf.publisher ? ` — ${sf.publisher}` : ""}
+                      {sf.imslp_file_id ? ` (${sf.imslp_file_id})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-500">Layer Type</span>
+                <select
+                  value={newLayerType}
+                  onChange={(e) => setNewLayerType(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="bowings">Bowings</option>
+                  <option value="fingerings">Fingerings</option>
+                  <option value="dynamics">Dynamics</option>
+                  <option value="cuts">Cuts &amp; Form</option>
+                  <option value="analysis">Analysis</option>
+                  <option value="freehand">Freehand Ink</option>
+                  <option value="mixed">Full Edition (Mixed)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-500">Visibility</span>
+                <select
+                  value={newVisibility}
+                  onChange={(e) => setNewVisibility(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="public">Public (Community)</option>
+                  <option value="unlisted">Unlisted (Share Link)</option>
+                  <option value="private">Private (Only Me)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-[11px] text-stone-500">Layer Title</span>
+                <input
+                  type="text"
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="e.g. Principal Cello Bowings — Mvts. I–IV"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-stone-500">Tradition / Style (optional)</span>
+                <input
+                  type="text"
+                  value={newTradition}
+                  onChange={(e) => setNewTradition(e.target.value)}
+                  placeholder="e.g. Audition Standard"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                />
+              </label>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={creatingLayer}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {creatingLayer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Create Layer
                 </button>
               </div>
-
-              {scoreFiles.length === 0 ? (
-                <div className="text-xs text-stone-600 dark:text-stone-400 flex flex-wrap items-center gap-2">
-                  <span>Index this work&apos;s IMSLP PDFs first so your layer binds to an exact score file.</span>
-                  <button
-                    type="button"
-                    onClick={handleIndexImslpParts}
-                    disabled={indexingParts}
-                    className="px-2.5 py-1 rounded-lg bg-[#9a7432] text-white text-xs font-medium cursor-pointer"
-                  >
-                    Index IMSLP Parts Now
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        Target IMSLP Score / Part PDF
-                      </span>
-                      <select
-                        value={newScoreFileId}
-                        onChange={(e) => setNewScoreFileId(e.target.value)}
-                        required
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                      >
-                        {scoreFiles.map((sf) => (
-                          <option key={sf.id} value={sf.id}>
-                            {sf.part_name || sf.imslp_filename || `File #${sf.id}`}
-                            {sf.publisher ? ` — ${sf.publisher}` : ""}
-                            {sf.imslp_file_id ? ` (${sf.imslp_file_id})` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        Layer Title
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        value={newTitle}
-                        onChange={(e) => setNewTitle(e.target.value)}
-                        placeholder="e.g., Principal Cello Bowings (2026 Season)"
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        Layer Type
-                      </span>
-                      <select
-                        value={newLayerType}
-                        onChange={(e) => setNewLayerType(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                      >
-                        <option value="bowings">Bowings</option>
-                        <option value="fingerings">Fingerings</option>
-                        <option value="dynamics">Dynamics</option>
-                        <option value="cuts">Cuts & Form</option>
-                        <option value="analysis">Analysis</option>
-                        <option value="freehand">Freehand Ink</option>
-                        <option value="mixed">Full Edition (Mixed)</option>
-                      </select>
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        Visibility
-                      </span>
-                      <select
-                        value={newVisibility}
-                        onChange={(e) => setNewVisibility(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                      >
-                        <option value="public">Public (Community)</option>
-                        <option value="unlisted">Unlisted (Share Code / QR)</option>
-                        <option value="private">Private (Only Me)</option>
-                      </select>
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        Tradition / Context (optional)
-                      </span>
-                      <input
-                        type="text"
-                        value={newTradition}
-                        onChange={(e) => setNewTradition(e.target.value)}
-                        placeholder="e.g., HIP Baroque, Audition Standard"
-                        className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                      />
-                    </label>
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                      Editorial Notes (optional)
-                    </span>
-                    <textarea
-                      rows={2}
-                      value={newDescription}
-                      onChange={(e) => setNewDescription(e.target.value)}
-                      placeholder="Describe bowing philosophy, phrasing approach, or rehearsal cuts..."
-                      className="w-full px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100"
-                    />
-                  </label>
-
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={creatingLayer}
-                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#9a7432] hover:bg-[#826026] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      {creatingLayer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      Save Layer to Registry
-                    </button>
-                  </div>
-                </>
-              )}
-            </form>
+            </div>
           )}
+        </form>
+      )}
 
-          {/* Curated Multi-Layer Edition Bundles */}
-          {bundles.length > 0 && (
-            <div className="px-6 py-4 bg-amber-50/35 dark:bg-amber-950/15 space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8a6526] dark:text-[#e3c27d]">
-                Curated Multi-Layer Edition Packs
+      {loading ? (
+        <div className="px-6 py-10 flex items-center gap-2.5 text-sm text-stone-500 dark:text-stone-400">
+          <Loader2 className="w-4 h-4 animate-spin text-[#9a7432] dark:text-[#d4af6a]" />
+          Loading IMSLP scores, thumbnails &amp; correlated overlay layers...
+        </div>
+      ) : (
+        <div className="divide-y divide-stone-200/80 dark:divide-stone-800/80">
+          {/* ===================================================================
+              SECTION A: FEATURED SPOTLIGHT — EDITIONS WITH SHARED OVERLAYS
+             =================================================================== */}
+          {spotlightGroups.length > 0 && (
+            <div className="p-6 bg-gradient-to-b from-amber-50/45 via-amber-50/15 to-transparent dark:from-amber-950/20 dark:via-amber-950/5 dark:to-transparent space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#8a6526] dark:text-[#e3c27d]">
+                    Ready with Shared Overlays ({layers.length} layer
+                    {layers.length === 1 ? "" : "s"} across {spotlightGroups.length} score
+                    {spotlightGroups.length === 1 ? "" : "s"})
+                  </h3>
+                </div>
+                <span className="text-[11px] text-stone-500 dark:text-stone-400">
+                  Overlays are tied directly to their exact IMSLP edition &amp; part
+                </span>
               </div>
-              <div className="grid grid-cols-1 gap-2.5">
-                {bundles.map((b) => (
+
+              <div className="space-y-3">
+                {spotlightGroups.map((group) => (
                   <div
-                    key={b.id}
-                    className="rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-white/90 dark:bg-[#1b1814] px-4 py-3 space-y-1.5"
+                    key={`spot-${group.scoreFileId}`}
+                    className="rounded-xl bg-white/95 dark:bg-[#171512] border border-amber-200/80 dark:border-amber-900/50 p-4 space-y-3 shadow-sm"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
-                          {b.title}
-                        </span>
-                        {b.instrument && (
-                          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
-                            {b.instrument}
-                          </span>
-                        )}
-                        {b.score_files?.imslp_file_id && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-[#8a6526] dark:text-[#e3c27d]">
-                            {b.score_files.imslp_file_id}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-stone-500 dark:text-stone-400">
-                        {b.score_edition_layers?.length ?? 0} stacked layers · {b.upvotes} upvotes
-                      </span>
-                    </div>
-                    {b.description && (
-                      <p className="text-xs text-stone-600 dark:text-stone-400">
-                        {b.description}
-                      </p>
-                    )}
-                    {b.score_edition_layers && b.score_edition_layers.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {b.score_edition_layers
-                          .slice()
-                          .sort((x, y) => x.display_order - y.display_order)
-                          .map((el) =>
-                            el.score_layers ? (
-                              <span
-                                key={el.score_layers.id}
-                                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800/80 text-stone-700 dark:text-stone-300"
-                              >
-                                <Layers className="w-2.5 h-2.5 opacity-70" />
-                                {el.score_layers.title} ({el.score_layers.mark_count} marks)
-                              </span>
-                            ) : null
+                    {/* Correlated Score Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        {/* First-Page Sheet Music Thumbnail */}
+                        <div
+                          onMouseEnter={(e) =>
+                            showHoverPreview(e, {
+                              title: group.partName,
+                              subtitle: [group.publisher, group.plateNumber ? `Pl. ${group.plateNumber}` : null]
+                                .filter(Boolean)
+                                .join(" · "),
+                              fileName: group.imslpFilename,
+                              thumbUrl: group.thumbUrl,
+                            })
+                          }
+                          onMouseLeave={() => setHoverPreview(null)}
+                          className="w-12 h-16 shrink-0 rounded-md overflow-hidden border border-stone-200 dark:border-stone-700 bg-white flex items-center justify-center shadow-sm cursor-zoom-in"
+                        >
+                          {group.thumbUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={group.thumbUrl}
+                              alt={`Page 1 preview of ${group.partName}`}
+                              loading="lazy"
+                              className="w-full h-full object-cover object-top"
+                            />
+                          ) : (
+                            <FileMusic className="w-5 h-5 text-stone-400" />
                           )}
+                        </div>
+
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                              {group.partName}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-950/70 border border-amber-300/60 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d]">
+                              <Layers className="w-2.5 h-2.5" />
+                              {group.layers.length} layer{group.layers.length === 1 ? "" : "s"}
+                            </span>
+                            {group.vault && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300">
+                                <HardDrive className="w-2.5 h-2.5" />
+                                Saved locally
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-stone-500 dark:text-stone-400">
+                            {group.publisher && <span>{group.publisher}</span>}
+                            {group.plateNumber && (
+                              <span className="font-mono text-[11px]">Pl. {group.plateNumber}</span>
+                            )}
+                            {group.imslpFileId && (
+                              <span className="font-mono text-[11px] text-[#9a7432] dark:text-[#d4af6a]">
+                                {group.imslpFileId}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Curated Bundles attached to this score */}
+                          {group.bundles.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {group.bundles.map((b) => (
+                                <span
+                                  key={b.id}
+                                  className="inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 text-stone-700 dark:text-stone-300"
+                                >
+                                  <Sparkles className="w-2.5 h-2.5 text-[#9a7432] dark:text-[#d4af6a]" />
+                                  <strong>{b.title}</strong>
+                                  <span className="text-stone-400">· {b.author_name}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    )}
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenPartOrEdition({
+                              title: group.partName,
+                              partName: group.partName,
+                              publisher: group.publisher,
+                              imslpUrl: group.imslpPageUrl,
+                              imslpFileId: group.imslpFileId,
+                              imslpFilename: group.imslpFilename,
+                              scoreFileId: group.scoreFileId,
+                              thumbUrl: group.thumbUrl,
+                              layerCount: group.layers.length,
+                            })
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                            group.vault
+                              ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                              : "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] hover:opacity-95"
+                          }`}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          {group.vault ? "Open Cached PDF" : "Get PDF & Preview"}
+                        </button>
+
+                        {group.vault && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteLocalVaultEntry(group.vault!.id);
+                              await refreshVault();
+                              setActionMsg("Removed cached PDF from your browser vault.");
+                            }}
+                            title="Remove locally cached PDF from this browser"
+                            className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-400 hover:text-rose-500 hover:border-rose-300 dark:hover:border-rose-800 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        <a
+                          href={group.imslpPageUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open exact score file on IMSLP"
+                          className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Inline Correlated Layers List */}
+                    <div className="space-y-1.5 pt-1">
+                      {group.layers.map((layer) => renderCompactLayerRow(layer))}
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Individual Composable Layers */}
-          {layers.length === 0 ? (
-            <div className="px-6 py-8 text-center space-y-2">
-              <p className="text-sm font-medium text-stone-700 dark:text-stone-300">
-                No shared overlay layers for this work yet.
-              </p>
-              <p className="text-xs text-stone-500 dark:text-stone-400 max-w-md mx-auto">
-                Index this work&apos;s IMSLP parts and publish the first bowing, fingering, or cut
-                layer so musicians using the standalone score reader can sync directly onto the
-                same PDF.
-              </p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-stone-100 dark:divide-stone-800/80">
-              {layers.map((layer) => {
-                const meta = LAYER_TYPE_META[layer.layer_type] ?? LAYER_TYPE_META.mixed;
-                const sf = layer.score_files;
-                return (
-                  <li
-                    key={layer.id}
-                    className="px-6 py-4 hover:bg-[#faf8f4]/50 dark:hover:bg-[#221f1b]/50 transition-colors space-y-2.5"
+          {/* ===================================================================
+              SECTION B: UNIFIED IMSLP EDITIONS — FILTER, SORT & COLLAPSIBLE GROUPS
+             =================================================================== */}
+          <div className="p-6 space-y-5">
+            {/* Smart Instrument Filter + Search + Sort Bar */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter publisher, editor, plate, instrument..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-[#141210] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-stone-500 dark:text-stone-400">
+                    <ArrowUpDown className="w-3 h-3" />
+                    Sort:
+                  </span>
+                  <select
+                    aria-label="Sort IMSLP editions"
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as SortMode)}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#141210] text-xs font-medium text-stone-800 dark:text-stone-200 cursor-pointer focus:outline-none focus:border-[#9a7432] dark:focus:border-[#d4af6a]"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
-                          >
-                            {meta.label}
-                          </span>
-                          <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
-                            {layer.title}
-                          </span>
-                          {layer.is_locked && (
-                            <span
-                              title="Locked reference layer — subscribe read-only or fork to customize"
-                              className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400"
-                            >
-                              <Lock className="w-2.5 h-2.5" />
-                              Locked
-                            </span>
-                          )}
-                          {layer.visibility !== "public" && (
-                            <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                              {layer.visibility}
-                            </span>
-                          )}
-                        </div>
+                    <option value="smart">Smart (Overlays &amp; Standard)</option>
+                    <option value="likes">Most Liked</option>
+                    <option value="imslp">IMSLP Page Order</option>
+                    <option value="newest">Newest Editions First</option>
+                    <option value="oldest">Oldest / First Editions</option>
+                  </select>
+                </div>
+              </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-stone-500 dark:text-stone-400">
-                          <span>
-                            By <strong className="font-medium text-stone-700 dark:text-stone-300">{layer.author_name}</strong>
-                            {layer.author_role ? ` · ${layer.author_role}` : ""}
-                          </span>
-                          {layer.tradition_tag && (
-                            <span className="text-[#8a6526] dark:text-[#d4af6a]">
-                              {layer.tradition_tag}
-                            </span>
-                          )}
-                          <span>
-                            v{layer.version} · {layer.mark_count} marks across {layer.page_count_annotated}{" "}
-                            {layer.page_count_annotated === 1 ? "page" : "pages"}
-                          </span>
-                        </div>
+              {/* Instrument Filter Pills */}
+              {instrumentFacets.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-stone-400 mr-1 shrink-0">
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Part:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInstrumentFilter("all")}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                      instrumentFilter === "all"
+                        ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
+                        : "bg-stone-100 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700"
+                    }`}
+                  >
+                    All ({editions.length})
+                  </button>
+                  {instrumentFacets.map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => {
+                        const next = instrumentFilter === f.key ? "all" : f.key;
+                        setInstrumentFilter(next);
+                        if (next !== "all" && next !== "full_score") {
+                          setCollapsedCategories((prev) => {
+                            const s = new Set(prev);
+                            s.delete("part");
+                            return s;
+                          });
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                        instrumentFilter === f.key
+                          ? "bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
+                          : "bg-stone-100 dark:bg-stone-800/80 text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700"
+                      }`}
+                    >
+                      {f.label}
+                      <span className="ml-1 opacity-65 text-[10.5px]">{f.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-                        {layer.description && (
-                          <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed pt-0.5">
-                            {layer.description}
-                          </p>
-                        )}
+            {/* Collapsible Category Groups */}
+            {groupedEditions.length === 0 ? (
+              <div className="py-8 text-center text-xs text-stone-500 dark:text-stone-400 space-y-2">
+                <p>No editions match your current filter.</p>
+                {(instrumentFilter !== "all" || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInstrumentFilter("all");
+                      setSearchQuery("");
+                    }}
+                    className="px-3 py-1 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 font-medium cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groupedEditions.map((group) => {
+                  const isSearchingOrFiltering =
+                    instrumentFilter !== "all" || searchQuery.trim().length > 0;
+                  const isCollapsed =
+                    !isSearchingOrFiltering && collapsedCategories.has(group.key);
+                  const showAll =
+                    isSearchingOrFiltering || expandedCategories.has(group.key);
+                  const DEFAULT_LIMIT = 5;
+                  const visibleItems = showAll
+                    ? group.items
+                    : group.items.slice(0, DEFAULT_LIMIT);
+                  const hiddenCount = Math.max(0, group.items.length - visibleItems.length);
 
-                        {sf && (
-                          <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-stone-500 dark:text-stone-400">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100/90 dark:bg-stone-800/80 text-stone-700 dark:text-stone-300">
-                              <FileMusic className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a]" />
-                              {sf.part_name || "Score"}
-                              {sf.publisher ? ` · ${sf.publisher}` : ""}
-                              {sf.plate_number ? ` · Pl. ${sf.plate_number}` : ""}
-                            </span>
-                            {sf.imslp_file_id && (
-                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                                {sf.imslp_file_id}
-                              </span>
-                            )}
-                            {sf.imslp_page_url && (
-                              <a
-                                href={sf.imslp_page_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-0.5 text-[#9a7432] dark:text-[#d4af6a] hover:underline"
-                              >
-                                Matched PDF on IMSLP
-                                <ExternalLink className="w-2.5 h-2.5" />
-                              </a>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleLayerVote(layer.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
-                        >
-                          <ThumbsUp className="w-3 h-3" />
-                          {layer.upvotes}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleForkLayer(layer)}
-                          title="Fork this layer to customize your own markings"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
-                        >
-                          <GitFork className="w-3 h-3" />
-                          Fork{layer.fork_count > 0 ? ` (${layer.fork_count})` : ""}
-                        </button>
-
-                        {layer.share_code && (
-                          <button
-                            type="button"
-                            onClick={() => copyShareLink(layer)}
-                            title="Copy share endpoint for standalone reader / QR sync"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
-                          >
-                            {copiedId === `share-${layer.id}` ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                Copied
-                              </>
-                            ) : (
-                              <>
-                                <Share2 className="w-3 h-3" />
-                                Share
-                              </>
-                            )}
-                          </button>
-                        )}
-
-                        <a
-                          href={`/api/v1/scores/layers/${layer.id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-xs font-medium text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
-                        >
-                          JSON
-                          <ExternalLink className="w-2.5 h-2.5 opacity-75" />
-                        </a>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      ) : editions.length === 0 ? (
-        <div className="px-6 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-stone-500 dark:text-stone-400">
-          <span>
-            Browse available scores, parts, and editions directly on IMSLP.
-          </span>
-          <a
-            href={imslpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d] font-medium shrink-0"
-          >
-            <FileMusic className="w-3.5 h-3.5" />
-            Open IMSLP Page
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-      ) : (
-        <div>
-          {/* Score Kind Filter Bar */}
-          <div className="px-6 py-2.5 border-b border-stone-100 dark:border-stone-800/70 flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "all", label: "All Editions" },
-                { id: "full_score", label: "Full / Study Scores" },
-                { id: "part", label: "Orchestral & Solo Parts" },
-                { id: "other", label: "Vocal / Arrangements" },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setKindFilter(f.id)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                  kindFilter === f.id
-                    ? "bg-stone-900 dark:bg-[#e3c27d] text-white dark:text-stone-950"
-                    : "bg-stone-100 dark:bg-stone-800/80 text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          <ul className="divide-y divide-stone-100 dark:divide-stone-800/80">
-            {filteredEditions.map((ed, idx) => {
-              const key = ed.fileName || ed.imslpId || `${idx}-${ed.description}`;
-              const count = voteCounts[key] ?? 0;
-              const liked = myVotes.has(key);
-              const multiFiles = ed.files && ed.files.length > 1 ? ed.files : [];
-              const isExpanded = expandedBlocks.has(idx);
-
-              // Check if any file in this block already has registered overlays
-              const matchedFilesInBlock = (ed.files ?? [])
-                .map(
-                  (f) =>
-                    registeredByFilename.get(f.fileName.toLowerCase()) ||
-                    (f.imslpFileId ? registeredByImslpId.get(f.imslpFileId.toUpperCase()) : undefined)
-                )
-                .filter((x): x is ScoreFileWithCount => Boolean(x));
-
-              const totalBlockLayers = matchedFilesInBlock.reduce(
-                (acc, sf) => acc + (sf.public_layer_count ?? 0),
-                0
-              );
-
-              return (
-                <li
-                  key={key}
-                  className="px-6 py-3.5 hover:bg-[#faf8f4]/60 dark:hover:bg-[#221f1b]/60 transition-colors"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium text-stone-900 dark:text-stone-100">
-                          {ed.description}
-                        </span>
-                        {ed.imslpId && (
-                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                            {ed.imslpId}
-                          </span>
-                        )}
-                        {totalBlockLayers > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab("layers")}
-                            className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 cursor-pointer"
-                          >
-                            <Layers className="w-2.5 h-2.5" />
-                            {totalBlockLayers} shared {totalBlockLayers === 1 ? "layer" : "layers"}
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-stone-500 dark:text-stone-400">
-                        {ed.publisher && <span>{ed.publisher}</span>}
-                        {ed.editor && <span>Ed. {ed.editor}</span>}
-                        {ed.plateNumber && <span>Pl. {ed.plateNumber}</span>}
-                        {ed.copyright && (
-                          <span className="text-[11px] opacity-80">
-                            {ed.copyright}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
-                      {multiFiles.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => toggleExpandBlock(idx)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
-                        >
-                          {isExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          )}
-                          {multiFiles.length} Parts
-                        </button>
-                      )}
-
+                  return (
+                    <div
+                      key={group.key}
+                      className="rounded-xl border border-stone-200/80 dark:border-stone-800/80 overflow-hidden bg-stone-50/40 dark:bg-[#141210]/60"
+                    >
+                      {/* Collapsible Group Header */}
                       <button
                         type="button"
-                        onClick={() => toggleVote(key)}
-                        title={
-                          userId
-                            ? "Recommend this edition"
-                            : "Sign in to recommend editions"
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                          liked
-                            ? "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
-                            : "border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:border-stone-400"
-                        }`}
+                        onClick={() => toggleCategoryCollapsed(group.key)}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left bg-stone-50/90 dark:bg-[#181613] hover:bg-stone-100/70 dark:hover:bg-[#1e1b17] transition-colors cursor-pointer"
                       >
-                        <Heart
-                          className={`w-3 h-3 ${liked ? "fill-current" : ""}`}
-                        />
-                        {count > 0 ? count : "Like"}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {isCollapsed ? (
+                            <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
+                                {group.title}
+                              </span>
+                              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-full bg-stone-200/70 dark:bg-stone-800 text-stone-600 dark:text-stone-300">
+                                {group.items.length}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                              {group.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-[11px] text-stone-400 shrink-0 hidden sm:inline">
+                          {isCollapsed ? "Expand" : "Collapse"}
+                        </span>
                       </button>
 
-                      <a
-                        href={ed.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-xs font-medium text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
-                      >
-                        <FileMusic className="w-3.5 h-3.5" />
-                        {multiFiles.length > 0 ? "First File" : "Open Score"}
-                        <ExternalLink className="w-3 h-3 opacity-75" />
-                      </a>
-                    </div>
-                  </div>
+                      {/* Group Items */}
+                      {!isCollapsed && (
+                        <div className="divide-y divide-stone-200/70 dark:divide-stone-800/70 bg-white dark:bg-[#191714]">
+                          {visibleItems.map((item) => {
+                            const { ed, voteKey, likes, correlated } = item;
+                            const liked = myVotes.has(voteKey);
+                            const allParts = ed.files ?? [];
+                            const matchingParts =
+                              instrumentFilter !== "all" && instrumentFilter !== "full_score"
+                                ? allParts.filter((f) => f.instrumentGroup === instrumentFilter)
+                                : allParts;
+                            const isMultiPart = allParts.length > 1;
+                            const autoExpandForInst =
+                              instrumentFilter !== "all" &&
+                              instrumentFilter !== "full_score" &&
+                              matchingParts.length > 0;
+                            const isExpanded =
+                              autoExpandForInst || expandedBlocks.has(voteKey);
+                            const showInlineLayerList = expandedInlineLayers.has(voteKey);
+                            const sizeLabel = formatFileSize(ed.fileSizeBytes);
 
-                  {/* Expanded Multi-Part Files Grid */}
-                  {isExpanded && multiFiles.length > 0 && (
-                    <div className="mt-3 pt-3 border-t border-stone-100 dark:border-stone-800/70 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                      {multiFiles.map((part) => {
-                        const reg =
-                          registeredByFilename.get(part.fileName.toLowerCase()) ||
-                          (part.imslpFileId
-                            ? registeredByImslpId.get(part.imslpFileId.toUpperCase())
-                            : undefined);
-                        return (
-                          <a
-                            key={`${idx}-${part.fileIndex}-${part.fileName}`}
-                            href={part.imslpPageUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-[#141210] hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium text-stone-800 dark:text-stone-200 truncate">
-                                {part.partName}
+                            return (
+                              <div key={voteKey} className="p-4 space-y-3 hover:bg-stone-50/50 dark:hover:bg-[#1d1a16]/50 transition-colors">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                  {/* Left: First-Page Miniature Thumbnail + Edition Metadata */}
+                                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                                    <div
+                                      onMouseEnter={(e) =>
+                                        showHoverPreview(e, {
+                                          title: ed.description || "IMSLP Score",
+                                          subtitle: [
+                                            ed.publisher,
+                                            ed.editor ? `Ed. ${ed.editor}` : null,
+                                            ed.plateNumber ? `Pl. ${ed.plateNumber}` : null,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" · "),
+                                          fileName: ed.fileName,
+                                          thumbUrl: ed.thumbUrl,
+                                          fileSizeBytes: ed.fileSizeBytes,
+                                        })
+                                      }
+                                      onMouseLeave={() => setHoverPreview(null)}
+                                      className="w-10 h-14 shrink-0 rounded border border-stone-200 dark:border-stone-700/90 bg-white overflow-hidden flex items-center justify-center shadow-xs cursor-zoom-in relative group"
+                                      title="Hover to preview first page"
+                                    >
+                                      {ed.thumbUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img
+                                          src={ed.thumbUrl}
+                                          alt={`First page of ${ed.description}`}
+                                          loading="lazy"
+                                          className="w-full h-full object-cover object-top"
+                                        />
+                                      ) : (
+                                        <FileMusic className="w-4 h-4 text-stone-400" />
+                                      )}
+                                    </div>
+
+                                    <div className="min-w-0 space-y-1 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6] leading-snug">
+                                          {ed.publisher || ed.description}
+                                        </p>
+                                        {ed.editionYear &&
+                                          !(ed.publisher || "").includes(String(ed.editionYear)) && (
+                                            <span className="font-mono text-[11px] text-stone-400">
+                                              {ed.editionYear}
+                                            </span>
+                                          )}
+                                        {correlated.layers.length > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleInlineLayers(voteKey)}
+                                            className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-950/70 border border-amber-300/60 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d] hover:opacity-90 cursor-pointer"
+                                          >
+                                            <Layers className="w-2.5 h-2.5" />
+                                            {correlated.layers.length} shared layer
+                                            {correlated.layers.length === 1 ? "" : "s"}
+                                          </button>
+                                        )}
+                                        {correlated.vault && (
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300">
+                                            <HardDrive className="w-2.5 h-2.5" />
+                                            Saved locally
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-stone-500 dark:text-stone-400">
+                                        {ed.publisher && <span>{ed.description}</span>}
+                                        {ed.editor && <span>Ed. {ed.editor}</span>}
+                                        {ed.plateNumber && (
+                                          <span className="font-mono text-[11px]">
+                                            Pl. {ed.plateNumber}
+                                          </span>
+                                        )}
+                                        {sizeLabel && (
+                                          <span className="font-mono text-[10.5px] text-stone-400">
+                                            {sizeLabel}
+                                          </span>
+                                        )}
+                                        {ed.copyright && (
+                                          <span className="text-[11px] text-stone-400">
+                                            · {ed.copyright}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Right: Action Buttons */}
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    {isMultiPart && (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleExpandBlock(voteKey)}
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                          isExpanded
+                                            ? "bg-stone-900 dark:bg-stone-200 border-stone-900 dark:border-stone-200 text-white dark:text-stone-950"
+                                            : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                                        }`}
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <ChevronRight className="w-3.5 h-3.5" />
+                                        )}
+                                        {allParts.length} Parts
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleVote(voteKey)}
+                                      title={
+                                        userId
+                                          ? "Recommend this edition"
+                                          : "Sign in to recommend editions"
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                        liked
+                                          ? "bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                                          : "border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:border-stone-400"
+                                      }`}
+                                    >
+                                      <Heart className={`w-3 h-3 ${liked ? "fill-current" : ""}`} />
+                                      {likes > 0 ? likes : "Like"}
+                                    </button>
+
+                                    {!isMultiPart && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenPartOrEdition({
+                                            title: ed.publisher || ed.description,
+                                            partName: ed.description,
+                                            publisher: ed.publisher,
+                                            imslpUrl: ed.url,
+                                            imslpFileId: ed.imslpId,
+                                            imslpFilename: ed.fileName,
+                                            scoreFileId: correlated.primaryReg?.id ?? null,
+                                            thumbUrl: ed.thumbUrl ?? null,
+                                            layerCount: correlated.layers.length,
+                                          })
+                                        }
+                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                          correlated.vault
+                                            ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                            : "bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d] hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                        }`}
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        {correlated.vault ? "Open Cached" : "Preview"}
+                                      </button>
+                                    )}
+
+                                    <a
+                                      href={ed.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title="Open on IMSLP"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a] transition-colors"
+                                    >
+                                      <span>{isMultiPart ? "IMSLP" : "PDF"}</span>
+                                      <ExternalLink className="w-3 h-3 opacity-75" />
+                                    </a>
+                                  </div>
+                                </div>
+
+                                {/* Inline Expandable Correlated Shared Layers for this Edition */}
+                                {showInlineLayerList && correlated.layers.length > 0 && (
+                                  <div className="pl-2 sm:pl-13 space-y-1.5 pt-1">
+                                    {correlated.layers.map((layer) => renderCompactLayerRow(layer))}
+                                  </div>
+                                )}
+
+                                {/* Expanded Multi-Part Grid (with Hover Thumbnail Preview + Inline Overlay & Vault Badges!) */}
+                                {isExpanded && matchingParts.length > 0 && (
+                                  <div className="pt-3 border-t border-stone-100 dark:border-stone-800/70 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    {matchingParts.map((part) => {
+                                      const partInfo = getPartCorrelatedInfo(part);
+                                      const partCachedThumb =
+                                        part.thumbUrl ??
+                                        partThumbCache[part.fileName]?.thumbUrl ??
+                                        null;
+                                      const hasLayers = partInfo.layers.length > 0;
+                                      return (
+                                        <div
+                                          key={`${voteKey}-${part.fileIndex}-${part.fileName}`}
+                                          onMouseEnter={(e) =>
+                                            showHoverPreview(e, {
+                                              title: part.partName,
+                                              subtitle: [
+                                                ed.publisher,
+                                                ed.plateNumber ? `Pl. ${ed.plateNumber}` : null,
+                                              ]
+                                                .filter(Boolean)
+                                                .join(" · "),
+                                              fileName: part.fileName,
+                                              thumbUrl: partCachedThumb,
+                                              fileSizeBytes: part.fileSizeBytes,
+                                            })
+                                          }
+                                          onMouseLeave={() => setHoverPreview(null)}
+                                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                                            hasLayers
+                                              ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300/70 dark:border-amber-800/70"
+                                              : "bg-stone-50/70 dark:bg-[#141210] border-stone-200/80 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                                          }`}
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="font-medium text-stone-800 dark:text-stone-100 truncate flex items-center gap-1.5">
+                                              <span className="truncate">{part.partName}</span>
+                                              {partInfo.vault && (
+                                                <span
+                                                  title="Saved locally in your browser — opens in 1 click"
+                                                  className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                                />
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-1.5 text-[10px] text-stone-400 truncate">
+                                              {hasLayers ? (
+                                                <span className="font-semibold text-[#8a6526] dark:text-[#e3c27d]">
+                                                  {partInfo.layers.length} overlay
+                                                  {partInfo.layers.length === 1 ? "" : "s"}
+                                                </span>
+                                              ) : (
+                                                <span className="font-mono truncate">
+                                                  {part.imslpFileId ||
+                                                    INSTRUMENT_LABELS[part.instrumentGroup] ||
+                                                    "Part"}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </div>
+
+                                          <div className="flex items-center gap-1 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleOpenPartOrEdition({
+                                                  title: ed.publisher || part.partName,
+                                                  partName: part.partName,
+                                                  publisher: ed.publisher,
+                                                  imslpUrl: part.imslpPageUrl,
+                                                  imslpFileId:
+                                                    part.imslpFileId ??
+                                                    partInfo.reg?.imslp_file_id ??
+                                                    null,
+                                                  imslpFilename: part.fileName,
+                                                  scoreFileId: partInfo.reg?.id ?? null,
+                                                  thumbUrl: partCachedThumb ?? ed.thumbUrl ?? null,
+                                                  layerCount: partInfo.layers.length,
+                                                })
+                                              }
+                                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                                partInfo.vault
+                                                  ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                                  : "bg-white dark:bg-stone-800 hover:bg-amber-50 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200"
+                                              }`}
+                                            >
+                                              <Eye className="w-3 h-3" />
+                                              {partInfo.vault ? "Open" : "Preview"}
+                                            </button>
+                                            <a
+                                              href={part.imslpPageUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              title="Open part on IMSLP"
+                                              className="p-1 rounded-md text-stone-400 hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+                                            >
+                                              <ExternalLink className="w-3 h-3" />
+                                            </a>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
-                              <div className="font-mono text-[10px] text-stone-400 truncate">
-                                {part.imslpFileId || part.fileName}
-                              </div>
+                            );
+                          })}
+
+                          {/* Show More / Fewer Toggle */}
+                          {(hiddenCount > 0 || (showAll && group.items.length > DEFAULT_LIMIT && !isSearchingOrFiltering)) && (
+                            <div className="px-4 py-2.5 bg-stone-50/70 dark:bg-[#151310] text-center">
+                              <button
+                                type="button"
+                                onClick={() => toggleCategoryShowAll(group.key)}
+                                className="text-xs font-semibold text-[#9a7432] dark:text-[#d4af6a] hover:underline cursor-pointer"
+                              >
+                                {hiddenCount > 0
+                                  ? `Show all ${group.items.length} ${group.title.toLowerCase()} (+${hiddenCount} more)`
+                                  : "Show fewer"}
+                              </button>
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {reg && (reg.public_layer_count ?? 0) > 0 && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold">
-                                  {reg.public_layer_count}L
-                                </span>
-                              )}
-                              <ExternalLink className="w-3 h-3 text-stone-400" />
-                            </div>
-                          </a>
-                        );
-                      })}
+                          )}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      {/* Floating First-Page IMSLP Sheet Music Preview Popover (Hover) */}
+      {hoverPreview && (
+        <div
+          style={{ left: hoverPreview.x, top: hoverPreview.y }}
+          className="hidden md:block fixed z-50 pointer-events-none w-[280px] rounded-xl bg-[#161411]/95 backdrop-blur-md border border-amber-700/50 shadow-2xl overflow-hidden"
+        >
+          <div className="bg-white min-h-[220px] max-h-[340px] overflow-hidden flex items-center justify-center relative">
+            {hoverPreview.loading ? (
+              <div className="flex flex-col items-center gap-2 py-12 text-stone-500 text-xs">
+                <Loader2 className="w-5 h-5 animate-spin text-[#9a7432]" />
+                <span>Loading page 1 preview...</span>
+              </div>
+            ) : hoverPreview.thumbUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={hoverPreview.thumbUrl}
+                alt={`Page 1 preview of ${hoverPreview.title}`}
+                className="w-full h-auto block"
+              />
+            ) : (
+              <div className="py-12 px-4 text-center text-xs text-stone-400">
+                No page 1 thumbnail published on IMSLP for this file.
+              </div>
+            )}
+          </div>
+          <div className="px-3 py-2 space-y-0.5 border-t border-stone-800">
+            <div className="text-xs font-semibold text-[#f3efe6] truncate">
+              {hoverPreview.title}
+            </div>
+            <div className="text-[10.5px] text-stone-400 flex items-center justify-between gap-2">
+              <span className="truncate">{hoverPreview.subtitle || "IMSLP Sheet Music"}</span>
+              {formatFileSize(hoverPreview.fileSizeBytes) && (
+                <span className="font-mono text-[#e3c27d] shrink-0">
+                  {formatFileSize(hoverPreview.fileSizeBytes)}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <ScorePdfPreviewModal
         isOpen={previewOpen}
         onClose={() => setPreviewOpen(false)}
@@ -1315,6 +2309,7 @@ export function WorkImslpEditions({
         workTitle={workTitle}
         workKeySignature={workKeySignature}
         initialFile={selectedLocalPdf}
+        targetPartContext={targetPartContext}
         layers={layers}
         scoreFiles={scoreFiles}
         userId={userId}
@@ -1322,6 +2317,9 @@ export function WorkImslpEditions({
         isAdmin={isAdmin}
         onLayersUpdated={() => {
           refreshBackboneData(accessToken);
+        }}
+        onPdfCached={() => {
+          refreshVault();
         }}
       />
     </section>
