@@ -276,7 +276,16 @@ export function WorkListeningPanel({
       const detail = (e as CustomEvent<OpusListenMovementDetail>).detail;
       if (!detail || detail.workId !== workId) return;
 
-      sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const scrollPlayerIntoView = () => {
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            sectionRef.current?.scrollIntoView({
+              behavior: "smooth",
+              block: "start",
+            });
+          }, 60);
+        });
+      };
 
       const estimatedSec = Math.max(0, Math.round(detail.startSeconds || 0));
       const movKey = String(detail.movementNumber);
@@ -314,6 +323,7 @@ export function WorkListeningPanel({
             : prev
         );
         setIsPlaying(true);
+        scrollPlayerIntoView();
         return;
       }
 
@@ -359,6 +369,7 @@ export function WorkListeningPanel({
           isExactTimestamp: hasExact,
         });
         setIsPlaying(true);
+        scrollPlayerIntoView();
         return;
       }
 
@@ -381,6 +392,7 @@ export function WorkListeningPanel({
           isExactTimestamp: false,
         });
         setIsPlaying(true);
+        scrollPlayerIntoView();
       }
     }
 
@@ -732,14 +744,18 @@ export function WorkListeningPanel({
           Listen &amp; Reference Recordings
         </h2>
         <div className="flex items-center gap-2">
-          {isAdmin && !addingRec && (
+          {isAdmin && (
             <button
               type="button"
-              onClick={() => setAddingRec(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
+              onClick={() => setAddingRec((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                addingRec
+                  ? "border-amber-400/70 bg-amber-50 dark:bg-amber-950/50 text-[#9a7432] dark:text-[#e5c27b]"
+                  : "border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-stone-700 dark:text-stone-300 hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+              }`}
             >
-              <Plus className="w-3 h-3" />
-              Add Recording
+              {addingRec ? <X className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+              {addingRec ? "Close Form" : "Add Recording"}
             </button>
           )}
           {(hasCurated || recordings.length > 0) && (
@@ -767,6 +783,204 @@ export function WorkListeningPanel({
           </button>
         </div>
       </div>
+
+      {/* Admin Add Recording Form (opens directly beneath header so it's immediately visible) */}
+      {isAdmin && addingRec && (
+        <form
+          onSubmit={handleAddRecording}
+          className="p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-amber-300/70 dark:border-amber-800/70 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+              Add Reference Recording
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSearchAppleMusic}
+                disabled={searchingItunes}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-50 dark:bg-pink-950/40 border border-pink-200 dark:border-pink-800 text-[11px] font-semibold text-pink-700 dark:text-pink-300 hover:bg-pink-100/80 cursor-pointer"
+              >
+                {searchingItunes ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Search className="w-3 h-3" />
+                )}
+                Auto-Find on Apple Music
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingRec(false)}
+                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {itunesMatches.length > 0 && (
+            <div className="rounded-xl border border-pink-200/80 dark:border-pink-900/60 bg-white dark:bg-[#191714] divide-y divide-stone-100 dark:divide-stone-800 max-h-40 overflow-y-auto">
+              {itunesMatches.map((m) => (
+                <button
+                  key={m.collectionId}
+                  type="button"
+                  onClick={() => {
+                    const yr = m.releaseDate
+                      ? new Date(m.releaseDate).getUTCFullYear()
+                      : "";
+                    setRecForm((f) => ({
+                      ...f,
+                      performers_text: f.performers_text || m.artistName,
+                      recording_year: f.recording_year || String(yr),
+                      apple_music_url: m.collectionViewUrl,
+                      notes: f.notes || m.collectionName,
+                    }));
+                    setItunesMatches([]);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-pink-50/50 dark:hover:bg-pink-950/30 text-xs cursor-pointer"
+                >
+                  <span className="font-semibold text-stone-900 dark:text-stone-100 block truncate">
+                    {m.collectionName}
+                  </span>
+                  <span className="text-[11px] text-stone-500">
+                    {m.artistName}
+                    {m.releaseDate
+                      ? ` · ${new Date(m.releaseDate).getUTCFullYear()}`
+                      : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              type="text"
+              required
+              autoFocus
+              placeholder="Soloist(s) / Performers * (e.g. Berliner Philharmoniker · Karajan)"
+              value={recForm.performers_text}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, performers_text: e.target.value }))
+              }
+              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="text"
+              placeholder="Conductor (optional)"
+              value={recForm.conductor}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, conductor: e.target.value }))
+              }
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="text"
+              placeholder="Orchestra / Ensemble (optional)"
+              value={recForm.orchestra_or_ensemble}
+              onChange={(e) =>
+                setRecForm((f) => ({
+                  ...f,
+                  orchestra_or_ensemble: e.target.value,
+                }))
+              }
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="text"
+              placeholder="Label (e.g. Deutsche Grammophon)"
+              value={recForm.label}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, label: e.target.value }))
+              }
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                placeholder="Year (e.g. 1963)"
+                value={recForm.recording_year}
+                onChange={(e) =>
+                  setRecForm((f) => ({ ...f, recording_year: e.target.value }))
+                }
+                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
+              />
+              <input
+                type="text"
+                placeholder="Length (mm:ss)"
+                value={recForm.duration_mmss}
+                onChange={(e) =>
+                  setRecForm((f) => ({ ...f, duration_mmss: e.target.value }))
+                }
+                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
+              />
+            </div>
+            <input
+              type="url"
+              placeholder="YouTube URL (optional — chapters auto-detected)"
+              value={recForm.youtube_url}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, youtube_url: e.target.value }))
+              }
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="url"
+              placeholder="Apple Music Album/Track URL (optional)"
+              value={recForm.apple_music_url}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, apple_music_url: e.target.value }))
+              }
+              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="url"
+              placeholder="Spotify Album/Track URL (optional)"
+              value={recForm.spotify_url}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, spotify_url: e.target.value }))
+              }
+              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
+            />
+            <input
+              type="text"
+              placeholder="Brief note (e.g. Iconic 1963 DG stereo cycle)"
+              value={recForm.notes}
+              onChange={(e) =>
+                setRecForm((f) => ({ ...f, notes: e.target.value }))
+              }
+              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
+            />
+          </div>
+          {recError && (
+            <p className="text-xs text-red-600 dark:text-red-400">{recError}</p>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recForm.is_reference}
+                onChange={(e) =>
+                  setRecForm((f) => ({ ...f, is_reference: e.target.checked }))
+                }
+              />
+              Mark as Benchmark Reference Recording
+            </label>
+            <button
+              type="submit"
+              disabled={savingRec}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
+            >
+              {savingRec ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              Save Recording
+            </button>
+          </div>
+        </form>
+      )}
 
       {recordingNotes && (
         <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/70 dark:border-stone-800/70 rounded-xl px-3.5 py-2.5">
@@ -981,7 +1195,7 @@ export function WorkListeningPanel({
           <span className="text-sm font-semibold">
             Play Curated Reference Recording on Opus Archive
           </span>
-          {recordingNotes && (
+      {recordingNotes && (
             <span className="text-xs text-stone-300 max-w-md text-center">
               {recordingNotes}
             </span>
@@ -1279,203 +1493,6 @@ export function WorkListeningPanel({
             })}
           </div>
         </div>
-      )}
-
-      {/* Admin Add Recording Form (with 1-click Auto-Find on Apple Music!) */}
-      {isAdmin && addingRec && (
-        <form
-          onSubmit={handleAddRecording}
-          className="p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-amber-300/70 dark:border-amber-800/70 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-              Add Reference Recording
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSearchAppleMusic}
-                disabled={searchingItunes}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-50 dark:bg-pink-950/40 border border-pink-200 dark:border-pink-800 text-[11px] font-semibold text-pink-700 dark:text-pink-300 hover:bg-pink-100/80 cursor-pointer"
-              >
-                {searchingItunes ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Search className="w-3 h-3" />
-                )}
-                Auto-Find on Apple Music
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddingRec(false)}
-                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {itunesMatches.length > 0 && (
-            <div className="rounded-xl border border-pink-200/80 dark:border-pink-900/60 bg-white dark:bg-[#191714] divide-y divide-stone-100 dark:divide-stone-800 max-h-40 overflow-y-auto">
-              {itunesMatches.map((m) => (
-                <button
-                  key={m.collectionId}
-                  type="button"
-                  onClick={() => {
-                    const yr = m.releaseDate
-                      ? new Date(m.releaseDate).getUTCFullYear()
-                      : "";
-                    setRecForm((f) => ({
-                      ...f,
-                      performers_text: f.performers_text || m.artistName,
-                      recording_year: f.recording_year || String(yr),
-                      apple_music_url: m.collectionViewUrl,
-                      notes: f.notes || m.collectionName,
-                    }));
-                    setItunesMatches([]);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-pink-50/50 dark:hover:bg-pink-950/30 text-xs cursor-pointer"
-                >
-                  <span className="font-semibold text-stone-900 dark:text-stone-100 block truncate">
-                    {m.collectionName}
-                  </span>
-                  <span className="text-[11px] text-stone-500">
-                    {m.artistName}
-                    {m.releaseDate
-                      ? ` · ${new Date(m.releaseDate).getUTCFullYear()}`
-                      : ""}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input
-              type="text"
-              required
-              placeholder="Soloist(s) / Performers * (e.g. Berliner Philharmoniker · Karajan)"
-              value={recForm.performers_text}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, performers_text: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Conductor (optional)"
-              value={recForm.conductor}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, conductor: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Orchestra / Ensemble (optional)"
-              value={recForm.orchestra_or_ensemble}
-              onChange={(e) =>
-                setRecForm((f) => ({
-                  ...f,
-                  orchestra_or_ensemble: e.target.value,
-                }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Label (e.g. Deutsche Grammophon)"
-              value={recForm.label}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, label: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                placeholder="Year (e.g. 1963)"
-                value={recForm.recording_year}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, recording_year: e.target.value }))
-                }
-                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-              />
-              <input
-                type="text"
-                placeholder="Length (mm:ss)"
-                value={recForm.duration_mmss}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, duration_mmss: e.target.value }))
-                }
-                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-              />
-            </div>
-            <input
-              type="url"
-              placeholder="YouTube URL (optional)"
-              value={recForm.youtube_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, youtube_url: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="url"
-              placeholder="Apple Music Album/Track URL (optional)"
-              value={recForm.apple_music_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, apple_music_url: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="url"
-              placeholder="Spotify Album/Track URL (optional)"
-              value={recForm.spotify_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, spotify_url: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Brief note (e.g. Iconic 1963 DG stereo cycle)"
-              value={recForm.notes}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, notes: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-          </div>
-          {recError && (
-            <p className="text-xs text-red-600 dark:text-red-400">{recError}</p>
-          )}
-          <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={recForm.is_reference}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, is_reference: e.target.checked }))
-                }
-              />
-              Mark as Benchmark Reference Recording
-            </label>
-            <button
-              type="submit"
-              disabled={savingRec}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
-            >
-              {savingRec ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5" />
-              )}
-              Save Recording
-            </button>
-          </div>
-        </form>
       )}
     </section>
   );

@@ -14,7 +14,7 @@
 - [x] Public REST API v1 (`/api/v1/*`) with CORS and edge caching
 - [x] Secure Admin Panel (`/admin`) with Supabase Auth, `app_metadata.role = 'admin'` RLS, full CRUD, and live `site_settings`
 - [x] IMSLP MediaWiki API integration (`imslp_url` on composers & works, UI buttons, API fields, Admin editor, daily sync)
-- [x] Server-backed `/works` search, instrument chips, IMSLP filter, and pagination across all 20,599+ works
+- [x] Server-backed `/works` search, instrument chips, IMSLP filter, and pagination across 20,000+ works
 
 ---
 
@@ -22,7 +22,7 @@
 
 - [x] Created `public.work_movements` with RLS and folded 2,832 movement rows cleanly under parent works (`scripts/hygiene-catalog.mjs`)
 - [x] Prevented `sync-musicbrainz.mjs` from importing individual movements as standalone works
-- [x] Added IMSLP `{{Work Info}}` wikitext harvester in `sync-imslp.mjs` (batch-fetching 20 pages per API request for year, key, instrumentation, duration, and movement count)
+- [x] Added IMSLP `{{Work Info}}` wikitext harvester in `sync-imslp.mjs`
 - [x] Expanded `CATALOG_REGEX` (`G.`, `MWV`, `TH`, `CT`, `FS`, `JB`, `WAB`, `TrV`, `FP`, `JW`, `MS`, `EG`)
 - [ ] Optional polish: split `AdminPanel.tsx` into modular sub-components
 
@@ -30,17 +30,16 @@
 
 ## Phase 1 — Dedicated Work Pages & Movements ✅
 
-- [x] Added unique SEO `slug` column + automatic Postgres trigger (`works_set_slug`) across all 20,599 works
+- [x] Added unique SEO `slug` column + automatic Postgres trigger (`works_set_slug`)
 - [x] Built `/works/[slug]` with dynamic SEO metadata, composer mini-card, IMSLP CTA, at-a-glance metadata grid, instrumentation, program notes, numbered `work_movements`, and related repertoire
 - [x] Exposed `/api/v1/works/[slug]` with nested `movements` and `related_works`
-- [x] Linked work titles across composer pages, `/works`, and live search to `/works/[slug]`
 
 ---
 
 ## Phase 2 — Reference Recordings & IMSLP Score Editions ✅
 
-- [x] Added `youtube_url`, `spotify_url`, `apple_music_url`, and `recording_notes` to `public.works`, API, and Admin Panel
-- [x] Built `WorkListeningPanel` with lazy-loaded YouTube embed for curated recordings + one-click YouTube/Spotify/Apple Music links for all works
+- [x] Added `youtube_url`, `spotify_url`, `apple_music_url`, `recording_notes`, and structured `public.work_recordings`
+- [x] Built `WorkListeningPanel` with unified inline YouTube / Apple Music / Spotify player and one-click platform links
 - [x] Built `/api/v1/imslp/editions` (brace-balanced wikitext parser, 24h edge-cached) and `WorkImslpEditions` panel on `/works/[slug]`
 
 ---
@@ -48,7 +47,7 @@
 ## Phase 3 — Expanded Discovery, Graph & Analytics ✅
 
 - [x] Upgraded `InfluenceGraph` on `/explore` with Composer Lineage Focus search, Era filter, and Nationality filter
-- [x] Expanded `composer_relations` from 56 → 160 verified historical lineages via Wikidata SPARQL (`scripts/sync-relations.mjs`)
+- [x] Expanded `composer_relations` to 170+ verified historical lineages via Wikidata SPARQL
 - [x] Added Duration presets, Key Signature selector, and Composition Period filters to `/works`
 
 ---
@@ -56,10 +55,7 @@
 ## Phase 4 — Musician Accounts & My Studio Workspace ✅
 
 - [x] Created `public.user_repertoire`, `public.recital_programs`, and `public.recital_program_items` with strict `user_id = (select auth.uid())` RLS
-- [x] Built `/studio` (**My Studio**) with Sign In / Sign Up / Email Login Link and Free Starter quota (20 works & 1 program) vs Unlimited Pro/Admin
-- [x] Built Repertoire & Practice Tracker (statuses, 1–5 difficulty, Practiced Today, private notes, CSV export)
-- [x] Built Recital Program Builder (Half I / Intermission / Half II, reordering, live auto-summed timing, Print / Export PDF)
-- [x] Added one-click **Track Repertoire** & **Add to Program** actions on every `/works/[slug]` page
+- [x] Built `/studio` (**My Studio**) with Sign In / Sign Up / Email Login Link, Repertoire & Practice Tracker, and Recital Program Builder (Half I / Intermission / Half II, Print / Export PDF)
 
 ---
 
@@ -67,85 +63,162 @@
 
 - [x] Built interactive API Docs & live playground at `/docs/api`
 - [x] Built authenticated personal companion-app endpoints (`/api/v1/me/repertoire`, `/api/v1/me/programs`) scoped via Supabase Bearer JWT + RLS
-- [x] Added dynamic `/sitemap.xml` and `/robots.txt` (with `NEXT_PUBLIC_SITE_URL` support for custom domain migration)
+- [x] Added dynamic `/sitemap.xml` and `/robots.txt`
 - [ ] *(Later)* Attach custom domain & configure Stripe Checkout for Pro subscriptions
 
 ---
 
 # v2 — Refinement, Discovery & Practice Expansion
 
-## Phase 6 — Full 314-Composer Enrichment & Catalog Polish ✅
+## Phase 6 — Full Composer Enrichment & Catalog Polish ✅
 
-- [x] Backfilled Wikimedia portraits (`avatar_url` now 284 / 314 = 90.4%), `birth_place`, and editorial Wikipedia bios (`scripts/enrich-composers.mjs`)
-- [x] Completed IMSLP category + score-link sync across all 314 composers (5,735+ works linked)
-- [x] Upgraded `sync-imslp.mjs` to 50-page MediaWiki bulk batches, lifting composition years (+130%) and durations
-- [x] Folded remaining 789 opera scene/act sub-works into `public.work_movements` (now 3,621 structured movements) and normalized title whitespace
-
----
+- [x] Backfilled Wikimedia portraits (`avatar_url`), `birth_place`, and editorial Wikipedia bios
+- [x] Completed IMSLP category + score-link sync across all composers (5,735+ works linked)
+- [x] Folded opera scene/act sub-works into `public.work_movements` and normalized title whitespace
 
 ## Phase 7 — Global `⌘K` Search, Homepage Polish & Discovery Features ✅
 
 - [x] Global `⌘K` / `Ctrl+K` Command Palette (`CommandPalette.tsx`) accessible from every page
-- [x] Homepage *Masterwork of the Day* + *Milestone Anniversaries* spotlight + Composer Directory *Most Works* sort & search
-- [x] Smart Repertoire Finder + *Surprise Me* picker on `/works`
-- [x] *"Who Was Alive Then?"* Contemporaries lifespan overlap bar on every `/composers/[slug]` page
-- [x] Community Favorite Edition & Recording likes (`public.work_edition_votes`) on `/works/[slug]`
-
----
+- [x] Homepage *Masterwork of the Day*, *On This Day* birthdays spotlight, and Composer Directory *Random Discovery* default sort
+- [x] *"Who Was Alive Then?"* Contemporaries lifespan overlap bar on `/composers/[slug]`
+- [x] Community Favorite Edition & Recording likes (`public.work_edition_votes`)
 
 ## Phase 8 — Practice Session Timer, Weekly Stats & Studio UX Polish ✅
 
-- [x] Built live Practice Stopwatch & Session Logger (`public.practice_sessions` with `user_id = (select auth.uid())` RLS) inside `/studio`
+- [x] Built live Practice Stopwatch & Session Logger (`public.practice_sessions`) inside `/studio`
 - [x] Built 7-day Practice Activity bar chart, active day streak, and session history log
-
----
 
 ## Phase 9 — Shareable Recital Program Links ✅
 
-- [x] Added `is_public`, `share_slug`, and `performer_name` to `public.recital_programs` with public read-only RLS when `is_public = true`
-- [x] Built `/programs/[slug]` public concert sheet view with Print / Save PDF button and IMSLP score links for collaborators
-- [x] Rebuilt `/explore` with Interactive Composer Avatar Knowledge Graph (`KnowledgeGraphAtlas`), 3-stage Era → School → Genre `AlluvialFlowChart`, and Year-Crosshair Lifespan Timeline
+- [x] Added `is_public`, `share_slug`, and `performer_name` to `public.recital_programs`
+- [x] Built `/programs/[slug]` public concert sheet view with Print / Save PDF button and IMSLP score links
+- [x] Rebuilt `/explore` with Interactive Composer Avatar Knowledge Graph, Alluvial Flow Chart, and Lifespan Timeline
 
 ---
 
-# v3 — World Stage: Venues, Orchestras, Soloist Seasons & Live Triage
+# v3 — World Stage, Excerpts Lab, Score Overlay Backbone & Movements 2.0
 
 ## Phase 10 — Interactive World Venues Map, Orchestras & Soloist Calendars (`/stage`) ✅
 
-- [x] Created World Stage schema (`public.venues`, `public.performers`, `public.concert_events`, `public.concert_event_performers`, `public.concert_event_works`, `public.catalog_suggestions`) with strict RLS and indexed foreign keys
-- [x] Seeded 12 iconic world concert halls (Carnegie Hall, Philharmonie Berlin, David Geffen Hall, Musikverein, Concertgebouw, Wigmore Hall, Barbican Hall, Elbphilharmonie, Philharmonie de Paris, Walt Disney Concert Hall, Suntory Hall, Teatro alla Scala), 5 flagship orchestras (Berliner Philharmoniker, NY Philharmonic, Wiener Philharmoniker, LSO, Royal Concertgebouw Orchestra), and 14+ leading soloists & conductors (strong Cello, Piano, and Violin focus)
-- [x] Built interactive **MapLibre GL JS** Dark Matter vector atlas at `/stage` with venue pins, tour-route polylines, city/region zoom, and 4-way cross-filtering by Venue, Orchestra, Soloist, and Month
-- [x] Built dedicated Venue season pages (`/stage/venues/[slug]`) and Orchestra / Soloist tour calendar pages (`/stage/artists/[slug]`) with clickable `/works/[slug]` program items and subtle *"Cataloging Pending"* badges for unmatched repertoire
-- [x] Surfaced *"Live on the World Stage"* on `/works/[slug]` and exposed `/api/v1/stage` REST endpoints
-
----
+- [x] Built World Stage schema (`venues`, `performers`, `concert_events`, `concert_event_performers`, `concert_event_works`, `catalog_suggestions`)
+- [x] Built interactive **MapLibre GL JS** Dark Matter vector atlas at `/stage`, dedicated venue season pages (`/stage/venues/[slug]`), and artist tour calendars (`/stage/artists/[slug]`)
 
 ## Phase 11 — Weekly Season Ingestion Pipeline & `/admin` Suggestions Inbox ✅
 
-- [x] Built `scripts/sync-seasons.mjs` + `scripts/lib/season-parser.mjs` combining `Schema.org MusicEvent` JSON-LD / `.ics` extraction, NY Philharmonic CC0 Open Data JSON feed, and canonical work/composer matching
-- [x] Scheduled automated weekly season refresh via `.github/workflows/sync-seasons.yml` (`workflow_dispatch` + Mondays `04:30 UTC`)
-- [x] Built `/admin` **Stage & Inbox** tab (`AdminWorldStageTab.tsx`): review unmatched works spotted on orchestra/soloist programs with 1-click **Approve & Add to Library** (auto-links all concerts performing that work), **Link to Existing Work**, or **Dismiss**
-- [x] Added on-demand **Season URL / JSON-LD / iCal / NYPhil Live Importer** and manual concert builder inside `/admin` (`/api/admin/import-season`)
-
----
+- [x] Built `scripts/sync-seasons.mjs` + `scripts/lib/season-parser.mjs` (`Schema.org MusicEvent`, `.ics`, NYPhil Open Data) scheduled via GitHub Actions
+- [x] Built `/admin` **Stage & Inbox** moderation and live URL/iCal season importer (`/api/admin/import-season`)
 
 ## Phase 12 — Community Search Proposals & Open-Library Auto-Enrichment ✅
 
-- [x] Extended `public.catalog_suggestions` + `public.submit_catalog_suggestion` RPC with atomic deduplication (`occurrence_count` request priority bumping) and rate-limited submission (`/api/v1/suggest/submit`)
-- [x] Built `/api/v1/suggest/lookup` querying **Wikipedia REST, OpenOpus, MusicBrainz, and IMSLP (`{{Work Info}}`)** in parallel to auto-fill portraits, biographies, birth/death years, opus numbers, keys, instrumentation, and score links
-- [x] Built global `SuggestCatalogModal` wired into Homepage search, `⌘K` Command Palette, Composer Directory, and `/works`
-- [x] Upgraded `/admin` **Catalog Moderation Inbox** with source filters (*Community Search* vs *Concert Seasons*) and 1-click **Approve + Import Top Works & IMSLP** (`/api/admin/import-composer-works`)
+- [x] Built `/api/v1/suggest/lookup` & `/api/v1/suggest/submit` querying Wikipedia, OpenOpus, MusicBrainz, and IMSLP
+- [x] Built global `SuggestCatalogModal` and `/admin` 1-click **Approve + Import Top Works & IMSLP**
+
+## Phase 13 — World Stage 2.0: Top-100 Global Venues & Artist Tour Crawler ✅
+
+- [x] Expanded `public.venues` to **100 iconic world concert halls & opera houses**
+- [x] Built multi-tier concert/tour crawler (`Schema.org`, HTML schedule heuristics, Playwright fallback) and cross-source deduplication moderation in `/admin`
+
+## Phase 14 — Calendar, Natural Search, Program Co-Pilot, Arrangements & Opera Companion ✅
+
+- [x] Built interactive **Composer Birthdays & Memorial Calendar** (`/calendar`) with multi-year upcoming milestone anniversaries and emphasized *On This Day* homepage widget
+- [x] Built **Natural Repertoire Search** (`/api/v1/repertoire/search`) and **Program Co-Pilot** (`/api/v1/programs/suggest`) inside `/studio` (with *Fresh Voices* & rarely performed repertoire options, zero visible gender tags)
+- [x] Added **Arrangements & Transcriptions** linking (`original_work_id`, `arrangement_type`, arranger links), automated work deduplication (`/api/admin/dedup-works`), and program-note duplicate auditing (`/api/admin/audit-notes`)
+- [x] Built **Opera Companion** (`opera_details`, `opera_roles`, `opera_numbers`) with Cast & Fach cards, Act-by-Act synopses, and Wikidata/Wikipedia auto-enrichment
+
+## Phase 15 — Orchestral Excerpts Studio, Music Dictionary & Pro Metronome ✅
+
+- [x] Built **Orchestral Excerpts & Audition Study** (`/excerpts`, `/excerpts/[slug]`) with interactive MusicXML score rendering, responsive zoom/line-break reflow, reference & masterclass video A–B looping, and gesture-driven bowing/fingering/slur/stamp editing
+- [x] Built **Interactive Music Dictionary** (`/dictionary`, `/dictionary/[slug]`) with live hover/click popups across scores and movement headings
+- [x] Built upgraded **Pro Metronome** (multiple sound profiles, subdivisions, visual screen-edge blink mode) and **Adaptive Cello Fingering Engine**
+
+## Phase 16 — IMSLP Score Reader Backbone & Shared Overlay Layers ✅
+
+- [x] Built canonical IMSLP file registry, fingerprinting (`SHA-256` + ink dHash), and shared bowing/fingering/cut overlay APIs (`/api/v1/scores/*`) to power external standalone score readers
+- [x] Built **Unified Scores, Parts & Shared Overlay Layers** UI (`WorkImslpEditions.tsx`) with official batched `cdn.imslp.org` first-page thumbnails, instrument pills, smart sorting, inline correlated layers, and left-anchored hover previews
+- [x] Built browser-local IndexedDB PDF vault (`pdf-local-vault.ts`) and **Floating Live PDF Overlay Previewer** (`ScorePdfPreviewModal.tsx`) with quick gesture snapping, strict edition-matched layer filtering, trackpad pinch-to-zoom, and admin-only Beta OMR toggle
+
+## Phase 17 — Movements & Sections 2.0 & Exact Recording Chapters ✅
+
+- [x] Redesigned `WorkMovementsSection` with **Architectural Proportion Bar**, **With Repeats / No Repeats** timing toggle (`duration_no_repeats_seconds`), **crisp engraved inline SVG clickable `MetronomeBadge`** with Web Audio tempo audition, aligned **`attacca ↓`** bridge seam, interactive Music Dictionary popups, and simplified `♡ Like` + `Listen` row actions
+- [x] Added `movement_timestamps jsonb` on `work_recordings`, live YouTube chapter parser (`/api/v1/recordings/chapters`), `-15s`/`+15s` playback nudges, and admin 1-click **Pin exact start**
+- [x] Upgraded `/api/admin/enrich-work` with outlier-resistant median & repeat-split recording durations plus Wikipedia + Workers AI movement musical metadata enrichment
+- [x] Added **From Your Likes & Saved Repertoire** instrument/genre suggestion rail inside My Studio's Program Builder
 
 ---
 
-## Phase 13 — World Stage 2.0: Top-100 Global Venues, Artist Tour Crawler & Deduplication ✅
+# v4 — Living Concert Hall & Musician Community *(Planned Roadmap)*
 
-- [x] Expanded `public.venues` from 12 → **100 iconic world concert halls & opera houses** across North America, Latin America, UK/Europe (including National Philharmonic of Ukraine & Lviv National Opera), East/Southeast Asia, and Oceania (`scripts/data/top-100-venues.mjs` + `scripts/seed-top-100-venues.mjs`)
-- [x] Created `public.stage_entity_proposals` and `public.concert_event_proposals` with strict admin RLS, foreign-key indexes, and cross-source `canonical_fingerprint` deduplication
-- [x] Built open-data Performer & Venue enrichment (`lookupPerformerCandidates` & `lookupVenueCandidates` in `src/lib/catalog-lookup.ts`) fetching biographies, portraits, official websites (`P856`), instruments (`P1303`), OpenStreetMap/Wikidata coordinates (`P625`), and auto-discovered Tour/Calendar URLs
-- [x] Upgraded multi-tier concert & tour parser (`scripts/lib/season-parser.mjs` + `.github/workflows/sync-seasons.yml`): Tier 1 (`Schema.org MusicEvent` JSON-LD, `.ics`, embedded Next/CMS JSON), Tier 2 (HTML schedule heuristics), and Tier 3 (Playwright headless Chromium fallback in GitHub Actions)
-- [x] Built `/admin` unified moderation & merge workflow (`AdminWorldStageTab.tsx` + `/api/admin/stage-approve`): review proposed Performers (**Approve + Crawl Tour Dates**), proposed Venues (**Approve & Pin Hall to World Map**), Staged Concerts, and side-by-side **Cross-Source Merge Diffs**
+> Goal: Transform Opus Archive from an editorial catalog into a persistent listening, deep study, and social musician workspace — built cleanly phase by phase.
 
+---
 
+## Phase 18 — Musician Profiles, Guided Onboarding & Personal Cabinet 2.0 🔜
 
+**Why first:** Social reflections, community movement edit attribution, and tailored repertoire suggestions all depend on a clean musician identity and profile model.
 
+- [ ] **Database (`public.user_profiles`):**
+  - Columns: `user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE`, `handle text UNIQUE`, `display_name text`, `role text` (`performer` | `student` | `conductor` | `composer` | `teacher` | `listener`), `primary_instruments text[]`, `favorite_eras text[]`, `bio text`, `avatar_url text`, `onboarding_completed boolean DEFAULT false`, `is_public boolean DEFAULT true`, `created_at`, `updated_at`.
+  - Strict RLS: public read when `is_public = true` (safe display fields only); owner full read/write via `(select auth.uid()) = user_id`.
+- [ ] **Guided Post-Signup Onboarding Flow:**
+  - Lightweight 3-step modal right after first sign-up (skippable): (1) Display Name & `@handle` + Musician Role, (2) Primary Instrument(s) (e.g., Cello, Piano, Violin, Voice, Conducting), (3) Favorite Eras / Repertoire Focus.
+  - Automatically pre-filters *"From Your Likes"*, Excerpts defaults, and Repertoire Finder presets to the musician's instrument.
+- [ ] **Personal Cabinet 2.0 (`/studio`):**
+  - Clean header profile bar + Settings drawer, unified tabs for **Likes & Repertoire**, **Recital Programs**, **Practice Log**, **My Score Layers**, and *(in Phase 21)* **My Reflections**.
+  - Optional public musician profile page (`/musicians/[handle]`) showcasing public recital programs, shared score layers, and reflections.
+
+---
+
+## Phase 19 — Per-Movement Provenance & Deep Study Drawer 🔜
+
+**Why second:** Deepens the scholarly heart of every work page and introduces structured community editing before wiring social listening on top.
+
+- [ ] **Database (`public.work_movements` expansion + `public.movement_edit_suggestions`):**
+  - Add nullable columns to `work_movements`:
+    - `year_composed integer` (e.g. when a movement was completed in a different year than the full work)
+    - `date_completed text` (flexible scholarly date, e.g. `"July 1894"`, `"August 12, 1808"`)
+    - `composition_city text` (e.g. `"Steinbach am Attersee"`, `"Vienna"`, `"Heiligenstadt"`)
+    - `historical_context text` (rich narrative on genesis, sketches, revisions, premiere reception)
+    - `musicological_analysis text` (deep essay on harmony, thematic development, orchestration, and performance practice)
+    - `form_sections jsonb` (structured formal landmarks, e.g. `[{ "label": "Exposition", "measures": "mm. 1–124", "key": "C minor", "summary": "..." }]`)
+    - `analysis_sources jsonb` (attributed references/links, e.g. Wikipedia section, program notes, IMSLP)
+  - Create `public.movement_edit_suggestions` (or extend `catalog_suggestions`) so signed-in users can propose movement dates, cities, form landmarks, or analysis paragraphs for admin review.
+- [ ] **Slide-Over "Deep Study" Drawer (`MovementDeepStudyDrawer.tsx`):**
+  - Crisp **`Deep Study`** button on each movement row (and subtle provenance badge like `1807 · Vienna` whenever a movement's year/city differs from or enriches the parent work).
+  - Opens as a floating right-side drawer on `/works/[slug]` with a shareable `?movement=2` URL param (keeping the movement list and persistent player seamlessly accessible).
+  - Displays: (1) Provenance & Musical Vitals strip, (2) Interactive **Formal Architecture Map** (`form_sections` with clickable dictionary terms & measure ranges), (3) **Musicological Analysis & Orchestration**, (4) **Historical Context**, (5) **Sources**, and (6) **Suggest an Edit / Add Insight** button + Admin inline editor.
+- [ ] **Multi-Source Movement Deep Enrichment (`/api/admin/enrich-work` + dedicated `/api/admin/enrich-movement`):**
+  - Fetch full Wikipedia *"Structure"* / *"Movements"* / *"Composition"* subsections + Wikidata properties + IMSLP notes, synthesize structured `year_composed`, `date_completed`, `composition_city`, `form_sections`, `historical_context`, and `musicological_analysis` with strict no-hallucination guards and source attribution.
+
+---
+
+## Phase 20 — Persistent Site-Wide Docked Player 🔜
+
+**Why third:** Unlocks uninterrupted listening across the entire website and provides the live running playback engine required for timestamped reflections.
+
+- [ ] **Global Player Context (`GlobalPlayerProvider.tsx` mounted in root `src/app/layout.tsx`):**
+  - Holds active track/recording state (`work`, `recording`, `movements`, `platform`, `isPlaying`, `currentTimeSeconds`, `durationSeconds`, `activeMovementNumber`), surviving Next.js App Router client navigation seamlessly.
+  - Exposes `playRecording(...)`, `jumpToMovement(...)`, `togglePlay()`, `seekTo(seconds)`, and `nudge(delta)`.
+- [ ] **Compact Fixed Bottom Dock (`SitePlayerDock.tsx`):**
+  - Slim, concert-hall dark glass bar docked cleanly at the bottom of every page whenever audio is active:
+    - Left: Work link + Recording performers + active Movement pill (`II. Andante con moto`).
+    - Center: Play/Pause, `-15s` / `+15s` nudges, **live running scrubber timeline** partitioned by exact movement chapter markers (`I.`, `II.`, `III.`, `IV.`), and current time / total duration.
+    - Right: Expand/collapse **Mini-Video Popout** (keeps YouTube iframe visible per YouTube ToS while letting you browse scores, Deep Study drawers, or other works), platform switcher (`YouTube` / `Apple Music` / `Spotify`), and Close button.
+- [ ] **Work Page Integration:**
+  - Clicking **Listen** on any movement row or **Play** in `WorkListeningPanel` starts/seeks inside the persistent bottom dock directly — no jarring page scroll away from the movement list or score!
+
+---
+
+## Phase 21 — Live Running Timeline & Timestamped Social Reflections 🔜
+
+**Why fourth:** Layers community listening and musician insights directly onto the persistent running timeline and movement Deep Study drawer.
+
+- [ ] **Database (`public.recording_reflections` + `public.reflection_likes`):**
+  - `recording_reflections`: `id`, `recording_id REFERENCES work_recordings(id) ON DELETE CASCADE`, `work_id REFERENCES works(id) ON DELETE CASCADE`, `movement_id REFERENCES work_movements(id) ON DELETE SET NULL`, `user_id REFERENCES auth.users(id) ON DELETE CASCADE`, `timestamp_seconds integer NOT NULL`, `end_timestamp_seconds integer` (optional passage span), `category text` (`listening` | `musicology` | `performance` | `question`), `instrument_tag text`, `body text NOT NULL`, `parent_id bigint REFERENCES recording_reflections(id) ON DELETE CASCADE` (for threaded replies), `is_hidden boolean DEFAULT false`, `created_at`, `updated_at`.
+  - Strict RLS: public read (`is_hidden = false`), authenticated insert (`(select auth.uid()) = user_id`), owner update/delete, admin moderation (`app_metadata.role = 'admin'`).
+- [ ] **SoundCloud-Style Live Timeline Pins:**
+  - Render subtle glowing gold/category-colored avatar dots along the live playback scrubber in `SitePlayerDock` (and `WorkListeningPanel`).
+  - As playback crosses a reflection's timestamp, a non-intrusive live toast/bubble smoothly reveals the note (with a toggleable **Show Live Reflections** switch so listeners can opt into a distraction-free concert mode anytime).
+  - **1-Click "Drop Reflection at `07:34`"** button right on the player bar captures the exact live YouTube timestamp, auto-detects the current `movement_id` from chapter boundaries, lets the user pick a tag (*Listening*, *Musicology*, *Performance Tip*, *Question*), and pins it instantly.
+- [ ] **Cross-Surfacing & Moderation:**
+  - Reflections tagged to a movement automatically appear inside a **Community Reflections** tab in that movement's **Deep Study Drawer** (each showing its clickable timestamp badge like `▶ 7:34 · Kleiber 1975` that jumps playback straight to that moment!).
+  - Full moderation queue & report flag in `/admin`, plus **"My Reflections"** history inside Personal Cabinet 2.0.
