@@ -32,7 +32,11 @@ import {
   Copy,
   ExternalLink,
   Flame,
+  Globe2,
   Heart,
+  Layers,
+  MapPin,
+  Settings2,
   Wand2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -47,10 +51,17 @@ import {
 } from "@/lib/natural-query";
 import type { CuratorWork } from "@/lib/program-curator";
 import { ProgramCoPilotPanel } from "./ProgramCoPilotPanel";
+import { MusicianOnboardingModal } from "./MusicianOnboardingModal";
+import {
+  getProfileInitials,
+  getRoleLabel,
+} from "@/lib/musician-profile";
 import type {
   PracticeSession,
   RecitalProgram,
   RecitalProgramItem,
+  ScoreLayer,
+  UserProfile,
   UserRepertoire,
   Work,
 } from "@/types/database";
@@ -123,6 +134,14 @@ type PracticeSessionEntry = PracticeSession & {
     | null;
 };
 
+type OwnedScoreLayerEntry = ScoreLayer & {
+  works:
+    | (Pick<Work, "id" | "slug" | "title" | "catalog_display"> & {
+        composers: { name: string } | null;
+      })
+    | null;
+};
+
 type ProgramItemWithWork = RecitalProgramItem & {
   work_movements?: MovementSnippet | null;
   works:
@@ -187,9 +206,19 @@ export function MusicianStudio() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "repertoire" | "practice" | "programs"
+    "repertoire" | "practice" | "programs" | "layers"
   >("repertoire");
   const [toast, setToast] = useState<string | null>(null);
+
+  // Musician Profile & Onboarding state (Phase 18)
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileModalMode, setProfileModalMode] = useState<
+    "onboarding" | "edit" | null
+  >(null);
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
+  const [myScoreLayers, setMyScoreLayers] = useState<OwnedScoreLayerEntry[]>(
+    []
+  );
 
   // Repertoire state
   const [repertoire, setRepertoire] = useState<RepertoireEntry[]>([]);
@@ -281,7 +310,8 @@ export function MusicianStudio() {
   }, []);
 
   const loadWorkspace = useCallback(async () => {
-    const [repRes, progRes, sessRes] = await Promise.all([
+    const uid = user?.id;
+    const [repRes, progRes, sessRes, profRes, layersRes] = await Promise.all([
       supabase
         .from("user_repertoire")
         .select(
@@ -298,11 +328,39 @@ export function MusicianStudio() {
         .order("practiced_on", { ascending: false })
         .order("created_at", { ascending: false })
         .limit(100),
+      uid
+        ? supabase
+            .from("user_profiles")
+            .select("*")
+            .eq("user_id", uid)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      uid
+        ? supabase
+            .from("score_layers")
+            .select(
+              "*, works(id, slug, title, catalog_display, composers(name))"
+            )
+            .eq("owner_user_id", uid)
+            .order("updated_at", { ascending: false })
+            .limit(60)
+        : Promise.resolve({ data: [] }),
     ]);
 
     const reps = (repRes.data ?? []) as RepertoireEntry[];
     setRepertoire(reps);
     setSessions((sessRes.data ?? []) as PracticeSessionEntry[]);
+    setMyScoreLayers((layersRes.data ?? []) as OwnedScoreLayerEntry[]);
+
+    const loadedProfile = (profRes.data ?? null) as UserProfile | null;
+    setProfile(loadedProfile);
+    if (!onboardingChecked && uid) {
+      setOnboardingChecked(true);
+      if (!loadedProfile || !loadedProfile.onboarding_completed) {
+        setProfileModalMode("onboarding");
+      }
+    }
+
     if (!manualWorkId && reps[0]?.work_id) {
       setManualWorkId(String(reps[0].work_id));
     }
@@ -312,7 +370,7 @@ export function MusicianStudio() {
     setSelectedProgramId((prev) =>
       prev && progs.some((p) => p.id === prev) ? prev : progs[0]?.id ?? null
     );
-  }, [manualWorkId]);
+  }, [manualWorkId, user?.id, onboardingChecked]);
 
   const loadProgramItems = useCallback(async (programId: number) => {
     const { data } = await supabase
@@ -1154,38 +1212,100 @@ export function MusicianStudio() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
-        <div>
-          <span className="text-xs font-semibold uppercase tracking-[0.16em] text-[#9a7432] dark:text-[#d4af6a]">
-            Musician Workspace
-          </span>
-          <h1 className="font-serif text-3xl font-bold text-[#1a1816] dark:text-[#f3efe6]">
-            My Studio
-          </h1>
-          <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-            Signed in as <strong>{user.email}</strong> ·{" "}
-            {isUnlimited ? (
-              <span className="text-[#9a7432] dark:text-[#d4af6a] font-semibold">
-                Unlimited Pro Access
+      {/* Personal Cabinet 2.0 Musician Profile Header */}
+      <div className="bg-white dark:bg-[#191714] rounded-3xl border border-stone-200/90 dark:border-stone-800/90 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 print:hidden">
+        <div className="flex items-start gap-4 min-w-0">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#1a1816] to-[#30281e] dark:from-[#d4af6a] dark:to-[#9a7432] text-[#f3efe6] dark:text-[#11100e] flex items-center justify-center font-serif text-xl font-bold shrink-0 shadow-sm">
+            {getProfileInitials(profile?.display_name, user.email)}
+          </div>
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-serif text-2xl sm:text-3xl font-bold text-[#1a1816] dark:text-[#f3efe6] leading-tight">
+                {profile?.display_name || "My Studio"}
+              </h1>
+              {profile?.handle && (
+                <span className="font-mono text-xs text-stone-500 dark:text-stone-400">
+                  @{profile.handle}
+                </span>
+              )}
+              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-[#9a7432] dark:text-[#e5c27b] border border-amber-200/80 dark:border-amber-800/70">
+                {getRoleLabel(profile?.role)}
               </span>
-            ) : (
-              <span>
-                Free Starter ({repertoire.length}/{FREE_REPERTOIRE_LIMIT} works ·{" "}
-                {programs.length}/{FREE_PROGRAMS_LIMIT} program)
-              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+              <span>{user.email}</span>
+              {profile?.location && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a]" />
+                  {profile.location}
+                </span>
+              )}
+              <span>·</span>
+              {isUnlimited ? (
+                <span className="text-[#9a7432] dark:text-[#d4af6a] font-semibold">
+                  Unlimited Pro Access
+                </span>
+              ) : (
+                <span>
+                  Free Starter ({repertoire.length}/{FREE_REPERTOIRE_LIMIT} saved ·{" "}
+                  {programs.length}/{FREE_PROGRAMS_LIMIT} program)
+                </span>
+              )}
+            </div>
+
+            {((profile?.primary_instruments?.length ?? 0) > 0 ||
+              (profile?.favorite_eras?.length ?? 0) > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {(profile?.primary_instruments ?? []).map((inst) => (
+                  <span
+                    key={inst}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-[11px] font-medium text-stone-700 dark:text-stone-200"
+                  >
+                    <Music className="w-2.5 h-2.5 text-[#9a7432] dark:text-[#d4af6a]" />
+                    {inst}
+                  </span>
+                ))}
+                {(profile?.favorite_eras ?? []).slice(0, 4).map((era) => (
+                  <span
+                    key={era}
+                    className="px-2 py-0.5 rounded-md bg-stone-100/80 dark:bg-stone-800/70 text-[11px] text-stone-500 dark:text-stone-400"
+                  >
+                    {era}
+                  </span>
+                ))}
+              </div>
             )}
-          </p>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => supabase.auth.signOut()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer self-start"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Sign Out
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {profile?.is_public && profile?.handle && (
+            <Link
+              href={`/musicians/${profile.handle}`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+              Public Profile
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => setProfileModalMode("edit")}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-[#faf8f4] dark:bg-[#141210] text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            {profile?.onboarding_completed ? "Edit Profile" : "Setup Profile"}
+          </button>
+          <button
+            type="button"
+            onClick={() => supabase.auth.signOut()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-800 text-xs font-medium text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
       </div>
 
       {/* Active Practice Stopwatch Bar */}
@@ -1306,6 +1426,19 @@ export function MusicianStudio() {
         >
           <BookOpen className="w-4 h-4" />
           Recital Programs ({programs.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("layers")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            activeTab === "layers"
+              ? "bg-[#1a1816] dark:bg-[#f3efe6] text-white dark:text-[#11100e]"
+              : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          Score Layers ({myScoreLayers.length})
         </button>
       </div>
 
@@ -2451,6 +2584,135 @@ export function MusicianStudio() {
             </section>
           )}
         </div>
+      )}
+
+      {/* TAB 4: MY SCORE OVERLAY LAYERS */}
+      {activeTab === "layers" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6]">
+                My Score Overlay Layers
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Bowing, fingering, and performance layers you authored or forked
+                on IMSLP editions.
+              </p>
+            </div>
+            <Link
+              href="/works"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#d4af6a]"
+            >
+              <FileMusic className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
+              Browse IMSLP Scores
+            </Link>
+          </div>
+
+          {myScoreLayers.length === 0 ? (
+            <div className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200 dark:border-stone-800 p-10 text-center space-y-2">
+              <Layers className="w-8 h-8 text-stone-400 mx-auto" />
+              <p className="text-sm font-medium text-stone-800 dark:text-stone-200">
+                No score overlay layers yet
+              </p>
+              <p className="text-xs text-stone-500 dark:text-stone-400 max-w-md mx-auto">
+                Open any work with IMSLP sheet music, launch{" "}
+                <strong>Preview on Local PDF</strong>, and fork or create a
+                bowing/fingering layer — it will appear right here.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {myScoreLayers.map((layer) => (
+                <div
+                  key={layer.id}
+                  className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-4 space-y-2.5 flex flex-col justify-between"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-[#9a7432] dark:text-[#e5c27b] border border-amber-200/80 dark:border-amber-800/70">
+                        {layer.layer_type}
+                        {layer.instrument ? ` · ${layer.instrument}` : ""}
+                      </span>
+                      <span className="font-mono text-[11px] text-stone-400">
+                        v{layer.version} · {layer.mark_count} marks
+                      </span>
+                    </div>
+                    <h3 className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                      {layer.title}
+                    </h3>
+                    {layer.works && (
+                      <Link
+                        href={`/works/${layer.works.slug || layer.work_id}`}
+                        className="text-xs text-[#9a7432] dark:text-[#d4af6a] hover:underline block truncate"
+                      >
+                        {layer.works.composers?.name
+                          ? `${layer.works.composers.name} — `
+                          : ""}
+                        {layer.works.title}
+                        {layer.works.catalog_display
+                          ? ` (${layer.works.catalog_display})`
+                          : ""}
+                      </Link>
+                    )}
+                    {layer.description && (
+                      <p className="text-xs text-stone-500 dark:text-stone-400 line-clamp-2">
+                        {layer.description}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] text-stone-400 capitalize">
+                      {layer.visibility}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {layer.share_code && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(layer.share_code!);
+                            showToast(`Copied share code: ${layer.share_code}`);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-stone-200 dark:border-stone-700 text-[11px] font-mono text-stone-600 dark:text-stone-300 hover:border-[#d4af6a] cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {layer.share_code}
+                        </button>
+                      )}
+                      <Link
+                        href={`/works/${layer.works?.slug || layer.work_id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#faf8f4] dark:bg-[#141210] border border-stone-200 dark:border-stone-700 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:border-[#d4af6a]"
+                      >
+                        Open Work
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Musician Onboarding / Edit Profile Modal */}
+      {profileModalMode && user && (
+        <MusicianOnboardingModal
+          userId={user.id}
+          userEmail={user.email}
+          existingProfile={profile}
+          mode={profileModalMode}
+          onComplete={(saved) => {
+            setProfile(saved);
+            setProfileModalMode(null);
+            showToast(
+              profileModalMode === "onboarding"
+                ? "Welcome! Your musician profile is ready."
+                : "Profile updated."
+            );
+          }}
+          onDismiss={() => setProfileModalMode(null)}
+        />
       )}
 
       {/* Catalog Search Picker Modal */}

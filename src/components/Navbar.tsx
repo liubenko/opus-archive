@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
 import { supabase } from "@/lib/supabase";
+import type { Session } from "@supabase/supabase-js";
 
 const NAV_ITEMS = [
   { href: "/", label: "Composers", icon: Users },
@@ -33,17 +34,43 @@ const NAV_ITEMS = [
 export function Navbar() {
   const pathname = usePathname();
   const [isAdmin, setIsAdmin] = useState(false);
+  const [userInitials, setUserInitials] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    async function syncUser(session: Session | null) {
       if (!active) return;
-      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+      const u = session?.user ?? null;
+      setIsAdmin(u?.app_metadata?.role === "admin");
+      if (!u) {
+        setUserInitials(null);
+        return;
+      }
+      const { data: prof } = await supabase
+        .from("user_profiles")
+        .select("display_name")
+        .eq("user_id", u.id)
+        .maybeSingle();
+      if (!active) return;
+      const name = prof?.display_name?.trim();
+      if (name) {
+        const parts = name.split(/\s+/).filter(Boolean);
+        setUserInitials(
+          parts.length >= 2
+            ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+            : name.slice(0, 2).toUpperCase()
+        );
+      } else {
+        setUserInitials((u.email ?? "ME").slice(0, 2).toUpperCase());
+      }
+    }
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      syncUser(session);
     });
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+      syncUser(session);
     });
     return () => {
       active = false;
@@ -87,7 +114,13 @@ export function Navbar() {
                       : "text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-white hover:bg-stone-200/60 dark:hover:bg-stone-800/70"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  {href === "/studio" && userInitials ? (
+                    <span className="w-5 h-5 rounded-full bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-[10px] font-bold flex items-center justify-center shrink-0">
+                      {userInitials}
+                    </span>
+                  ) : (
+                    <Icon className="w-4 h-4 shrink-0" />
+                  )}
                   <span className="hidden lg:inline">{label}</span>
                 </Link>
               );

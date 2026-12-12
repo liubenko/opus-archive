@@ -1086,6 +1086,54 @@ export type Database = {
         };
         Relationships: [];
       };
+      user_profiles: {
+        Row: {
+          avatar_url: string | null;
+          bio: string | null;
+          created_at: string;
+          display_name: string | null;
+          favorite_eras: string[];
+          handle: string | null;
+          is_public: boolean;
+          location: string | null;
+          onboarding_completed: boolean;
+          primary_instruments: string[];
+          role: string;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          avatar_url?: string | null;
+          bio?: string | null;
+          created_at?: string;
+          display_name?: string | null;
+          favorite_eras?: string[];
+          handle?: string | null;
+          is_public?: boolean;
+          location?: string | null;
+          onboarding_completed?: boolean;
+          primary_instruments?: string[];
+          role?: string;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          avatar_url?: string | null;
+          bio?: string | null;
+          created_at?: string;
+          display_name?: string | null;
+          favorite_eras?: string[];
+          handle?: string | null;
+          is_public?: boolean;
+          location?: string | null;
+          onboarding_completed?: boolean;
+          primary_instruments?: string[];
+          role?: string;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       user_repertoire: {
         Row: {
           created_at: string;
@@ -2330,6 +2378,8 @@ export type ComposerRelation =
   Database["public"]["Tables"]["composer_relations"]["Row"];
 export type SiteSettings =
   Database["public"]["Tables"]["site_settings"]["Row"];
+export type UserProfile =
+  Database["public"]["Tables"]["user_profiles"]["Row"];
 export type UserRepertoire =
   Database["public"]["Tables"]["user_repertoire"]["Row"];
 export type PracticeSession =

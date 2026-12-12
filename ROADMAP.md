@@ -152,19 +152,18 @@
 
 ---
 
-## Phase 18 — Musician Profiles, Guided Onboarding & Personal Cabinet 2.0 🔜
+## Phase 18 — Musician Profiles, Guided Onboarding & Personal Cabinet 2.0 ✅
 
 **Why first:** Social reflections, community movement edit attribution, and tailored repertoire suggestions all depend on a clean musician identity and profile model.
 
-- [ ] **Database (`public.user_profiles`):**
-  - Columns: `user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE`, `handle text UNIQUE`, `display_name text`, `role text` (`performer` | `student` | `conductor` | `composer` | `teacher` | `listener`), `primary_instruments text[]`, `favorite_eras text[]`, `bio text`, `avatar_url text`, `onboarding_completed boolean DEFAULT false`, `is_public boolean DEFAULT true`, `created_at`, `updated_at`.
+- [x] **Database (`public.user_profiles`):**
+  - Columns: `user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE`, `handle text UNIQUE`, `display_name text`, `role text` (`performer` | `student` | `conductor` | `composer` | `teacher` | `listener`), `primary_instruments text[]`, `favorite_eras text[]`, `bio text`, `avatar_url text`, `location text`, `onboarding_completed boolean DEFAULT false`, `is_public boolean DEFAULT true`, `created_at`, `updated_at`.
   - Strict RLS: public read when `is_public = true` (safe display fields only); owner full read/write via `(select auth.uid()) = user_id`.
-- [ ] **Guided Post-Signup Onboarding Flow:**
-  - Lightweight 3-step modal right after first sign-up (skippable): (1) Display Name & `@handle` + Musician Role, (2) Primary Instrument(s) (e.g., Cello, Piano, Violin, Voice, Conducting), (3) Favorite Eras / Repertoire Focus.
-  - Automatically pre-filters *"From Your Likes"*, Excerpts defaults, and Repertoire Finder presets to the musician's instrument.
-- [ ] **Personal Cabinet 2.0 (`/studio`):**
-  - Clean header profile bar + Settings drawer, unified tabs for **Likes & Repertoire**, **Recital Programs**, **Practice Log**, **My Score Layers**, and *(in Phase 21)* **My Reflections**.
-  - Optional public musician profile page (`/musicians/[handle]`) showcasing public recital programs, shared score layers, and reflections.
+- [x] **Guided Post-Signup Onboarding Flow (`MusicianOnboardingModal.tsx` & `/api/v1/me/profile`):**
+  - Lightweight 3-step modal right after first sign-up (skippable): (1) Display Name & `@handle` + Musician Role, (2) Primary Instrument(s), (3) Favorite Eras + Bio + Public Profile toggle.
+- [x] **Personal Cabinet 2.0 (`/studio`):**
+  - Clean header profile bar with initials medallion + Edit Profile modal, unified tabs for **Repertoire & Likes**, **Practice Timer & Stats**, **Recital Programs**, and **Score Layers**.
+  - Public musician profile page (`/musicians/[handle]`) showcasing public recital programs and shared score overlay layers, plus signed-in initials badge in the Navbar.
 
 ---
 
