@@ -435,6 +435,10 @@ export async function POST(request: Request) {
             ...m,
             duration_seconds:
               m.duration_seconds ?? recordingMovements[idx]?.duration_seconds ?? null,
+            duration_no_repeats_seconds:
+              m.duration_no_repeats_seconds ??
+              recordingMovements[idx]?.duration_no_repeats_seconds ??
+              null,
           }))
         : recordingMovements.length > 0
         ? recordingMovements
@@ -452,6 +456,7 @@ export async function POST(request: Request) {
             title: m.title,
             tempo_marking: m.tempo_marking,
             duration_seconds: m.duration_seconds ?? null,
+            duration_no_repeats_seconds: m.duration_no_repeats_seconds ?? null,
           }))
         )
         .select(

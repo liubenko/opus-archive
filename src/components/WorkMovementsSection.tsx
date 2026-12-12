@@ -18,6 +18,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Repeat,
   Sparkles,
   Trash2,
   X,
@@ -26,6 +27,7 @@ import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 import type { WorkMovement } from "@/types/database";
 import type { OpusListenMovementDetail } from "@/components/WorkListeningPanel";
+import { MetronomeBadge } from "@/components/MetronomeBadge";
 
 const ROMAN_NUMERALS = [
   "I",
@@ -196,6 +198,7 @@ interface EditableMovementRow {
   time_signature: string;
   metronome_marking: string;
   duration_input: string;
+  duration_no_repeats_input: string;
   measure_count: string;
   attacca_next: boolean;
   notes: string;
@@ -235,6 +238,7 @@ export function WorkMovementsSection({
   // Interactive hover/focus linking proportional bar ↔ movement rows
   const [hoveredMovId, setHoveredMovId] = useState<number | null>(null);
   const [focusedMovId, setFocusedMovId] = useState<number | null>(null);
+  const [includeRepeats, setIncludeRepeats] = useState<boolean>(true);
 
   // Interactive Music Dictionary popover
   const [openTerm, setOpenTerm] = useState<ActivePopoverState | null>(null);
@@ -260,6 +264,8 @@ export function WorkMovementsSection({
       time_signature: m.time_signature ?? "",
       metronome_marking: m.metronome_marking ?? "",
       duration_input: formatDuration(m.duration_seconds) ?? "",
+      duration_no_repeats_input:
+        formatDuration(m.duration_no_repeats_seconds) ?? "",
       measure_count: m.measure_count != null ? String(m.measure_count) : "",
       attacca_next: Boolean(m.attacca_next),
       notes: m.notes ?? "",
@@ -277,6 +283,8 @@ export function WorkMovementsSection({
         time_signature: m.time_signature ?? "",
         metronome_marking: m.metronome_marking ?? "",
         duration_input: formatDuration(m.duration_seconds) ?? "",
+        duration_no_repeats_input:
+          formatDuration(m.duration_no_repeats_seconds) ?? "",
         measure_count: m.measure_count != null ? String(m.measure_count) : "",
         attacca_next: Boolean(m.attacca_next),
         notes: m.notes ?? "",
@@ -344,11 +352,29 @@ export function WorkMovementsSection({
     };
   }, [workId]);
 
+  const hasRepeatVariants = useMemo(
+    () =>
+      initialMovements.some(
+        (m) =>
+          typeof m.duration_no_repeats_seconds === "number" &&
+          m.duration_no_repeats_seconds > 0 &&
+          m.duration_no_repeats_seconds !== m.duration_seconds
+      ),
+    [initialMovements]
+  );
+
   // Precompute cumulative start offsets and cleaned display labels/titles
   const enrichedMovements = useMemo(() => {
     let runningSeconds = 0;
+    const effectiveOf = (m: WorkMovement) =>
+      !includeRepeats &&
+      typeof m.duration_no_repeats_seconds === "number" &&
+      m.duration_no_repeats_seconds > 0
+        ? m.duration_no_repeats_seconds
+        : (m.duration_seconds ?? 0);
+
     const totalSec = initialMovements.reduce(
-      (sum, m) => sum + (m.duration_seconds ?? 0),
+      (sum, m) => sum + effectiveOf(m),
       0
     );
     return initialMovements.map((m, idx) => {
@@ -357,27 +383,33 @@ export function WorkMovementsSection({
         `${ROMAN_NUMERALS[m.movement_number - 1] ?? m.movement_number}.`;
       const displayTitle = m.title
         .trim()
-        .replace(
-          new RegExp(`^${escapeRegExp(label)}\\s+`, "i"),
-          ""
-        );
+        .replace(new RegExp(`^${escapeRegExp(label)}\\s+`, "i"), "");
       const startSeconds = runningSeconds;
-      const durSec = m.duration_seconds ?? 0;
-      runningSeconds += durSec;
+      const effectiveSeconds = effectiveOf(m);
+      runningSeconds += effectiveSeconds;
       const sharePct =
-        totalSec > 0 && durSec > 0 ? Math.round((durSec / totalSec) * 100) : null;
-      const prevAttacca = idx > 0 && Boolean(initialMovements[idx - 1].attacca_next);
+        totalSec > 0 && effectiveSeconds > 0
+          ? Math.round((effectiveSeconds / totalSec) * 100)
+          : null;
+      const prevAttacca =
+        idx > 0 && Boolean(initialMovements[idx - 1].attacca_next);
+      const hasRepeatDiff =
+        typeof m.duration_no_repeats_seconds === "number" &&
+        m.duration_no_repeats_seconds > 0 &&
+        m.duration_no_repeats_seconds !== m.duration_seconds;
       return {
         movement: m,
         idx,
         label,
         displayTitle,
+        effectiveSeconds,
         startSeconds,
         sharePct,
         prevAttacca,
+        hasRepeatDiff,
       };
     });
-  }, [initialMovements]);
+  }, [initialMovements, includeRepeats]);
 
   function flashMov(movId: number, text: string) {
     setMovFeedback({ movId, text });
@@ -460,17 +492,30 @@ export function WorkMovementsSection({
     return null;
   }
 
-  const totalSeconds = initialMovements.reduce(
+  const totalSeconds = enrichedMovements.reduce(
+    (sum, item) => sum + item.effectiveSeconds,
+    0
+  );
+  const totalWithRepeats = initialMovements.reduce(
     (sum, m) => sum + (m.duration_seconds ?? 0),
     0
   );
+  const totalNoRepeats = initialMovements.reduce(
+    (sum, m) =>
+      sum +
+      (m.duration_no_repeats_seconds && m.duration_no_repeats_seconds > 0
+        ? m.duration_no_repeats_seconds
+        : (m.duration_seconds ?? 0)),
+    0
+  );
+  const repeatDeltaSec = Math.max(0, totalWithRepeats - totalNoRepeats);
   const totalFormatted = formatDuration(totalSeconds);
   const totalMeasures = initialMovements.reduce(
     (sum, m) => sum + (m.measure_count ?? 0),
     0
   );
-  const timedCount = initialMovements.filter(
-    (m) => (m.duration_seconds ?? 0) > 0
+  const timedCount = enrichedMovements.filter(
+    (item) => item.effectiveSeconds > 0
   ).length;
   const showProportionBar =
     !editing && initialMovements.length >= 2 && timedCount >= 2 && totalSeconds > 0;
@@ -494,6 +539,7 @@ export function WorkMovementsSection({
         time_signature: "",
         metronome_marking: "",
         duration_input: "",
+        duration_no_repeats_input: "",
         measure_count: "",
         attacca_next: false,
         notes: "",
@@ -549,6 +595,7 @@ export function WorkMovementsSection({
       if (cleaned.length > 0) {
         const insertPayload = cleaned.map((r, idx) => {
           const durSec = parseDurationInput(r.duration_input);
+          const durNoRepSec = parseDurationInput(r.duration_no_repeats_input);
           if (durSec) sumSec += durSec;
           const meas = r.measure_count.trim()
             ? parseInt(r.measure_count.trim(), 10)
@@ -563,6 +610,7 @@ export function WorkMovementsSection({
             time_signature: r.time_signature.trim() || null,
             metronome_marking: r.metronome_marking.trim() || null,
             duration_seconds: durSec,
+            duration_no_repeats_seconds: durNoRepSec,
             measure_count:
               meas && Number.isFinite(meas) && meas > 0 ? meas : null,
             attacca_next: r.attacca_next,
@@ -745,6 +793,43 @@ export function WorkMovementsSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {hasRepeatVariants && !editing && (
+            <div
+              role="group"
+              aria-label="Repeat performance timing"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() => setIncludeRepeats(true)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  includeRepeats
+                    ? "bg-white dark:bg-[#24201a] text-stone-900 dark:text-[#f3efe6] shadow-xs"
+                    : "text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200"
+                }`}
+              >
+                <Repeat className="w-3 h-3 text-[#9a7432] dark:text-[#d4af6a]" />
+                With Repeats
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludeRepeats(false)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  !includeRepeats
+                    ? "bg-white dark:bg-[#24201a] text-stone-900 dark:text-[#f3efe6] shadow-xs"
+                    : "text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200"
+                }`}
+              >
+                No Repeats
+                {repeatDeltaSec >= 30 && (
+                  <span className="font-mono text-[10px] text-stone-400 dark:text-stone-500">
+                    −{formatDuration(repeatDeltaSec)}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
           {totalFormatted && !editing && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-xs font-mono text-stone-700 dark:text-stone-300">
               <Clock className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
@@ -942,7 +1027,7 @@ export function WorkMovementsSection({
                   </label>
                 </div>
 
-                <div className="pl-7">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pl-7">
                   <input
                     type="text"
                     value={r.notes}
@@ -950,7 +1035,19 @@ export function WorkMovementsSection({
                       updateRow(r.tempId, { notes: e.target.value })
                     }
                     placeholder="Form & character note (e.g. Sonata form · Built on the iconic four-note fate motif)"
-                    className="w-full px-2.5 py-1 rounded-lg bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-[11px] text-stone-700 dark:text-stone-300"
+                    className="sm:col-span-9 px-2.5 py-1 rounded-lg bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-[11px] text-stone-700 dark:text-stone-300"
+                  />
+                  <input
+                    type="text"
+                    value={r.duration_no_repeats_input}
+                    onChange={(e) =>
+                      updateRow(r.tempId, {
+                        duration_no_repeats_input: e.target.value,
+                      })
+                    }
+                    placeholder="No-repeat mm:ss"
+                    title="Optional duration without repeats (e.g. 5:50)"
+                    className="sm:col-span-3 px-2.5 py-1 rounded-lg bg-white dark:bg-[#191714] border border-stone-200 dark:border-stone-700 text-[11px] font-mono text-stone-700 dark:text-stone-300"
                   />
                 </div>
               </div>
@@ -1014,13 +1111,13 @@ export function WorkMovementsSection({
               <div className="flex items-stretch h-10 rounded-xl p-1 bg-stone-100/90 dark:bg-[#11100e] border border-stone-200/80 dark:border-stone-800/90">
                 {enrichedMovements.map((item) => {
                   const m = item.movement;
-                  const durSec = m.duration_seconds ?? 0;
+                  const durSec = item.effectiveSeconds;
                   const rawPct =
                     durSec > 0 ? (durSec / totalSeconds) * 100 : 100 / enrichedMovements.length;
                   const tone = SEGMENT_TONES[item.idx % SEGMENT_TONES.length];
                   const isHighlighted =
                     hoveredMovId === m.id || focusedMovId === m.id;
-                  const durText = formatDuration(m.duration_seconds);
+                  const durText = formatDuration(durSec);
                   const nextLinked = Boolean(m.attacca_next) && item.idx < enrichedMovements.length - 1;
                   const prevLinked = item.prevAttacca;
 
@@ -1092,7 +1189,7 @@ export function WorkMovementsSection({
           <ol>
             {enrichedMovements.map((item) => {
               const m = item.movement;
-              const dur = formatDuration(m.duration_seconds);
+              const dur = formatDuration(item.effectiveSeconds);
               const showTempo =
                 m.tempo_marking &&
                 m.tempo_marking.toLowerCase() !== m.title.toLowerCase() &&
@@ -1199,9 +1296,7 @@ export function WorkMovementsSection({
                                 </span>
                               )}
                               {m.metronome_marking && (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-600 dark:text-stone-300">
-                                  {m.metronome_marking}
-                                </span>
+                                <MetronomeBadge marking={m.metronome_marking} />
                               )}
                               {m.measure_count && (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 font-mono text-[11px] text-stone-500 dark:text-stone-400">
@@ -1216,13 +1311,20 @@ export function WorkMovementsSection({
                       {/* Right: Duration + Direct Listen + Simple Like Button */}
                       <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 pl-12 md:pl-0 shrink-0">
                         {dur && (
-                          <div className="flex items-baseline gap-1.5 mr-1 text-right">
-                            <span className="font-mono text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
-                              {dur}
-                            </span>
-                            {item.sharePct != null && (
-                              <span className="font-mono text-[10px] text-stone-400 dark:text-stone-500">
-                                {item.sharePct}%
+                          <div className="flex flex-col items-end mr-1 text-right">
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="font-mono text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
+                                {dur}
+                              </span>
+                              {item.sharePct != null && (
+                                <span className="font-mono text-[10px] text-stone-400 dark:text-stone-500">
+                                  {item.sharePct}%
+                                </span>
+                              )}
+                            </div>
+                            {item.hasRepeatDiff && (
+                              <span className="text-[10px] text-stone-400 dark:text-stone-500 leading-none mt-0.5">
+                                {includeRepeats ? "incl. repeat" : "no repeat"}
                               </span>
                             )}
                           </div>

@@ -914,6 +914,7 @@ export interface ParsedImslpMovement {
   title: string;
   tempo_marking: string | null;
   duration_seconds?: number | null;
+  duration_no_repeats_seconds?: number | null;
 }
 
 const ROMAN_LABELS = [
@@ -1027,7 +1028,7 @@ export async function fetchItunesMovementsWithDurations(
     const res = await fetch(
       `https://itunes.apple.com/search?term=${encodeURIComponent(
         queryParts
-      )}&media=music&entity=song&limit=60`,
+      )}&media=music&entity=song&limit=100`,
       { headers: { "User-Agent": UA } }
     );
     if (!res.ok) return [];
@@ -1172,23 +1173,48 @@ export async function fetchItunesMovementsWithDurations(
     const primary = candidateAlbums[0].tracks;
     const sameLength = candidateAlbums
       .filter((a) => a.tracks.length === primary.length)
-      .slice(0, 7);
+      .slice(0, 12);
 
     return primary.map((tr, idx) => {
-      const durations = sameLength
+      const rawDurations = sameLength
         .map((a) => a.tracks[idx]?.duration_seconds)
         .filter((n): n is number => typeof n === "number" && n > 0)
         .sort((a, b) => a - b);
-      const medianSec =
+
+      // Trim extreme abridged/excerpt outliers (< 55% of upper-median)
+      const upperRef =
+        rawDurations.length > 0
+          ? rawDurations[Math.min(rawDurations.length - 1, Math.floor(rawDurations.length * 0.7))]
+          : tr.duration_seconds;
+      const durations =
+        rawDurations.length >= 3
+          ? rawDurations.filter((d) => d >= upperRef * 0.55)
+          : rawDurations;
+
+      let standardSec =
         durations.length > 0
           ? durations[Math.floor(durations.length / 2)]
           : tr.duration_seconds;
+      let noRepeatsSec: number | null = null;
+
+      // Detect bimodal repeat split across >= 4 recordings (e.g. exposition repeat adds 18%–45% and >= 60s)
+      if (durations.length >= 4) {
+        const lowQ = durations[Math.floor(durations.length * 0.2)];
+        const highQ = durations[Math.floor(durations.length * 0.75)];
+        const diff = highQ - lowQ;
+        if (diff >= 60 && highQ / lowQ >= 1.18 && highQ / lowQ <= 1.65) {
+          standardSec = highQ;
+          noRepeatsSec = lowQ;
+        }
+      }
+
       return {
         movement_number: idx + 1,
         label: tr.label ?? ROMAN_LABELS[idx] ?? `${idx + 1}.`,
         title: tr.title,
         tempo_marking: tr.title.split(/[—–(]/)[0].trim().slice(0, 60) || null,
-        duration_seconds: medianSec,
+        duration_seconds: standardSec,
+        duration_no_repeats_seconds: noRepeatsSec,
       };
     });
   } catch {

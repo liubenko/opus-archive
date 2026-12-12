@@ -1179,6 +1179,7 @@ export type Database = {
         Row: {
           attacca_next: boolean;
           created_at: string;
+          duration_no_repeats_seconds: number | null;
           duration_seconds: number | null;
           id: number;
           key_signature: string | null;
@@ -1196,6 +1197,7 @@ export type Database = {
         Insert: {
           attacca_next?: boolean;
           created_at?: string;
+          duration_no_repeats_seconds?: number | null;
           duration_seconds?: number | null;
           id?: never;
           key_signature?: string | null;
@@ -1213,6 +1215,7 @@ export type Database = {
         Update: {
           attacca_next?: boolean;
           created_at?: string;
+          duration_no_repeats_seconds?: number | null;
           duration_seconds?: number | null;
           id?: never;
           key_signature?: string | null;
