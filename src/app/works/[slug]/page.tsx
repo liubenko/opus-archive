@@ -35,7 +35,11 @@ import { WorkImslpEditions } from "@/components/WorkImslpEditions";
 import { WorkWorkspaceActions } from "@/components/WorkWorkspaceActions";
 import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
 import { SuggestWorkEditButton } from "@/components/SuggestWorkEditModal";
-import { WorkMovementsSection } from "@/components/WorkMovementsSection";
+import {
+  WorkMovementsSection,
+  type MovementDictionaryTerm,
+} from "@/components/WorkMovementsSection";
+import { extractYouTubeId } from "@/lib/streaming";
 import { WorkInstrumentationSection } from "@/components/WorkInstrumentationSection";
 import {
   WorkArrangementsSection,
@@ -131,6 +135,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     operaDetailsRes,
     operaRolesRes,
     operaNumbersRes,
+    dictionaryTermsRes,
   ] = await Promise.all([
     supabase
       .from("work_movements")
@@ -230,7 +235,13 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           .order("sort_order", { ascending: true })
           .order("id", { ascending: true })
       : Promise.resolve({ data: [] }),
+    supabase
+      .from("music_terms")
+      .select("slug, term, category, language, pronunciation, short_definition, synonyms")
+      .order("term", { ascending: true }),
   ]);
+
+  const dictionaryTerms = (dictionaryTermsRes.data ?? []) as MovementDictionaryTerm[];
 
   const operaDetails = (operaDetailsRes.data ?? null) as OperaDetails | null;
   const operaRoles = (operaRolesRes.data ?? []) as OperaRole[];
@@ -910,7 +921,17 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       )}
 
       {/* Structured Movements & Individual Lengths */}
-      <WorkMovementsSection workId={work.id} initialMovements={movements} />
+      <WorkMovementsSection
+        workId={work.id}
+        workTitle={work.title}
+        composerName={composer?.name}
+        hasYoutubeRecording={Boolean(
+          extractYouTubeId(work.youtube_url) ||
+            recordings.some((r) => Boolean(extractYouTubeId(r.youtube_url)))
+        )}
+        initialMovements={movements}
+        dictionaryTerms={dictionaryTerms}
+      />
 
       {/* More by Composer */}
       {composer && moreByComposer.length > 0 && (

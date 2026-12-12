@@ -47,6 +47,15 @@ interface ActivePlayerTarget {
   spotifyUrl?: string | null;
   platform: StreamingPlatform;
   autoPlay?: boolean;
+  startSeconds?: number;
+  movementHint?: string | null;
+}
+
+export interface OpusListenMovementDetail {
+  workId: number;
+  label: string;
+  title: string;
+  startSeconds: number;
 }
 
 interface ItunesCandidate {
@@ -114,15 +123,104 @@ export function WorkListeningPanel({
   );
   const [isPlaying, setIsPlaying] = useState(false);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const activePlayerRef = useRef<ActivePlayerTarget | null>(null);
+  const recordingsRef = useRef<WorkRecording[]>(initialRecordings);
 
-  const sendYtCommand = (func: "playVideo" | "pauseVideo") => {
+  useEffect(() => {
+    activePlayerRef.current = activePlayer;
+  }, [activePlayer]);
+
+  useEffect(() => {
+    recordingsRef.current = recordings;
+  }, [recordings]);
+
+  const sendYtCommand = (
+    func: "playVideo" | "pauseVideo" | "seekTo",
+    args: unknown[] = []
+  ) => {
     const win = ytIframeRef.current?.contentWindow;
     if (!win) return;
     win.postMessage(
-      JSON.stringify({ event: "command", func, args: [] }),
+      JSON.stringify({ event: "command", func, args }),
       "*"
     );
   };
+
+  // Listen for direct movement jump events dispatched by WorkMovementsSection
+  useEffect(() => {
+    function onListenMovement(e: Event) {
+      const detail = (e as CustomEvent<OpusListenMovementDetail>).detail;
+      if (!detail || detail.workId !== workId) return;
+
+      sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+
+      const startSec = Math.max(0, Math.round(detail.startSeconds || 0));
+      const tsLabel = startSec > 0 ? formatRecordingDuration(startSec) : "0:00";
+      const hint = `${detail.label} ${detail.title}${tsLabel ? ` · ~${tsLabel}` : ""}`;
+
+      const current = activePlayerRef.current;
+      if (
+        current &&
+        current.platform === "youtube" &&
+        extractYouTubeId(current.youtubeUrl)
+      ) {
+        sendYtCommand("seekTo", [startSec, true]);
+        sendYtCommand("playVideo");
+        setActivePlayer((prev) =>
+          prev ? { ...prev, movementHint: hint } : prev
+        );
+        setIsPlaying(true);
+        return;
+      }
+
+      const ytRec = recordingsRef.current.find((r) =>
+        Boolean(extractYouTubeId(r.youtube_url))
+      );
+      if (ytRec) {
+        setActivePlayer({
+          id: `rec-${ytRec.id}`,
+          label: ytRec.performers_text,
+          subtitle: [
+            ytRec.conductor ? `cond. ${ytRec.conductor}` : null,
+            ytRec.orchestra_or_ensemble,
+            ytRec.recording_year ? String(ytRec.recording_year) : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          youtubeUrl: ytRec.youtube_url,
+          appleMusicUrl: ytRec.apple_music_url,
+          spotifyUrl: ytRec.spotify_url,
+          platform: "youtube",
+          autoPlay: true,
+          startSeconds: startSec,
+          movementHint: hint,
+        });
+        setIsPlaying(true);
+        return;
+      }
+
+      if (extractYouTubeId(youtubeUrl)) {
+        setActivePlayer({
+          id: "work-default",
+          label: `${title} — Curated Reference`,
+          subtitle: recordingNotes || composerName || undefined,
+          youtubeUrl,
+          appleMusicUrl,
+          spotifyUrl,
+          platform: "youtube",
+          autoPlay: true,
+          startSeconds: startSec,
+          movementHint: hint,
+        });
+        setIsPlaying(true);
+      }
+    }
+
+    window.addEventListener("opus:listen-movement", onListenMovement);
+    return () =>
+      window.removeEventListener("opus:listen-movement", onListenMovement);
+  }, [workId, youtubeUrl, appleMusicUrl, spotifyUrl, title, recordingNotes, composerName]);
 
   // Sync Play/Pause button state with YouTube iframe events (e.g. if user clicks inside video)
   useEffect(() => {
@@ -425,7 +523,11 @@ export function WorkListeningPanel({
     : null;
 
   return (
-    <section className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 space-y-4">
+    <section
+      ref={sectionRef}
+      id="listening-section"
+      className="bg-white dark:bg-[#191714] rounded-2xl border border-stone-200/90 dark:border-stone-800/90 p-6 space-y-4 scroll-mt-24"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2">
           <Headphones className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
@@ -490,6 +592,12 @@ export function WorkListeningPanel({
                 <p className="text-[11px] text-stone-400 truncate">
                   {activePlayer.subtitle}
                 </p>
+              )}
+              {activePlayer.movementHint && (
+                <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-[10px] font-medium text-[#e5c27b]">
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  {activePlayer.movementHint}
+                </span>
               )}
             </div>
 
@@ -570,6 +678,10 @@ export function WorkListeningPanel({
                 key={`yt-${activeYtId}`}
                 src={`https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0&enablejsapi=1${
                   activePlayer.autoPlay ? "&autoplay=1" : ""
+                }${
+                  activePlayer.startSeconds && activePlayer.startSeconds > 0
+                    ? `&start=${activePlayer.startSeconds}`
+                    : ""
                 }`}
                 onLoad={() => {
                   ytIframeRef.current?.contentWindow?.postMessage(

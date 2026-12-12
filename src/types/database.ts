@@ -1186,6 +1186,7 @@ export type Database = {
           measure_count: number | null;
           metronome_marking: string | null;
           movement_number: number;
+          notes: string | null;
           parent_movement_id: number | null;
           tempo_marking: string | null;
           time_signature: string | null;
@@ -1202,6 +1203,7 @@ export type Database = {
           measure_count?: number | null;
           metronome_marking?: string | null;
           movement_number: number;
+          notes?: string | null;
           parent_movement_id?: number | null;
           tempo_marking?: string | null;
           time_signature?: string | null;
@@ -1218,6 +1220,7 @@ export type Database = {
           measure_count?: number | null;
           metronome_marking?: string | null;
           movement_number?: number;
+          notes?: string | null;
           parent_movement_id?: number | null;
           tempo_marking?: string | null;
           time_signature?: string | null;

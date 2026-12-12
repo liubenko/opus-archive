@@ -24,6 +24,145 @@ export const dynamic = "force-dynamic";
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
 
+interface WorkersAiBinding {
+  run: (model: string, inputs: Record<string, unknown>) => Promise<unknown>;
+}
+
+interface MovementEnrichCandidate {
+  id: number;
+  movement_number: number;
+  label: string | null;
+  title: string;
+  key_signature: string | null;
+  time_signature: string | null;
+  metronome_marking: string | null;
+  attacca_next: boolean;
+  notes: string | null;
+}
+
+interface AiMovementMetaItem {
+  movement_number: number;
+  key_signature?: string | null;
+  time_signature?: string | null;
+  metronome_marking?: string | null;
+  attacca_next?: boolean | null;
+  notes?: string | null;
+}
+
+async function getCloudflareAiBinding(): Promise<WorkersAiBinding | null> {
+  try {
+    const modName = "cloudflare:workers";
+    const mod = (await import(/* @vite-ignore */ modName)) as {
+      env?: Record<string, unknown>;
+    };
+    const ai = mod.env?.AI as WorkersAiBinding | undefined;
+    return ai && typeof ai.run === "function" ? ai : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWikipediaExtractSnippet(
+  wikiTitle: string,
+  wikiLang: string
+): Promise<string | null> {
+  try {
+    const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=4500&titles=${encodeURIComponent(
+      wikiTitle
+    )}&format=json&origin=*`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "OpusArchive/1.0 (https://opus-archive.mykolaliubenko.workers.dev)" },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      query?: { pages?: Record<string, { extract?: string }> };
+    };
+    const pages = json.query?.pages ?? {};
+    const first = Object.values(pages)[0];
+    return first?.extract?.slice(0, 4200) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichMovementDetailsWithAI(params: {
+  workTitle: string;
+  composerName: string;
+  workKey: string | null;
+  catalogDisplay: string | null;
+  wikiSnippet: string | null;
+  movements: MovementEnrichCandidate[];
+}): Promise<AiMovementMetaItem[]> {
+  const ai = await getCloudflareAiBinding();
+  if (!ai || params.movements.length === 0 || params.movements.length > 24) {
+    return [];
+  }
+
+  const movLines = params.movements
+    .map(
+      (m) =>
+        `${m.movement_number}. ${m.label ? `${m.label} ` : ""}${m.title}${
+          m.key_signature ? ` [known key: ${m.key_signature}]` : ""
+        }${m.time_signature ? ` [known meter: ${m.time_signature}]` : ""}`
+    )
+    .join("\n");
+
+  const prompt = [
+    "You are a classical musicologist enriching structured movement metadata for a classical repertoire database.",
+    `Composer: ${params.composerName || "Unknown"}`,
+    `Work: ${params.workTitle}${params.catalogDisplay ? ` (${params.catalogDisplay})` : ""}`,
+    params.workKey ? `Overall Key: ${params.workKey}` : "",
+    "",
+    "Movements:",
+    movLines,
+    params.wikiSnippet ? `\nReference excerpt:\n${params.wikiSnippet}` : "",
+    "",
+    "For EACH movement listed above, return ONLY verified, accurate classical musicological details:",
+    '- "movement_number": exact integer matching the list above',
+    '- "key_signature": e.g. "C minor", "A♭ major", "F♯ minor" (use ♭ and ♯ symbols; null if uncertain)',
+    '- "time_signature": e.g. "2/4", "3/8", "4/4", "6/8", "alla breve" (null if uncertain)',
+    '- "metronome_marking": ONLY if composer-published/standard (e.g. "♩ = 120"), otherwise null',
+    '- "attacca_next": boolean — true ONLY when this movement genuinely runs without pause (attacca) into the next movement',
+    '- "notes": concise 1-line musical form & character note (max 95 characters, e.g. "Sonata form · Dramatic opening motif & lyrical second theme"; null if unknown)',
+    "",
+    "Respond ONLY with a valid JSON object (no markdown fences, no commentary):",
+    '{"movements":[{"movement_number":1,"key_signature":"C minor","time_signature":"2/4","metronome_marking":null,"attacca_next":false,"notes":"Sonata form · ..."}]}',
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const raw = (await ai.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+      messages: [
+        {
+          role: "system",
+          content:
+            "Return strict valid JSON only. Never fabricate uncertain metronome markings or keys; use null when unsure.",
+        },
+        { role: "user", content: prompt },
+      ],
+      max_tokens: 1400,
+      temperature: 0.15,
+    })) as { response?: unknown; choices?: Array<{ message?: { content?: string } }> };
+
+    const text =
+      typeof raw?.response === "string"
+        ? raw.response
+        : typeof raw?.choices?.[0]?.message?.content === "string"
+          ? raw.choices[0].message.content
+          : typeof raw?.response === "object" && raw?.response !== null
+            ? JSON.stringify(raw.response)
+            : "";
+
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return [];
+    const parsed = JSON.parse(jsonMatch[0]) as { movements?: AiMovementMetaItem[] };
+    return Array.isArray(parsed.movements) ? parsed.movements : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function POST(request: Request) {
   const authHeader = request.headers.get("Authorization");
   if (!authHeader?.startsWith("Bearer ")) {
@@ -66,7 +205,9 @@ export async function POST(request: Request) {
         .maybeSingle(),
       client
         .from("work_movements")
-        .select("id, movement_number, title, duration_seconds")
+        .select(
+          "id, movement_number, label, title, key_signature, time_signature, metronome_marking, duration_seconds, attacca_next, notes"
+        )
         .eq("work_id", body.workId)
         .order("movement_number", { ascending: true }),
     ]);
@@ -262,6 +403,17 @@ export async function POST(request: Request) {
   }
 
   let totalMovementSeconds = 0;
+  let finalMovementsForMeta: MovementEnrichCandidate[] = existingList.map((m) => ({
+    id: m.id,
+    movement_number: m.movement_number,
+    label: m.label,
+    title: m.title,
+    key_signature: m.key_signature,
+    time_signature: m.time_signature,
+    metronome_marking: m.metronome_marking,
+    attacca_next: Boolean(m.attacca_next),
+    notes: m.notes,
+  }));
 
   if (existingList.length === 0) {
     const imslpMovs = imslp?.movements ?? [];
@@ -302,7 +454,9 @@ export async function POST(request: Request) {
             duration_seconds: m.duration_seconds ?? null,
           }))
         )
-        .select("id, duration_seconds");
+        .select(
+          "id, movement_number, label, title, key_signature, time_signature, metronome_marking, duration_seconds, attacca_next, notes"
+        );
       if (movInsErr) {
         return NextResponse.json({ error: movInsErr.message }, { status: 400 });
       }
@@ -311,6 +465,17 @@ export async function POST(request: Request) {
         (sum, m) => sum + (m.duration_seconds ?? 0),
         0
       );
+      finalMovementsForMeta = (insMovs ?? []).map((m) => ({
+        id: m.id,
+        movement_number: m.movement_number,
+        label: m.label,
+        title: m.title,
+        key_signature: m.key_signature,
+        time_signature: m.time_signature,
+        metronome_marking: m.metronome_marking,
+        attacca_next: Boolean(m.attacca_next),
+        notes: m.notes,
+      }));
       if (insertedMovements > 0) {
         updatedFields.push(`${insertedMovements} Movements`);
       }
@@ -330,6 +495,67 @@ export async function POST(request: Request) {
     }
     if (updatedMovementDurations > 0) {
       updatedFields.push(`${updatedMovementDurations} Movement Lengths`);
+    }
+  }
+
+  // Enrich missing musical metadata (key, meter, metronome, attacca, concise form/character notes)
+  const needsMovementDetails =
+    finalMovementsForMeta.length > 0 &&
+    finalMovementsForMeta.some(
+      (m) => !m.key_signature || !m.time_signature || !m.notes
+    );
+
+  if (needsMovementDetails) {
+    const wikiSnippet = top?.wiki_title
+      ? await fetchWikipediaExtractSnippet(top.wiki_title, top.wiki_lang || "en")
+      : null;
+    const aiMeta = await enrichMovementDetailsWithAI({
+      workTitle: workRow.title,
+      composerName,
+      workKey: patch.key_signature || workRow.key_signature || null,
+      catalogDisplay: workRow.catalog_display || null,
+      wikiSnippet,
+      movements: finalMovementsForMeta,
+    });
+
+    if (aiMeta.length > 0) {
+      const byNum = new Map(aiMeta.map((item) => [item.movement_number, item]));
+      let enrichedDetailRows = 0;
+      for (const m of finalMovementsForMeta) {
+        const hit = byNum.get(m.movement_number);
+        if (!hit) continue;
+        const movPatch: Database["public"]["Tables"]["work_movements"]["Update"] = {};
+        if (!m.key_signature && typeof hit.key_signature === "string" && hit.key_signature.trim()) {
+          movPatch.key_signature = hit.key_signature.trim().slice(0, 40);
+        }
+        if (!m.time_signature && typeof hit.time_signature === "string" && hit.time_signature.trim()) {
+          movPatch.time_signature = hit.time_signature.trim().slice(0, 24);
+        }
+        if (
+          !m.metronome_marking &&
+          typeof hit.metronome_marking === "string" &&
+          hit.metronome_marking.trim()
+        ) {
+          movPatch.metronome_marking = hit.metronome_marking.trim().slice(0, 32);
+        }
+        if (!m.attacca_next && hit.attacca_next === true) {
+          movPatch.attacca_next = true;
+        }
+        if (!m.notes && typeof hit.notes === "string" && hit.notes.trim()) {
+          movPatch.notes = hit.notes.trim().slice(0, 140);
+        }
+        if (Object.keys(movPatch).length > 0) {
+          const { error: metaErr } = await client
+            .from("work_movements")
+            .update(movPatch)
+            .eq("id", m.id);
+          if (!metaErr) enrichedDetailRows++;
+        }
+      }
+      if (enrichedDetailRows > 0) {
+        updatedFields.push(`${enrichedDetailRows} Movement Musical Details`);
+        sources.add(wikiSnippet ? "Wikipedia + Musicology AI" : "Musicology AI");
+      }
     }
   }
 
