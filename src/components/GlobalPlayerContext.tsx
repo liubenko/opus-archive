@@ -96,6 +96,18 @@ interface GlobalPlayerContextValue {
 
 const GlobalPlayerContext = createContext<GlobalPlayerContextValue | null>(null);
 
+const PLAYER_STORAGE_KEY = "opus_global_player_state_v1";
+const PLAYER_STATE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+interface PersistedPlayerState {
+  track: GlobalPlayerTrack;
+  currentTimeSeconds: number;
+  reportedDuration: number;
+  wasPlaying: boolean;
+  videoExpanded: boolean;
+  savedAt: number;
+}
+
 export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const [track, setTrack] = useState<GlobalPlayerTrack | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -108,10 +120,95 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const currentTimeRef = useRef<number>(0);
   const trackRef = useRef<GlobalPlayerTrack | null>(null);
+  const isPlayingRef = useRef<boolean>(false);
+  const reportedDurationRef = useRef<number>(0);
+  const videoExpandedRef = useRef<boolean>(false);
+  const hydratedRef = useRef<boolean>(false);
 
   useEffect(() => {
     trackRef.current = track;
   }, [track]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    reportedDurationRef.current = reportedDuration;
+  }, [reportedDuration]);
+
+  useEffect(() => {
+    videoExpandedRef.current = videoExpanded;
+  }, [videoExpanded]);
+
+  // Rehydrate player state after page refresh (client-only to avoid SSR mismatch)
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(PLAYER_STORAGE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<PersistedPlayerState>;
+        if (
+          saved &&
+          saved.track &&
+          typeof saved.track.workId === "number" &&
+          typeof saved.savedAt === "number" &&
+          Date.now() - saved.savedAt < PLAYER_STATE_MAX_AGE_MS
+        ) {
+          const resumeSec = Math.max(0, Math.floor(saved.currentTimeSeconds ?? 0));
+          const resumePlay = Boolean(saved.wasPlaying);
+          trackRef.current = saved.track;
+          currentTimeRef.current = resumeSec;
+          isPlayingRef.current = resumePlay;
+          setTrack(saved.track);
+          setReportedDuration(saved.reportedDuration ?? saved.track.durationSeconds ?? 0);
+          setVideoExpanded(Boolean(saved.videoExpanded));
+          setInitialStartSeconds(resumeSec);
+          setInitialAutoPlay(resumePlay);
+          setCurrentTimeSeconds(resumeSec);
+          setIsPlaying(resumePlay);
+        }
+      }
+    } catch {
+      // ignore corrupted storage
+    } finally {
+      hydratedRef.current = true;
+    }
+  }, []);
+
+  const persistNow = useCallback(() => {
+    if (!hydratedRef.current) return;
+    try {
+      const curTrack = trackRef.current;
+      if (!curTrack) {
+        window.localStorage.removeItem(PLAYER_STORAGE_KEY);
+        return;
+      }
+      const payload: PersistedPlayerState = {
+        track: curTrack,
+        currentTimeSeconds: Math.max(0, Math.floor(currentTimeRef.current)),
+        reportedDuration: reportedDurationRef.current,
+        wasPlaying: isPlayingRef.current,
+        videoExpanded: videoExpandedRef.current,
+        savedAt: Date.now(),
+      };
+      window.localStorage.setItem(PLAYER_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore quota/private-mode errors
+    }
+  }, []);
+
+  useEffect(() => {
+    persistNow();
+  }, [track, isPlaying, currentTimeSeconds, reportedDuration, videoExpanded, persistNow]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", persistNow);
+    window.addEventListener("beforeunload", persistNow);
+    return () => {
+      window.removeEventListener("pagehide", persistNow);
+      window.removeEventListener("beforeunload", persistNow);
+    };
+  }, [persistNow]);
 
   const registerYouTubeIframe = useCallback(
     (iframe: HTMLIFrameElement | null) => {
@@ -475,10 +572,17 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   );
 
   const closePlayer = useCallback(() => {
+    trackRef.current = null;
+    isPlayingRef.current = false;
+    currentTimeRef.current = 0;
     setTrack(null);
     setIsPlaying(false);
     setCurrentTimeSeconds(0);
-    currentTimeRef.current = 0;
+    try {
+      window.localStorage.removeItem(PLAYER_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   }, []);
 
   return (
