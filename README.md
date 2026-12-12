@@ -1,34 +1,47 @@
-# Opus Archive — Classical Music Database
+# Opus Archive — Classical Music Database & Living Concert Hall
 
-A searchable classical music web application backed by **Supabase (PostgreSQL)** and built with **Next.js (App Router), TypeScript, and Tailwind CSS**.
+> Live: **https://opus-archive.mykolaliubenko.workers.dev**
 
-## Connected Supabase Project
-- **Project:** `composers` (`iyfzoobqtegrrvexcqkk`)
-- **Database Schema:**
-  - `public.composers` — Composers with biographies, eras, nationalities, birth/death years, portraits, and full-text + trigram search vectors.
-  - `public.works` — Works with opus & thematic catalog numbers (`Op.`, `BWV`, `K.`, `Hob.`, `RV`, `D.`, `S.`, `WWV`, `L.`, `WoO`), nicknames, keys, instrumentation, movement counts, and durations.
-  - `public.composer_relations` — Directed and undirected relationships (`teacher_of`, `influenced`, `admired`, `contemporary_of`, `rival_of`, `collaborated_with`) powering the Influence Graph Map.
-  - `public.search_catalog(...)` — `SECURITY INVOKER` Postgres RPC combining `tsvector` full-text ranking with `pg_trgm` fuzzy matching (handles opus lookups like `BWV 1007` and spelling variants like `Chaikovsky`).
+Opus Archive is an interactive classical music catalog, musician practice studio, orchestral excerpts lab, IMSLP score overlay backbone, and social listening platform built with **Next.js 15 (App Router)**, **React 19**, **Tailwind CSS 4**, **Supabase (PostgreSQL + Auth + RLS)**, and **Cloudflare Workers** (`@vinext/cloudflare` + Workers AI).
 
-## Getting Started
+---
 
-1. Ensure `.env.local` has your `composers` project credentials (already configured):
+## Key Features (v4)
+- **Catalog & Discovery (`/`, `/composers/[slug]`, `/works`, `/works/[slug]`, `/explore`, `/calendar`):** 320+ composers, 20,000+ works, fuzzy/opus `⌘K` search, natural repertoire search, Influence Graph, Opera Companion, and Birthdays & Anniversaries Calendar.
+- **Living Concert Hall (`SitePlayerDock` + `WorkListeningPanel` + `MovementDeepStudyDrawer`):** Persistent site-wide docked player with 3-tier timeline (**Movements → Sections → Rehearsal Letters**), YouTube chapter/artist auto-fill, per-movement provenance & deep musicological study, and organic avatar-to-comic-bubble timestamped community reflections.
+- **IMSLP Score Overlay Backbone (`WorkImslpEditions` + `ScorePdfPreviewModal`):** Local browser PDF vault (zero copyright uploads), SHA-256 + dHash edition fingerprinting, shared bowing/fingering/slur/stamp overlay layers, and score-synced Auto-Turn rehearsal following.
+- **Orchestral Excerpts Lab & Music Dictionary (`/excerpts`, `/dictionary`):** Interactive MusicXML rendering (OSMD), gesture annotation tools, Pro Metronome, and hoverable terminology popups.
+- **My Studio (`/studio`, `/musicians/[handle]`, `/programs/[slug]`):** Musician profiles, Repertoire & Practice Timer, Recital Program Builder with Program Co-Pilot, Score Layers, and My Reflections.
+- **World Stage (`/stage`):** Interactive MapLibre GL atlas of 100+ iconic concert halls, orchestras, soloists, and tour calendars.
+
+---
+
+## Local Development
+
+1. Configure `.env.local` with the `composers` Supabase project (`iyfzoobqtegrrvexcqkk`):
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://iyfzoobqtegrrvexcqkk.supabase.co
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
    ```
-2. Install dependencies and start the development server:
+2. Install dependencies and start dev server:
    ```bash
    npm install
-   npm run dev
+   npm run dev          # Next.js dev server (http://localhost:3000)
+   # or
+   npm run dev:vinext   # Vite / Vinext dev server (http://localhost:3001)
    ```
-3. Open [http://localhost:3000](http://localhost:3000).
+3. Type-check & deploy:
+   ```bash
+   npx tsc --noEmit
+   npm run build:vinext
+   npm run deploy:vinext
+   ```
 
-## Pages
-- `/` — **Composers Directory** with instant fuzzy + opus search bar, era pills, nationality filter, and sorting.
-- `/composers/[slug]` — **Composer Profile** with portrait, bio, filterable works & opus catalog, and clickable musical lineage connections.
-- `/works` — **Master Works & Opus Index** searchable and filterable across all catalog systems, eras, and genres.
-- `/explore` — **Influence Graph Map & Analytics Dashboard** featuring an interactive composer lineage map, lifespan overlap timeline (1678–1971), and genre/era breakdowns.
+---
 
-## Expanding Beyond the Top 20
-Add new rows to `public.composers`, `public.works`, and `public.composer_relations` via the Supabase Table Editor or SQL migrations—search vectors (`search_vector`) and formatted catalog labels (`catalog_display`) are generated automatically by PostgreSQL.
+## Documentation
+- [PRODUCT.md](./PRODUCT.md) — Product vision and specifications
+- [ROADMAP.md](./ROADMAP.md) — Completed phases (0.5–21) and upcoming Phase 22 UI/UX Polish
+- [AGENTS.md](./AGENTS.md) — Agent safety rules, Supabase guardrails, and parallel git workflow
+- [CLAUDE.md](./CLAUDE.md) — Claude Code entrypoint
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Codebase, API, and database schema map

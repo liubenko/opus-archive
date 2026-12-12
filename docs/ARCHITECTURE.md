@@ -1,0 +1,77 @@
+# Opus Archive — Architecture & Codebase Map
+
+> Quick orientation for contributors and coding agents.
+> Stack: **Next.js 15 (App Router)** + **React 19** + **Tailwind CSS 4** + **TypeScript 5.8** deployed to **Cloudflare Workers** via **`vinext-cloudflare`** (`vite.config.ts`, `cloudflare.config.ts`), backed by **Supabase** (`composers`, `iyfzoobqtegrrvexcqkk`).
+
+---
+
+## 1. Directory Layout
+
+```text
+src/
+  app/
+    layout.tsx                  # Root layout: ThemeProvider, GlobalPlayerProvider, Navbar, SitePlayerDock
+    globals.css                 # Tailwind v4 + custom keyframes (e.g. opus-avatar-pop)
+    page.tsx                    # Homepage: Composer Directory, Masterwork of the Day, On This Day
+    works/
+      page.tsx                  # Master Works & Opus Index (server-backed search & filters)
+      [slug]/page.tsx           # Work Detail Page (Listening, Movements, IMSLP/Layers, Opera Companion)
+    composers/[slug]/page.tsx   # Composer profile, lifespan overlap bar, works catalog
+    calendar/page.tsx           # Composer Birthdays & Memorials + multi-year anniversaries
+    excerpts/                   # Orchestral Excerpts Lab (OSMD MusicXML, gesture editor, A-B loop)
+    dictionary/                 # Interactive Music Dictionary (terms + cross-work references)
+    explore/page.tsx            # Influence Graph, Alluvial Flow, Lifespan Timeline
+    stage/                      # World Stage: MapLibre GL venues atlas, artists/[slug], venues/[slug]
+    studio/page.tsx             # My Studio (Personal Cabinet 2.0)
+    musicians/[handle]/page.tsx # Public musician profile
+    programs/[slug]/page.tsx    # Shareable recital program sheet (print/PDF)
+    admin/page.tsx              # Admin Panel (app_metadata.role = 'admin')
+    docs/api/page.tsx           # Interactive API v1 playground
+    api/
+      v1/                       # Public & JWT-authenticated REST API
+      admin/                    # Admin-only enrichment, dedup, import, moderation endpoints
+  components/                   # UI & interactive client components
+  lib/                          # Shared helpers (supabase, streaming, reflections, score-backbone, etc.)
+  types/database.ts             # Full Supabase generated/maintained TypeScript types
+scripts/                        # Node.js ingestion & enrichment scripts (OpenOpus, MB, IMSLP, Seasons)
+supabase/                       # Local SQL migration reference files
+```
+
+---
+
+## 2. Key Interactive Components
+
+| Component | Responsibility |
+| --- | --- |
+| `src/components/GlobalPlayerContext.tsx` | Site-wide persistent playback state (YouTube `postMessage` sync, movements/chapters, rehearsal landmarks, Apple Music & Spotify switching). |
+| `src/components/SitePlayerDock.tsx` | Fixed bottom concert-hall dock (`z-[60]`): 3-tier timeline (Movements → Sections → Rehearsal Letters), animated avatar-to-comic-bubble comments, expandable Structure & Comments drawer, Tap-to-Sync timings, corner YouTube mini-video. |
+| `src/components/WorkListeningPanel.tsx` | Reference recordings list on `/works/[slug]`, YouTube thumbnails, World Stage performer avatars, and `RecordingFormEditor.tsx` (YouTube auto-fill). |
+| `src/components/WorkMovementsSection.tsx` | Movements 2.0: Architectural Proportion Bar, With/No Repeats timing toggle, clickable `MetronomeBadge.tsx`, `attacca` bridge, dictionary popups, and Deep Study trigger. |
+| `src/components/MovementDeepStudyDrawer.tsx` | Slide-over movement study drawer (`?movement=N`): provenance, formal architecture map, musicological analysis, sources, admin AI enrich/edit, community edit suggestions, and **Community Reflections** tab (`MovementReflectionsPanel.tsx`). |
+| `src/components/WorkImslpEditions.tsx` | Unified IMSLP Scores, Parts & Shared Overlay Layers with batched `cdn.imslp.org` thumbnails, instrument pills, and left-anchored hover previews. |
+| `src/components/ScorePdfPreviewModal.tsx` | Floating Live PDF Score viewer (`pdfjs-dist` + IndexedDB local vault): gesture bowings/fingerings/slurs/stamps, strict edition-matched layers, Auto-Turn rehearsal follower, Rehearsal Stamp tool, and admin-only Beta OMR toggle. |
+| `src/components/studio/MusicianStudio.tsx` | Personal Cabinet 2.0: Profile & `MusicianOnboardingModal.tsx`, Repertoire & Likes, Practice Timer & Stats, Recital Program Builder (`ProgramCoPilotPanel.tsx`), Score Layers, and My Reflections. |
+| `src/components/admin/AdminPanel.tsx` | Admin dashboard: Overview, `AdminWorldStageTab`, `AdminReflectionsPanel`, Orchestras/Soloists/Venues directories, Composers/Works CRUD, `AdminDedupTab`, Connections, Settings. |
+
+---
+
+## 3. API Surface Overview
+
+### Public & Authenticated (`/api/v1/*`)
+- **Catalog & Search:** `/api/v1/search`, `/api/v1/composers`, `/api/v1/composers/[slug]`, `/api/v1/works`, `/api/v1/works/[slug]`, `/api/v1/works/arrangements`, `/api/v1/repertoire/search`, `/api/v1/movements`, `/api/v1/graph`, `/api/v1/stage`
+- **Living Concert Hall:** `/api/v1/works/[slug]/landmarks`, `/api/v1/recordings/chapters`, `/api/v1/recordings/inspect-youtube`, `/api/v1/reflections`, `/api/v1/reflections/[id]/like`
+- **Score Overlay Backbone:** `/api/v1/imslp/editions`, `/api/v1/scores/files`, `/api/v1/scores/match`, `/api/v1/scores/layers`, `/api/v1/scores/layers/[id]`, `/api/v1/scores/layers/[id]/pages`, `/api/v1/scores/editions`, `/api/v1/scores/ensembles`, `/api/v1/scores/share/[code]`, `/api/v1/scores/read-passage`
+- **Musician Personal API (Bearer JWT):** `/api/v1/me/profile`, `/api/v1/me/repertoire`, `/api/v1/me/programs`, `/api/v1/programs/suggest`, `/api/v1/suggest/lookup`, `/api/v1/suggest/submit`
+
+### Admin (`/api/admin/*`)
+- `/api/admin/enrich-work`, `/api/admin/enrich-movement`, `/api/admin/enrich-composer`, `/api/admin/import-composer-works`, `/api/admin/dedup-works`, `/api/admin/audit-notes`, `/api/admin/create-performer-from-recording`, `/api/admin/import-season`, `/api/admin/stage-approve`
+
+---
+
+## 4. Supabase Schema Map (`iyfzoobqtegrrvexcqkk`)
+
+- **Core Catalog:** `composers`, `works`, `work_movements`, `composer_relations`, `opera_details`, `opera_roles`, `opera_numbers`, `music_terms`, `orchestral_excerpts`, `site_settings`
+- **Living Concert Hall & Reflections:** `work_recordings`, `work_recording_performers`, `work_landmarks`, `recording_landmark_times`, `score_file_landmarks`, `recording_reflections`, `reflection_likes`, `movement_edit_suggestions`, `work_edition_votes`
+- **Score Overlay Backbone:** `score_files`, `score_layers`, `score_layer_pages`, `score_editions`, `score_edition_layers`, `score_ensembles`, `score_ensemble_members`
+- **Musician Studio:** `user_profiles`, `user_repertoire`, `practice_sessions`, `recital_programs`, `recital_program_items`
+- **World Stage:** `venues`, `performers`, `concert_events`, `concert_event_performers`, `concert_event_works`, `catalog_suggestions`, `stage_entity_proposals`, `concert_event_proposals`
