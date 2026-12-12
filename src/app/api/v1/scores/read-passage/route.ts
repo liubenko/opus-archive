@@ -1,6 +1,32 @@
 import { NextRequest } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import type { Database } from "@/types/database";
 import { apiJson, apiOptions } from "@/lib/api";
 import { CLEF_META, type PdfClefType } from "@/lib/pdf-pitch-recognition";
+
+async function verifyAdminRequest(req: NextRequest): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const authHeader = req.headers.get("Authorization");
+  if (!authHeader?.startsWith("Bearer ")) {
+    return { ok: false, status: 401, error: "Admin authentication required for beta Vision OMR." };
+  }
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+  if (!supabaseUrl || !supabaseKey) {
+    return { ok: false, status: 500, error: "Supabase auth configuration missing." };
+  }
+  const client = createClient<Database>(supabaseUrl, supabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: authHeader } },
+  });
+  const {
+    data: { user },
+    error,
+  } = await client.auth.getUser();
+  if (error || !user || user.app_metadata?.role !== "admin") {
+    return { ok: false, status: 403, error: "Admin privileges required for beta Vision OMR." };
+  }
+  return { ok: true };
+}
 
 interface DetectedNoteHint {
   index: number;
@@ -182,6 +208,11 @@ export async function OPTIONS() {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await verifyAdminRequest(req);
+    if (!auth.ok) {
+      return apiJson({ error: auth.error }, { status: auth.status, privateNoStore: true });
+    }
+
     const body = (await req.json()) as ReadPassageRequestBody;
     const imageDataUrl = body.imageDataUrl?.trim() ?? "";
     const detectedNotes = Array.isArray(body.detectedNotes)

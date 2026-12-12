@@ -184,6 +184,7 @@ export function WorkImslpEditions({
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [voteCounts, setVoteCounts] = useState<Record<string, number>>({});
   const [myVotes, setMyVotes] = useState<Set<string>>(new Set());
 
@@ -262,6 +263,7 @@ export function WorkImslpEditions({
         const tok = session?.access_token ?? null;
         setUserId(uid);
         setAccessToken(tok);
+        setIsAdmin(session?.user?.app_metadata?.role === "admin");
 
         const counts: Record<string, number> = {};
         const mine = new Set<string>();
@@ -1317,6 +1319,7 @@ export function WorkImslpEditions({
         scoreFiles={scoreFiles}
         userId={userId}
         accessToken={accessToken}
+        isAdmin={isAdmin}
         onLayersUpdated={() => {
           refreshBackboneData(accessToken);
         }}

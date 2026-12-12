@@ -21,6 +21,7 @@ import {
   Wand2,
   Check,
   Brain,
+  FlaskConical,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { Json, ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
@@ -131,6 +132,7 @@ interface ScorePdfPreviewModalProps {
   scoreFiles: ScoreFile[];
   userId: string | null;
   accessToken: string | null;
+  isAdmin?: boolean;
   onLayersUpdated?: () => void;
 }
 
@@ -332,6 +334,7 @@ export function ScorePdfPreviewModal({
   scoreFiles,
   userId,
   accessToken,
+  isAdmin = false,
   onLayersUpdated,
 }: ScorePdfPreviewModalProps) {
   const [pdfFile, setPdfFile] = useState<File | null>(null);
@@ -398,7 +401,9 @@ export function ScorePdfPreviewModal({
   const [notationByPage, setNotationByPage] = useState<Record<number, PageNotationMap>>({});
   const [hoveredSnapNote, setHoveredSnapNote] = useState<DetectedPdfNote | null>(null);
 
-  // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides + Hybrid AI Vision Overrides
+  // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides + Hybrid AI Vision Overrides (Admin Beta — OFF by default)
+  const [noteRecognitionBetaEnabled, setNoteRecognitionBetaEnabled] = useState(false);
+  const noteRecognitionActive = Boolean(isAdmin && noteRecognitionBetaEnabled);
   const [staffOverridesByPage, setStaffOverridesByPage] = useState<
     Record<number, Record<number, Partial<StaffMusicContext>>>
   >({});
@@ -518,9 +523,47 @@ export function ScorePdfPreviewModal({
   const SVG_W = 1000;
   const SVG_H = Math.round(SVG_W / Math.max(0.4, pageAspect));
 
+  // Restore admin-only beta note-recognition toggle (defaults to OFF for everyone)
+  useEffect(() => {
+    if (!isAdmin) {
+      setNoteRecognitionBetaEnabled(false);
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem("opus_admin_pdf_omr_beta_v1");
+      setNoteRecognitionBetaEnabled(saved === "1");
+    } catch {
+      setNoteRecognitionBetaEnabled(false);
+    }
+  }, [isAdmin]);
+
+  const handleToggleNoteRecognitionBeta = useCallback(
+    (next: boolean) => {
+      if (!isAdmin) return;
+      setNoteRecognitionBetaEnabled(next);
+      try {
+        window.localStorage.setItem("opus_admin_pdf_omr_beta_v1", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      if (!next) {
+        setShowWholePageSuggestions(false);
+        setAudioPitchPreview(false);
+        setEditingStaffChip(null);
+        setHoveredGhostId(null);
+        setSuggestDragBox(null);
+        setTool((prev) => (prev === "suggest_range" ? "gesture" : prev));
+        setStatusToast("Note Recognition (Beta) turned off.");
+      } else {
+        setStatusToast("Note Recognition & Cello Fingering AI (Admin Beta) enabled.");
+      }
+    },
+    [isAdmin]
+  );
+
   // Load adaptive Cello fingering profile (shared with Orchestral Excerpts Studio!)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !noteRecognitionActive) return;
     let active = true;
     try {
       const saved = window.localStorage.getItem("opus_cello_fingering_profile_v1");
@@ -559,7 +602,7 @@ export function ScorePdfPreviewModal({
     return () => {
       active = false;
     };
-  }, [isOpen, userId]);
+  }, [isOpen, userId, noteRecognitionActive]);
 
   const persistLearnedCelloProfile = useCallback(
     async (weights: CelloFingeringWeights, samplesCount: number) => {
@@ -632,37 +675,42 @@ export function ScorePdfPreviewModal({
     return out;
   }, [layers, visibleLayerIds, layerPagesById, scratchPages, canonicalPage]);
 
-  // Local OMR pitch resolution + AI Vision / manual pitch overrides for every detected notehead
-  const { staffContexts, pitchesByNoteId } = useMemo(
-    () =>
-      resolvePagePitches(
-        currentNotation,
-        defaultClef,
-        defaultKeyFifths,
-        staffOverridesByPage[currentPage] ?? {},
-        allVisiblePageMarks,
-        {},
-        aiOverridesByPage[currentPage] ?? {}
-      ),
-    [
+  // Local OMR pitch resolution + AI Vision / manual pitch overrides (runs ONLY when Admin Beta is enabled)
+  const { staffContexts, pitchesByNoteId } = useMemo(() => {
+    if (!noteRecognitionActive) {
+      return {
+        staffContexts: {} as Record<number, StaffMusicContext>,
+        pitchesByNoteId: {} as Record<string, import("@/lib/pdf-pitch-recognition").ResolvedPdfPitch>,
+      };
+    }
+    return resolvePagePitches(
       currentNotation,
       defaultClef,
       defaultKeyFifths,
-      staffOverridesByPage,
-      aiOverridesByPage,
-      currentPage,
+      staffOverridesByPage[currentPage] ?? {},
       allVisiblePageMarks,
-    ]
-  );
+      {},
+      aiOverridesByPage[currentPage] ?? {}
+    );
+  }, [
+    noteRecognitionActive,
+    currentNotation,
+    defaultClef,
+    defaultKeyFifths,
+    staffOverridesByPage,
+    aiOverridesByPage,
+    currentPage,
+    allVisiblePageMarks,
+  ]);
 
   // Optional subtle Web Audio pitch preview when hovering a newly recognized notehead
   useEffect(() => {
-    if (!audioPitchPreview || !hoveredSnapNote || gestureDrag || sweepState) return;
+    if (!noteRecognitionActive || !audioPitchPreview || !hoveredSnapNote || gestureDrag || sweepState) return;
     const pitch = pitchesByNoteId[hoveredSnapNote.id];
     if (pitch) {
       playSubtlePitchPreview(pitch.midi);
     }
-  }, [audioPitchPreview, hoveredSnapNote, gestureDrag, sweepState, pitchesByNoteId]);
+  }, [noteRecognitionActive, audioPitchPreview, hoveredSnapNote, gestureDrag, sweepState, pitchesByNoteId]);
 
   const handleUpdateStaffMusic = useCallback(
     (staffIndex: number, patch: Partial<StaffMusicContext>) => {
@@ -748,7 +796,10 @@ export function ScorePdfPreviewModal({
     try {
       const res = await fetch("/api/v1/scores/read-passage", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
         body: JSON.stringify({
           imageDataUrl: crop.imageDataUrl,
           defaultClef: staffCtx.clef,
@@ -845,6 +896,7 @@ export function ScorePdfPreviewModal({
     workTitle,
     matchStatus,
     pitchesByNoteId,
+    accessToken,
   ]);
 
   const handleClearSuggestions = useCallback(() => {
@@ -1093,7 +1145,7 @@ export function ScorePdfPreviewModal({
         setZoom(1.1);
         return;
       }
-      if ((e.key === "Backspace" || e.key === "Delete") && e.altKey && hoveredSnapNote) {
+      if (noteRecognitionActive && (e.key === "Backspace" || e.key === "Delete") && e.altKey && hoveredSnapNote) {
         e.preventDefault();
         const nid = hoveredSnapNote.id;
         setAiOverridesByPage((prev) => ({
@@ -1107,7 +1159,7 @@ export function ScorePdfPreviewModal({
         setStatusToast("Hidden false notehead candidate.");
         return;
       }
-      if ((e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey && hoveredSnapNote) {
+      if (noteRecognitionActive && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.altKey && hoveredSnapNote) {
         e.preventDefault();
         const curPitch = pitchesByNoteId[hoveredSnapNote.id];
         if (curPitch) {
@@ -1163,9 +1215,9 @@ export function ScorePdfPreviewModal({
         setSnapToNote((v) => !v);
       } else if (k === "l") {
         setShowSidebar((v) => !v);
-      } else if (k === "f") {
+      } else if (k === "f" && noteRecognitionActive) {
         setShowWholePageSuggestions((v) => !v);
-      } else if (k === "a") {
+      } else if (k === "a" && noteRecognitionActive) {
         setAudioPitchPreview((v) => !v);
       }
     };
@@ -1183,6 +1235,7 @@ export function ScorePdfPreviewModal({
     hoveredSnapNote,
     pitchesByNoteId,
     audioPitchPreview,
+    noteRecognitionActive,
     selectedMarkIds,
     editingStaffChip,
     suggestDragBox,
@@ -1755,7 +1808,11 @@ export function ScorePdfPreviewModal({
   // ---- Algorithmic Cello Fingering Suggestions (Per-Staff / Passage / Whole-Page Viterbi DP) ----
   const activeGhostSuggestions = useMemo(() => {
     const pageSet = suggestedNoteIdsByPage[currentPage];
-    if (!currentNotation || (!showWholePageSuggestions && (!pageSet || pageSet.size === 0))) {
+    if (
+      !noteRecognitionActive ||
+      !currentNotation ||
+      (!showWholePageSuggestions && (!pageSet || pageSet.size === 0))
+    ) {
       return [] as Array<{
         suggestion: CelloFingeringSuggestion;
         note: DetectedPdfNote;
@@ -1809,6 +1866,7 @@ export function ScorePdfPreviewModal({
 
     return results;
   }, [
+    noteRecognitionActive,
     currentNotation,
     currentPage,
     showWholePageSuggestions,
@@ -2049,7 +2107,7 @@ export function ScorePdfPreviewModal({
 
     if (tool === "gesture") {
       e.currentTarget.setPointerCapture(e.pointerId);
-      if (audioPitchPreview && snapped) {
+      if (noteRecognitionActive && audioPitchPreview && snapped) {
         const pitch = pitchesByNoteId[snapped.id];
         if (pitch) playSubtlePitchPreview(pitch.midi, true);
       }
@@ -3720,6 +3778,7 @@ export function ScorePdfPreviewModal({
           onFlipSelectedBowings={handleFlipSelectedBowings}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
+          noteRecognitionBetaEnabled={noteRecognitionActive}
           audioPitchPreview={audioPitchPreview}
           onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
           showWholePageSuggestions={showWholePageSuggestions}
@@ -3748,8 +3807,8 @@ export function ScorePdfPreviewModal({
         />
       )}
 
-      {/* Contextual Help Strip for Passage Fingering Selection Mode */}
-      {pdfDoc && tool === "suggest_range" && (
+      {/* Contextual Help Strip for Passage Fingering Selection Mode (Admin Beta) */}
+      {pdfDoc && noteRecognitionActive && tool === "suggest_range" && (
         <div className="px-4 py-1.5 bg-emerald-950/50 border-b border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
           <div className="flex items-center gap-2 text-emerald-200">
             <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -4038,6 +4097,47 @@ export function ScorePdfPreviewModal({
                 )}
               </div>
             )}
+            {isAdmin && (
+              <div className="rounded-xl bg-amber-950/25 border border-amber-800/50 p-3 space-y-2.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-[#e3c27d] flex items-center gap-1.5">
+                    <FlaskConical className="w-3.5 h-3.5 text-[#d4af6a]" />
+                    <span>Admin Beta Labs</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-amber-900/60 border border-amber-700/60 text-[9px] font-mono font-bold uppercase tracking-wider text-amber-200">
+                    Admin Only
+                  </span>
+                </div>
+
+                <label className="flex items-start justify-between gap-2.5 cursor-pointer select-none">
+                  <div className="space-y-0.5">
+                    <div className="text-stone-200 font-medium leading-snug">
+                      PDF Note Recognition &amp; Fingering AI
+                    </div>
+                    <p className="text-[10px] text-stone-400 leading-relaxed">
+                      Experimental pitch/clef OMR, audio pitch preview, and algorithmic cello fingering suggestions. Hidden from non-admin users.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={noteRecognitionBetaEnabled}
+                    onClick={() => handleToggleNoteRecognitionBeta(!noteRecognitionBetaEnabled)}
+                    className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                      noteRecognitionBetaEnabled
+                        ? "bg-emerald-600 border-emerald-500"
+                        : "bg-stone-800 border-stone-700"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        noteRecognitionBetaEnabled ? "translate-x-4" : "translate-x-0.5"
+                      }`}
+                    />
+                  </button>
+                </label>
+              </div>
+            )}
           </aside>
         ) : (
           <button
@@ -4109,8 +4209,8 @@ export function ScorePdfPreviewModal({
                   canonical p.{canonicalPage}
                 </span>
 
-                {/* 1-Click Page Clef & Key Signature Selector (instant fix without clicking 12 staves!) */}
-                {currentNotation && currentNotation.staves.length > 0 && (
+                {/* 1-Click Page Clef & Key Signature Selector (Admin Beta Only) */}
+                {noteRecognitionActive && currentNotation && currentNotation.staves.length > 0 && (
                   <>
                     <span>·</span>
                     <div className="inline-flex items-center gap-1 bg-stone-900/90 border border-stone-700/80 rounded-lg px-1.5 py-0.5">
@@ -4164,12 +4264,14 @@ export function ScorePdfPreviewModal({
                 )}
 
                 <span className="hidden lg:inline text-stone-500">
-                  · G Gesture · F Suggest · A Audio · Alt+↑/↓ Nudge Pitch
+                  {noteRecognitionActive
+                    ? "· G Gesture · F Suggest · A Audio · Alt+↑/↓ Nudge Pitch"
+                    : "· G Gesture · W Sweep ⊓∨ · S Slur · M Mask · V Select/Dup (⌘D) · ⌘Z Undo"}
                 </span>
               </div>
 
-              {/* Floating Emerald Cello Suggestions Bar (with AI Vision Verify + Accept All!) */}
-              {(activeGhostSuggestions.length > 0 || aiReadingPassage) && (
+              {/* Floating Emerald Cello Suggestions Bar (Admin Beta Only) */}
+              {noteRecognitionActive && (activeGhostSuggestions.length > 0 || aiReadingPassage) && (
                 <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl bg-[#111e18]/95 border border-emerald-700/60 shadow-lg text-xs">
                   <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
                     {aiReadingPassage ? (
@@ -4527,8 +4629,9 @@ export function ScorePdfPreviewModal({
                   </svg>
                 </div>
 
-                {/* Per-Staff Left-Margin Clef / Key / Suggest Chips (1-click OMR override!) */}
-                {snapToNote &&
+                {/* Per-Staff Left-Margin Clef / Key / Suggest Chips (Admin Beta Only) */}
+                {noteRecognitionActive &&
+                  snapToNote &&
                   currentNotation &&
                   currentNotation.staves.length > 0 &&
                   !gestureDrag &&
@@ -4678,8 +4781,9 @@ export function ScorePdfPreviewModal({
                     </div>
                   )}
 
-                {/* Hovered Ghost Fingering Pedagogical Rationale Tooltip */}
-                {hoveredGhostId &&
+                {/* Hovered Ghost Fingering Pedagogical Rationale Tooltip (Admin Beta Only) */}
+                {noteRecognitionActive &&
+                  hoveredGhostId &&
                   (() => {
                     const hit = activeGhostSuggestions.find(
                       (g) => g.note.id === hoveredGhostId
@@ -4708,12 +4812,14 @@ export function ScorePdfPreviewModal({
                     );
                   })()}
 
-                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle + Recognized Pitch Badge */}
+                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle (+ Pitch Badge only in Admin Beta) */}
                 {hoveredSnapNote &&
                   !gestureDrag &&
                   !sweepState &&
                   (() => {
-                    const p = pitchesByNoteId[hoveredSnapNote.id];
+                    const p = noteRecognitionActive
+                      ? pitchesByNoteId[hoveredSnapNote.id]
+                      : undefined;
                     const badge = p
                       ? p.aiVerified
                         ? `✦ ${p.pitchName}`
@@ -4738,15 +4844,16 @@ export function ScorePdfPreviewModal({
                   />
                 )}
 
-                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel + Recognized Pitch Pill */}
+                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel (+ Pitch Pill only in Admin Beta) */}
                 {gestureDrag &&
                   (() => {
                     const dx = gestureDrag.curClientX - gestureDrag.startClientX;
                     const dy = gestureDrag.curClientY - gestureDrag.startClientY;
                     const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                    const p = gestureDrag.snappedNote
-                      ? pitchesByNoteId[gestureDrag.snappedNote.id]
-                      : undefined;
+                    const p =
+                      noteRecognitionActive && gestureDrag.snappedNote
+                        ? pitchesByNoteId[gestureDrag.snappedNote.id]
+                        : undefined;
                     const gesturePitch = p
                       ? p.aiVerified
                         ? `✦ ${p.pitchName}`

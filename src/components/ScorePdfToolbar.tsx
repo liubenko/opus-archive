@@ -103,7 +103,8 @@ interface ScorePdfToolbarProps {
   onFlipSelectedBowings: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
-  // Pitch audio preview & Cello algorithmic fingering suggestions
+  // Pitch audio preview & Cello algorithmic fingering suggestions (Admin Beta)
+  noteRecognitionBetaEnabled: boolean;
   audioPitchPreview: boolean;
   onToggleAudioPitchPreview: () => void;
   showWholePageSuggestions: boolean;
@@ -165,6 +166,7 @@ export function ScorePdfToolbar({
   onFlipSelectedBowings,
   onDuplicateSelected,
   onDeleteSelected,
+  noteRecognitionBetaEnabled,
   audioPitchPreview,
   onToggleAudioPitchPreview,
   showWholePageSuggestions,
@@ -442,7 +444,11 @@ export function ScorePdfToolbar({
           <button
             type="button"
             onClick={onToggleSnap}
-            title="Magnetic Notehead Snap & Pitch Recognition (N)"
+            title={
+              noteRecognitionBetaEnabled
+                ? "Magnetic Notehead Snap & Pitch Recognition (N)"
+                : "Magnetic Notehead Snap (N)"
+            }
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
               snapToNote
                 ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
@@ -458,53 +464,56 @@ export function ScorePdfToolbar({
             )}
           </button>
 
-          {/* Algorithmic Cello Fingering Suggestions Trigger */}
-          <button
-            type="button"
-            onClick={() =>
-              setOpenPopover((p) => (p === "fingerings" ? null : "fingerings"))
-            }
-            title="Cello Algorithmic Fingering Suggestions (F): Suggest for a passage, staff, or whole page"
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
-              showWholePageSuggestions ||
-              tool === "suggest_range" ||
-              activeSuggestionCount > 0 ||
-              openPopover === "fingerings"
-                ? "bg-emerald-950/80 border-emerald-600/70 text-emerald-300"
-                : "bg-stone-800/80 border-stone-700/80 text-stone-300 hover:bg-stone-700"
-            }`}
-          >
-            <Wand2 className="w-3.5 h-3.5" />
-            <span>Suggest</span>
-            {activeSuggestionCount > 0 && (
-              <span className="font-mono text-[10px] px-1 rounded bg-emerald-500/25 text-emerald-200">
-                {activeSuggestionCount}
-              </span>
-            )}
-            <ChevronDown className="w-3 h-3 opacity-75" />
-          </button>
+          {/* Algorithmic Cello Fingering Suggestions + Pitch Audio (Admin Beta Only) */}
+          {noteRecognitionBetaEnabled && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenPopover((p) => (p === "fingerings" ? null : "fingerings"))
+                }
+                title="Cello Algorithmic Fingering Suggestions (F): Suggest for a passage, staff, or whole page"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border cursor-pointer transition-colors ${
+                  showWholePageSuggestions ||
+                  tool === "suggest_range" ||
+                  activeSuggestionCount > 0 ||
+                  openPopover === "fingerings"
+                    ? "bg-emerald-950/80 border-emerald-600/70 text-emerald-300"
+                    : "bg-stone-800/80 border-stone-700/80 text-stone-300 hover:bg-stone-700"
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Suggest</span>
+                {activeSuggestionCount > 0 && (
+                  <span className="font-mono text-[10px] px-1 rounded bg-emerald-500/25 text-emerald-200">
+                    {activeSuggestionCount}
+                  </span>
+                )}
+                <ChevronDown className="w-3 h-3 opacity-75" />
+              </button>
 
-          {/* Optional Subtle Audio Pitch Preview Toggle */}
-          <button
-            type="button"
-            onClick={onToggleAudioPitchPreview}
-            title={
-              audioPitchPreview
-                ? "Audio Pitch Preview ON — softly plays recognized note pitch on hover/gesture (A)"
-                : "Audio Pitch Preview OFF — click to hear recognized pitches when hovering notes (A)"
-            }
-            className={`p-1.5 rounded-md border cursor-pointer transition-colors ${
-              audioPitchPreview
-                ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
-                : "bg-stone-900 border-stone-700/70 text-stone-400 hover:text-stone-200"
-            }`}
-          >
-            {audioPitchPreview ? (
-              <Volume2 className="w-3.5 h-3.5" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5" />
-            )}
-          </button>
+              <button
+                type="button"
+                onClick={onToggleAudioPitchPreview}
+                title={
+                  audioPitchPreview
+                    ? "Audio Pitch Preview ON — softly plays recognized note pitch on hover/gesture (A)"
+                    : "Audio Pitch Preview OFF — click to hear recognized pitches when hovering notes (A)"
+                }
+                className={`p-1.5 rounded-md border cursor-pointer transition-colors ${
+                  audioPitchPreview
+                    ? "bg-amber-950/70 border-amber-600/70 text-[#e3c27d]"
+                    : "bg-stone-900 border-stone-700/70 text-stone-400 hover:text-stone-200"
+                }`}
+              >
+                {audioPitchPreview ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
+          )}
 
           {/* Ink Color Swatch Trigger */}
           <button
@@ -808,8 +817,8 @@ export function ScorePdfToolbar({
         </div>
       )}
 
-      {/* ---- Floating Popover: Cello Algorithmic Fingering Suggestions ---- */}
-      {openPopover === "fingerings" && (
+      {/* ---- Floating Popover: Cello Algorithmic Fingering Suggestions (Admin Beta) ---- */}
+      {noteRecognitionBetaEnabled && openPopover === "fingerings" && (
         <div className="absolute left-4 sm:left-[420px] top-full mt-1.5 z-50 w-[330px] rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3">
           <div className="flex items-center justify-between">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
