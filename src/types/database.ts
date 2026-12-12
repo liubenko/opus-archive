@@ -1223,60 +1223,123 @@ export type Database = {
           },
         ];
       };
+      movement_edit_suggestions: {
+        Row: {
+          created_at: string;
+          id: number;
+          movement_id: number;
+          proposed_fields: Json;
+          rationale: string | null;
+          reviewed_at: string | null;
+          reviewed_by: string | null;
+          status: string;
+          submitted_by: string | null;
+          submitter_name: string | null;
+          work_id: number;
+        };
+        Insert: {
+          created_at?: string;
+          id?: never;
+          movement_id: number;
+          proposed_fields?: Json;
+          rationale?: string | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          submitted_by?: string | null;
+          submitter_name?: string | null;
+          work_id: number;
+        };
+        Update: {
+          created_at?: string;
+          id?: never;
+          movement_id?: number;
+          proposed_fields?: Json;
+          rationale?: string | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          submitted_by?: string | null;
+          submitter_name?: string | null;
+          work_id?: number;
+        };
+        Relationships: [];
+      };
       work_movements: {
         Row: {
+          analysis_sources: Json | null;
           attacca_next: boolean;
+          composition_city: string | null;
           created_at: string;
+          date_completed: string | null;
           duration_no_repeats_seconds: number | null;
           duration_seconds: number | null;
+          form_sections: Json | null;
+          historical_context: string | null;
           id: number;
           key_signature: string | null;
           label: string | null;
           measure_count: number | null;
           metronome_marking: string | null;
           movement_number: number;
+          musicological_analysis: string | null;
           notes: string | null;
           parent_movement_id: number | null;
           tempo_marking: string | null;
           time_signature: string | null;
           title: string;
           work_id: number;
+          year_composed: number | null;
         };
         Insert: {
+          analysis_sources?: Json | null;
           attacca_next?: boolean;
+          composition_city?: string | null;
           created_at?: string;
+          date_completed?: string | null;
           duration_no_repeats_seconds?: number | null;
           duration_seconds?: number | null;
+          form_sections?: Json | null;
+          historical_context?: string | null;
           id?: never;
           key_signature?: string | null;
           label?: string | null;
           measure_count?: number | null;
           metronome_marking?: string | null;
           movement_number: number;
+          musicological_analysis?: string | null;
           notes?: string | null;
           parent_movement_id?: number | null;
           tempo_marking?: string | null;
           time_signature?: string | null;
           title: string;
           work_id: number;
+          year_composed?: number | null;
         };
         Update: {
+          analysis_sources?: Json | null;
           attacca_next?: boolean;
+          composition_city?: string | null;
           created_at?: string;
+          date_completed?: string | null;
           duration_no_repeats_seconds?: number | null;
           duration_seconds?: number | null;
+          form_sections?: Json | null;
+          historical_context?: string | null;
           id?: never;
           key_signature?: string | null;
           label?: string | null;
           measure_count?: number | null;
           metronome_marking?: string | null;
           movement_number?: number;
+          musicological_analysis?: string | null;
           notes?: string | null;
           parent_movement_id?: number | null;
           tempo_marking?: string | null;
           time_signature?: string | null;
           title?: string;
           work_id?: number;
+          year_composed?: number | null;
         };
         Relationships: [
           {
@@ -2473,6 +2536,22 @@ export type ScoreLayerPage =
 export type ScoreEdition = Database["public"]["Tables"]["score_editions"]["Row"];
 export type ScoreEditionLayer =
   Database["public"]["Tables"]["score_edition_layers"]["Row"];
+export interface MovementFormSection {
+  label: string;
+  measures?: string | null;
+  key?: string | null;
+  rehearsal_mark?: string | null;
+  summary: string;
+}
+
+export interface MovementAnalysisSource {
+  title: string;
+  url?: string | null;
+}
+
+export type MovementEditSuggestion =
+  Database["public"]["Tables"]["movement_edit_suggestions"]["Row"];
+
 export interface ActSynopsisItem {
   act_label: string;
   title?: string;

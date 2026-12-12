@@ -167,26 +167,16 @@
 
 ---
 
-## Phase 19 — Per-Movement Provenance & Deep Study Drawer 🔜
+## Phase 19 — Per-Movement Provenance & Deep Study Drawer ✅
 
 **Why second:** Deepens the scholarly heart of every work page and introduces structured community editing before wiring social listening on top.
 
-- [ ] **Database (`public.work_movements` expansion + `public.movement_edit_suggestions`):**
-  - Add nullable columns to `work_movements`:
-    - `year_composed integer` (e.g. when a movement was completed in a different year than the full work)
-    - `date_completed text` (flexible scholarly date, e.g. `"July 1894"`, `"August 12, 1808"`)
-    - `composition_city text` (e.g. `"Steinbach am Attersee"`, `"Vienna"`, `"Heiligenstadt"`)
-    - `historical_context text` (rich narrative on genesis, sketches, revisions, premiere reception)
-    - `musicological_analysis text` (deep essay on harmony, thematic development, orchestration, and performance practice)
-    - `form_sections jsonb` (structured formal landmarks, e.g. `[{ "label": "Exposition", "measures": "mm. 1–124", "key": "C minor", "summary": "..." }]`)
-    - `analysis_sources jsonb` (attributed references/links, e.g. Wikipedia section, program notes, IMSLP)
-  - Create `public.movement_edit_suggestions` (or extend `catalog_suggestions`) so signed-in users can propose movement dates, cities, form landmarks, or analysis paragraphs for admin review.
-- [ ] **Slide-Over "Deep Study" Drawer (`MovementDeepStudyDrawer.tsx`):**
-  - Crisp **`Deep Study`** button on each movement row (and subtle provenance badge like `1807 · Vienna` whenever a movement's year/city differs from or enriches the parent work).
-  - Opens as a floating right-side drawer on `/works/[slug]` with a shareable `?movement=2` URL param (keeping the movement list and persistent player seamlessly accessible).
-  - Displays: (1) Provenance & Musical Vitals strip, (2) Interactive **Formal Architecture Map** (`form_sections` with clickable dictionary terms & measure ranges), (3) **Musicological Analysis & Orchestration**, (4) **Historical Context**, (5) **Sources**, and (6) **Suggest an Edit / Add Insight** button + Admin inline editor.
-- [ ] **Multi-Source Movement Deep Enrichment (`/api/admin/enrich-work` + dedicated `/api/admin/enrich-movement`):**
-  - Fetch full Wikipedia *"Structure"* / *"Movements"* / *"Composition"* subsections + Wikidata properties + IMSLP notes, synthesize structured `year_composed`, `date_completed`, `composition_city`, `form_sections`, `historical_context`, and `musicological_analysis` with strict no-hallucination guards and source attribution.
+- [x] **Database (`public.work_movements` expansion + `public.movement_edit_suggestions`):**
+  - Added nullable provenance & deep study columns (`year_composed`, `date_completed`, `composition_city`, `historical_context`, `musicological_analysis`, `form_sections jsonb`, `analysis_sources jsonb`) on `work_movements`, plus `public.movement_edit_suggestions` with strict RLS & grants for community editorial proposals.
+- [x] **Slide-Over "Deep Study" Drawer (`MovementDeepStudyDrawer.tsx`):**
+  - Added per-movement provenance pills (`Summer 1878 · Pörtschach am Wörthersee`, `1804–1807 · Vienna & Heiligenstadt`) and a **`Deep Study`** trigger on every movement row opening a floating right-side drawer with shareable `?movement=N` permalinks, **Formal Architecture Map** (rehearsal marks, measure ranges, keys, summaries), **Musicological Analysis**, **Historical Context**, **Sources**, Admin inline editor + pending suggestion review queue, and Community **"Suggest Edit"** workflow.
+- [x] **Multi-Source Movement Deep Enrichment (`/api/admin/enrich-movement` & `/api/admin/enrich-work`):**
+  - Fetches full Wikipedia extracts + IMSLP references and synthesizes structured provenance, form architecture, historical genesis, and musicological analysis with source attribution (seeded live on Brahms Violin Concerto & Beethoven Symphony No. 5).
 
 ---
 

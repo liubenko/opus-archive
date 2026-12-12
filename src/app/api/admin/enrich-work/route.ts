@@ -47,6 +47,9 @@ interface AiMovementMetaItem {
   metronome_marking?: string | null;
   attacca_next?: boolean | null;
   notes?: string | null;
+  year_composed?: number | null;
+  date_completed?: string | null;
+  composition_city?: string | null;
 }
 
 async function getCloudflareAiBinding(): Promise<WorkersAiBinding | null> {
@@ -124,6 +127,9 @@ async function enrichMovementDetailsWithAI(params: {
     '- "metronome_marking": ONLY if composer-published/standard (e.g. "♩ = 120"), otherwise null',
     '- "attacca_next": boolean — true ONLY when this movement genuinely runs without pause (attacca) into the next movement',
     '- "notes": concise 1-line musical form & character note (max 95 characters, e.g. "Sonata form · Dramatic opening motif & lyrical second theme"; null if unknown)',
+    '- "year_composed": integer year if this specific movement\'s composition year is known (null if unknown)',
+    '- "date_completed": concise scholarly date if known (e.g. "Summer 1878"; null if unknown)',
+    '- "composition_city": city where this movement was composed/completed if historically documented (null if unknown)',
     "",
     "Respond ONLY with a valid JSON object (no markdown fences, no commentary):",
     '{"movements":[{"movement_number":1,"key_signature":"C minor","time_signature":"2/4","metronome_marking":null,"attacca_next":false,"notes":"Sonata form · ..."}]}',
@@ -548,6 +554,22 @@ export async function POST(request: Request) {
         }
         if (!m.notes && typeof hit.notes === "string" && hit.notes.trim()) {
           movPatch.notes = hit.notes.trim().slice(0, 140);
+        }
+        if (
+          typeof hit.year_composed === "number" &&
+          hit.year_composed >= 1100 &&
+          hit.year_composed <= 2035
+        ) {
+          movPatch.year_composed = Math.round(hit.year_composed);
+        }
+        if (typeof hit.date_completed === "string" && hit.date_completed.trim()) {
+          movPatch.date_completed = hit.date_completed.trim().slice(0, 80);
+        }
+        if (
+          typeof hit.composition_city === "string" &&
+          hit.composition_city.trim()
+        ) {
+          movPatch.composition_city = hit.composition_city.trim().slice(0, 80);
         }
         if (Object.keys(movPatch).length > 0) {
           const { error: metaErr } = await client

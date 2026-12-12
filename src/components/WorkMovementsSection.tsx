@@ -14,6 +14,7 @@ import {
   Heart,
   ListMusic,
   Loader2,
+  MapPin,
   Music2,
   Pencil,
   Play,
@@ -28,6 +29,7 @@ import { supabase } from "@/lib/supabase";
 import type { WorkMovement } from "@/types/database";
 import type { OpusListenMovementDetail } from "@/components/WorkListeningPanel";
 import { MetronomeBadge } from "@/components/MetronomeBadge";
+import { MovementDeepStudyDrawer } from "@/components/MovementDeepStudyDrawer";
 
 const ROMAN_NUMERALS = [
   "I",
@@ -235,6 +237,43 @@ export function WorkMovementsSection({
   const [autoFetchNote, setAutoFetchNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [movementsState, setMovementsState] =
+    useState<WorkMovement[]>(initialMovements);
+  const [deepStudyMovId, setDeepStudyMovId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setMovementsState(initialMovements);
+  }, [initialMovements]);
+
+  // Auto-open Deep Study drawer when ?movement=N permalink is present in URL
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const param = new URLSearchParams(window.location.search).get("movement");
+    if (!param) return;
+    const num = Number(param);
+    if (!Number.isFinite(num)) return;
+    const match = initialMovements.find((m) => m.movement_number === num);
+    if (match) setDeepStudyMovId(match.id);
+  }, [initialMovements]);
+
+  function openDeepStudy(m: WorkMovement) {
+    setDeepStudyMovId(m.id);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("movement", String(m.movement_number));
+      window.history.replaceState({}, "", url.toString());
+    }
+  }
+
+  function closeDeepStudy() {
+    setDeepStudyMovId(null);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("movement");
+      window.history.replaceState({}, "", url.toString());
+    }
+  }
+
   // Interactive hover/focus linking proportional bar ↔ movement rows
   const [hoveredMovId, setHoveredMovId] = useState<number | null>(null);
   const [focusedMovId, setFocusedMovId] = useState<number | null>(null);
@@ -354,13 +393,13 @@ export function WorkMovementsSection({
 
   const hasRepeatVariants = useMemo(
     () =>
-      initialMovements.some(
+      movementsState.some(
         (m) =>
           typeof m.duration_no_repeats_seconds === "number" &&
           m.duration_no_repeats_seconds > 0 &&
           m.duration_no_repeats_seconds !== m.duration_seconds
       ),
-    [initialMovements]
+    [movementsState]
   );
 
   // Precompute cumulative start offsets and cleaned display labels/titles
@@ -373,11 +412,11 @@ export function WorkMovementsSection({
         ? m.duration_no_repeats_seconds
         : (m.duration_seconds ?? 0);
 
-    const totalSec = initialMovements.reduce(
+    const totalSec = movementsState.reduce(
       (sum, m) => sum + effectiveOf(m),
       0
     );
-    return initialMovements.map((m, idx) => {
+    return movementsState.map((m, idx) => {
       const label =
         m.label ||
         `${ROMAN_NUMERALS[m.movement_number - 1] ?? m.movement_number}.`;
@@ -392,7 +431,7 @@ export function WorkMovementsSection({
           ? Math.round((effectiveSeconds / totalSec) * 100)
           : null;
       const prevAttacca =
-        idx > 0 && Boolean(initialMovements[idx - 1].attacca_next);
+        idx > 0 && Boolean(movementsState[idx - 1].attacca_next);
       const hasRepeatDiff =
         typeof m.duration_no_repeats_seconds === "number" &&
         m.duration_no_repeats_seconds > 0 &&
@@ -409,7 +448,7 @@ export function WorkMovementsSection({
         hasRepeatDiff,
       };
     });
-  }, [initialMovements, includeRepeats]);
+  }, [movementsState, includeRepeats]);
 
   function flashMov(movId: number, text: string) {
     setMovFeedback({ movId, text });
@@ -594,6 +633,7 @@ export function WorkMovementsSection({
       let sumSec = 0;
       if (cleaned.length > 0) {
         const insertPayload = cleaned.map((r, idx) => {
+          const orig = movementsState.find((mv) => `ex-${mv.id}` === r.tempId);
           const durSec = parseDurationInput(r.duration_input);
           const durNoRepSec = parseDurationInput(r.duration_no_repeats_input);
           if (durSec) sumSec += durSec;
@@ -615,6 +655,13 @@ export function WorkMovementsSection({
               meas && Number.isFinite(meas) && meas > 0 ? meas : null,
             attacca_next: r.attacca_next,
             notes: r.notes.trim() || null,
+            year_composed: orig?.year_composed ?? null,
+            date_completed: orig?.date_completed ?? null,
+            composition_city: orig?.composition_city ?? null,
+            historical_context: orig?.historical_context ?? null,
+            musicological_analysis: orig?.musicological_analysis ?? null,
+            form_sections: orig?.form_sections ?? null,
+            analysis_sources: orig?.analysis_sources ?? null,
           };
         });
 
@@ -1206,7 +1253,22 @@ export function WorkMovementsSection({
                 m.key_signature ||
                   m.time_signature ||
                   m.metronome_marking ||
-                  m.measure_count
+                  m.measure_count ||
+                  m.composition_city ||
+                  m.date_completed ||
+                  m.year_composed
+              );
+              const provenanceBadge = [
+                m.date_completed ||
+                  (m.year_composed ? String(m.year_composed) : null),
+                m.composition_city,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const hasDeepStudy = Boolean(
+                m.historical_context ||
+                  m.musicological_analysis ||
+                  (Array.isArray(m.form_sections) && m.form_sections.length > 0)
               );
 
               return (
@@ -1303,6 +1365,15 @@ export function WorkMovementsSection({
                                   {m.measure_count} mm.
                                 </span>
                               )}
+                              {provenanceBadge && (
+                                <span
+                                  title="Composition date & place for this movement"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#faf8f4] dark:bg-[#141210] border border-stone-200/80 dark:border-stone-800 text-[11px] text-stone-500 dark:text-stone-400"
+                                >
+                                  <MapPin className="w-2.5 h-2.5 text-[#9a7432] dark:text-[#d4af6a]" />
+                                  {provenanceBadge}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1336,6 +1407,25 @@ export function WorkMovementsSection({
                               {movFeedback.text}
                             </span>
                           )}
+
+                          {/* Deep Study Drawer Trigger */}
+                          <button
+                            type="button"
+                            onClick={() => openDeepStudy(m)}
+                            title={
+                              hasDeepStudy
+                                ? `Open musicological analysis, form map & historical context for ${item.label}`
+                                : `Explore or contribute historical & musicological notes for ${item.label}`
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                              hasDeepStudy
+                                ? "border-amber-300/70 dark:border-[#d4af6a]/40 bg-amber-50/60 dark:bg-amber-950/30 text-[#8a6526] dark:text-[#e5c27b] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                                : "border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:text-[#9a7432] dark:hover:text-[#d4af6a] hover:border-[#9a7432] dark:hover:border-[#d4af6a]"
+                            }`}
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Deep Study</span>
+                          </button>
 
                           {/* Direct Listen / Seek Button */}
                           <button
@@ -1485,6 +1575,43 @@ export function WorkMovementsSection({
           </ol>
         </div>
       )}
+
+      {/* Slide-Over Movement Deep Study Drawer */}
+      {(() => {
+        if (deepStudyMovId === null) return null;
+        const activeItem = enrichedMovements.find(
+          (it) => it.movement.id === deepStudyMovId
+        );
+        if (!activeItem) return null;
+        return (
+          <MovementDeepStudyDrawer
+            workId={workId}
+            workTitle={workTitle}
+            composerName={composerName}
+            movement={activeItem.movement}
+            label={activeItem.label}
+            displayTitle={activeItem.displayTitle}
+            effectiveDurationText={formatDuration(activeItem.effectiveSeconds)}
+            user={user}
+            isAdmin={isAdmin}
+            onListen={() =>
+              handleListenMovement(
+                activeItem.movement.movement_number,
+                activeItem.label,
+                activeItem.displayTitle,
+                activeItem.startSeconds
+              )
+            }
+            onMovementUpdated={(updated) => {
+              setMovementsState((prev) =>
+                prev.map((mv) => (mv.id === updated.id ? updated : mv))
+              );
+              router.refresh();
+            }}
+            onClose={closeDeepStudy}
+          />
+        );
+      })()}
     </section>
   );
 }
