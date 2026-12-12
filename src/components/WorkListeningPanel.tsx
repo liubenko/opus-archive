@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Headphones,
@@ -11,11 +12,9 @@ import {
   Heart,
   Disc3,
   Plus,
+  Pencil,
   Trash2,
-  Loader2,
-  Check,
   X,
-  Search,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import type { WorkRecording } from "@/types/database";
@@ -25,6 +24,24 @@ import {
   toSpotifyEmbedUrl,
   type StreamingPlatform,
 } from "@/lib/streaming";
+import {
+  RecordingFormEditor,
+  type LinkedPerformerSummary,
+  type LinkedRecordingCredit,
+  type MovementTimestampTarget,
+  type RecordingEditorPayload,
+} from "@/components/RecordingFormEditor";
+
+export interface WorkRecordingPerformerJoin {
+  id: number;
+  billing_role: string;
+  display_order: number;
+  performers: LinkedPerformerSummary | null;
+}
+
+export type WorkRecordingWithPerformers = WorkRecording & {
+  work_recording_performers?: WorkRecordingPerformerJoin[];
+};
 
 interface WorkListeningPanelProps {
   workId: number;
@@ -35,7 +52,8 @@ interface WorkListeningPanelProps {
   spotifyUrl?: string | null;
   appleMusicUrl?: string | null;
   recordingNotes?: string | null;
-  initialRecordings?: WorkRecording[];
+  movements?: MovementTimestampTarget[];
+  initialRecordings?: WorkRecordingWithPerformers[];
 }
 
 interface ActivePlayerTarget {
@@ -125,6 +143,7 @@ export function WorkListeningPanel({
   spotifyUrl,
   appleMusicUrl,
   recordingNotes,
+  movements = [],
   initialRecordings = [],
 }: WorkListeningPanelProps) {
   const router = useRouter();
@@ -133,7 +152,8 @@ export function WorkListeningPanel({
   const [voteCount, setVoteCount] = useState(0);
   const [liked, setLiked] = useState(false);
 
-  const [recordings, setRecordings] = useState<WorkRecording[]>(initialRecordings);
+  const [recordings, setRecordings] =
+    useState<WorkRecordingWithPerformers[]>(initialRecordings);
   const [activePlayer, setActivePlayer] = useState<ActivePlayerTarget | null>(
     null
   );
@@ -145,7 +165,8 @@ export function WorkListeningPanel({
   const ytCurrentTimeRef = useRef<number>(0);
   const sectionRef = useRef<HTMLElement | null>(null);
   const activePlayerRef = useRef<ActivePlayerTarget | null>(null);
-  const recordingsRef = useRef<WorkRecording[]>(initialRecordings);
+  const recordingsRef =
+    useRef<WorkRecordingWithPerformers[]>(initialRecordings);
 
   useEffect(() => {
     activePlayerRef.current = activePlayer;
@@ -432,24 +453,7 @@ export function WorkListeningPanel({
   }, []);
 
   const [addingRec, setAddingRec] = useState(false);
-  const [savingRec, setSavingRec] = useState(false);
-  const [recError, setRecError] = useState<string | null>(null);
-  const [searchingItunes, setSearchingItunes] = useState(false);
-  const [itunesMatches, setItunesMatches] = useState<ItunesCandidate[]>([]);
-
-  const [recForm, setRecForm] = useState({
-    performers_text: "",
-    conductor: "",
-    orchestra_or_ensemble: "",
-    recording_year: "",
-    label: "",
-    duration_mmss: "",
-    is_reference: true,
-    youtube_url: "",
-    spotify_url: "",
-    apple_music_url: "",
-    notes: "",
-  });
+  const [editingRecId, setEditingRecId] = useState<number | null>(null);
 
   useEffect(() => {
     setRecordings(initialRecordings);
@@ -532,107 +536,111 @@ export function WorkListeningPanel({
     }
   }
 
-  async function handleSearchAppleMusic() {
-    setSearchingItunes(true);
-    setItunesMatches([]);
-    try {
-      const q = encodeURIComponent([composerName, title].filter(Boolean).join(" "));
-      const res = await fetch(
-        `https://itunes.apple.com/search?term=${q}&media=music&entity=album&limit=5`
+  async function syncRecordingPerformers(
+    recordingId: number,
+    credits: LinkedRecordingCredit[]
+  ): Promise<WorkRecordingPerformerJoin[]> {
+    await supabase
+      .from("work_recording_performers")
+      .delete()
+      .eq("recording_id", recordingId);
+
+    if (credits.length === 0) return [];
+    const rows = credits.map((c, idx) => ({
+      recording_id: recordingId,
+      performer_id: c.performer.id,
+      billing_role: c.billing_role,
+      display_order:
+        c.billing_role === "soloist"
+          ? 1 + idx
+          : c.billing_role === "conductor"
+            ? 20 + idx
+            : 40 + idx,
+    }));
+    const { data } = await supabase
+      .from("work_recording_performers")
+      .insert(rows)
+      .select(
+        "id, billing_role, display_order, performers(id, slug, name, performer_type, instrument_or_role, avatar_url)"
       );
-      if (!res.ok) return;
-      const json = (await res.json()) as { results?: ItunesCandidate[] };
-      setItunesMatches(
-        (json.results ?? []).filter((r) => Boolean(r.collectionViewUrl))
-      );
-    } catch {
-      // ignore network error
-    } finally {
-      setSearchingItunes(false);
-    }
+    return (data ?? []) as unknown as WorkRecordingPerformerJoin[];
   }
 
-  async function handleAddRecording(e: React.FormEvent) {
-    e.preventDefault();
-    if (!recForm.performers_text.trim()) return;
-    setSavingRec(true);
-    setRecError(null);
-    try {
-      const yearNum = recForm.recording_year.trim()
-        ? parseInt(recForm.recording_year.trim(), 10)
-        : null;
-      const ytUrlTrimmed = recForm.youtube_url.trim() || null;
+  async function handleCreateRecording(
+    payload: RecordingEditorPayload
+  ): Promise<string | null> {
+    const { data, error } = await supabase
+      .from("work_recordings")
+      .insert({
+        work_id: workId,
+        performers_text: payload.performers_text,
+        conductor: payload.conductor,
+        orchestra_or_ensemble: payload.orchestra_or_ensemble,
+        recording_year: payload.recording_year,
+        label: payload.label,
+        duration_seconds: payload.duration_seconds,
+        is_reference: payload.is_reference,
+        youtube_url: payload.youtube_url,
+        spotify_url: payload.spotify_url,
+        apple_music_url: payload.apple_music_url,
+        notes: payload.notes,
+        movement_timestamps: payload.movement_timestamps,
+      })
+      .select("*")
+      .single();
 
-      // Auto-parse YouTube chapter timestamps if a YouTube URL was provided
-      let parsedChapters: Record<string, number> | null = null;
-      if (ytUrlTrimmed && extractYouTubeId(ytUrlTrimmed)) {
-        try {
-          const chRes = await fetch("/api/v1/recordings/chapters", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ youtubeUrl: ytUrlTrimmed }),
-          });
-          if (chRes.ok) {
-            const chJson = (await chRes.json()) as {
-              movement_timestamps?: Record<string, number>;
-            };
-            if (
-              chJson.movement_timestamps &&
-              Object.keys(chJson.movement_timestamps).length >= 2
-            ) {
-              parsedChapters = chJson.movement_timestamps;
-            }
-          }
-        } catch {
-          // ignore chapter lookup error
-        }
-      }
-
-      const { data, error } = await supabase
-        .from("work_recordings")
-        .insert({
-          work_id: workId,
-          performers_text: recForm.performers_text.trim(),
-          conductor: recForm.conductor.trim() || null,
-          orchestra_or_ensemble: recForm.orchestra_or_ensemble.trim() || null,
-          recording_year: Number.isFinite(yearNum) ? yearNum : null,
-          label: recForm.label.trim() || null,
-          duration_seconds: parseDurationInputToSec(recForm.duration_mmss),
-          is_reference: recForm.is_reference,
-          youtube_url: ytUrlTrimmed,
-          spotify_url: recForm.spotify_url.trim() || null,
-          apple_music_url: recForm.apple_music_url.trim() || null,
-          notes: recForm.notes.trim() || null,
-          movement_timestamps: parsedChapters,
-        })
-        .select("*")
-        .single();
-      if (error) {
-        setRecError(error.message);
-        return;
-      }
-      if (data) {
-        setRecordings((prev) => [data as WorkRecording, ...prev]);
-      }
-      setRecForm({
-        performers_text: "",
-        conductor: "",
-        orchestra_or_ensemble: "",
-        recording_year: "",
-        label: "",
-        duration_mmss: "",
-        is_reference: true,
-        youtube_url: "",
-        spotify_url: "",
-        apple_music_url: "",
-        notes: "",
-      });
-      setItunesMatches([]);
-      setAddingRec(false);
-      router.refresh();
-    } finally {
-      setSavingRec(false);
+    if (error || !data) {
+      return error?.message || "Could not save recording.";
     }
+
+    const joins = await syncRecordingPerformers(data.id, payload.linkedCredits);
+    const enriched: WorkRecordingWithPerformers = {
+      ...(data as WorkRecording),
+      work_recording_performers: joins,
+    };
+    setRecordings((prev) => [enriched, ...prev]);
+    setAddingRec(false);
+    router.refresh();
+    return null;
+  }
+
+  async function handleUpdateRecording(
+    recId: number,
+    payload: RecordingEditorPayload
+  ): Promise<string | null> {
+    const { data, error } = await supabase
+      .from("work_recordings")
+      .update({
+        performers_text: payload.performers_text,
+        conductor: payload.conductor,
+        orchestra_or_ensemble: payload.orchestra_or_ensemble,
+        recording_year: payload.recording_year,
+        label: payload.label,
+        duration_seconds: payload.duration_seconds,
+        is_reference: payload.is_reference,
+        youtube_url: payload.youtube_url,
+        spotify_url: payload.spotify_url,
+        apple_music_url: payload.apple_music_url,
+        notes: payload.notes,
+        movement_timestamps: payload.movement_timestamps,
+      })
+      .eq("id", recId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return error?.message || "Could not update recording.";
+    }
+
+    const joins = await syncRecordingPerformers(recId, payload.linkedCredits);
+    const updated: WorkRecordingWithPerformers = {
+      ...(data as WorkRecording),
+      work_recording_performers: joins,
+    };
+    setRecordings((prev) => prev.map((r) => (r.id === recId ? updated : r)));
+    setEditingRecId(null);
+    router.refresh();
+    return null;
   }
 
   async function handleDeleteRecording(id: number) {
@@ -784,202 +792,16 @@ export function WorkListeningPanel({
         </div>
       </div>
 
-      {/* Admin Add Recording Form (opens directly beneath header so it's immediately visible) */}
+      {/* Admin Add Recording Form (opens directly beneath header with YouTube Auto-Fill & World Stage linking) */}
       {isAdmin && addingRec && (
-        <form
-          onSubmit={handleAddRecording}
-          className="p-4 rounded-xl bg-[#faf8f4] dark:bg-[#141210] border border-amber-300/70 dark:border-amber-800/70 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-              Add Reference Recording
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSearchAppleMusic}
-                disabled={searchingItunes}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-50 dark:bg-pink-950/40 border border-pink-200 dark:border-pink-800 text-[11px] font-semibold text-pink-700 dark:text-pink-300 hover:bg-pink-100/80 cursor-pointer"
-              >
-                {searchingItunes ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Search className="w-3 h-3" />
-                )}
-                Auto-Find on Apple Music
-              </button>
-              <button
-                type="button"
-                onClick={() => setAddingRec(false)}
-                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {itunesMatches.length > 0 && (
-            <div className="rounded-xl border border-pink-200/80 dark:border-pink-900/60 bg-white dark:bg-[#191714] divide-y divide-stone-100 dark:divide-stone-800 max-h-40 overflow-y-auto">
-              {itunesMatches.map((m) => (
-                <button
-                  key={m.collectionId}
-                  type="button"
-                  onClick={() => {
-                    const yr = m.releaseDate
-                      ? new Date(m.releaseDate).getUTCFullYear()
-                      : "";
-                    setRecForm((f) => ({
-                      ...f,
-                      performers_text: f.performers_text || m.artistName,
-                      recording_year: f.recording_year || String(yr),
-                      apple_music_url: m.collectionViewUrl,
-                      notes: f.notes || m.collectionName,
-                    }));
-                    setItunesMatches([]);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-pink-50/50 dark:hover:bg-pink-950/30 text-xs cursor-pointer"
-                >
-                  <span className="font-semibold text-stone-900 dark:text-stone-100 block truncate">
-                    {m.collectionName}
-                  </span>
-                  <span className="text-[11px] text-stone-500">
-                    {m.artistName}
-                    {m.releaseDate
-                      ? ` · ${new Date(m.releaseDate).getUTCFullYear()}`
-                      : ""}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input
-              type="text"
-              required
-              autoFocus
-              placeholder="Soloist(s) / Performers * (e.g. Berliner Philharmoniker · Karajan)"
-              value={recForm.performers_text}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, performers_text: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Conductor (optional)"
-              value={recForm.conductor}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, conductor: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Orchestra / Ensemble (optional)"
-              value={recForm.orchestra_or_ensemble}
-              onChange={(e) =>
-                setRecForm((f) => ({
-                  ...f,
-                  orchestra_or_ensemble: e.target.value,
-                }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Label (e.g. Deutsche Grammophon)"
-              value={recForm.label}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, label: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                placeholder="Year (e.g. 1963)"
-                value={recForm.recording_year}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, recording_year: e.target.value }))
-                }
-                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-              />
-              <input
-                type="text"
-                placeholder="Length (mm:ss)"
-                value={recForm.duration_mmss}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, duration_mmss: e.target.value }))
-                }
-                className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-              />
-            </div>
-            <input
-              type="url"
-              placeholder="YouTube URL (optional — chapters auto-detected)"
-              value={recForm.youtube_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, youtube_url: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="url"
-              placeholder="Apple Music Album/Track URL (optional)"
-              value={recForm.apple_music_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, apple_music_url: e.target.value }))
-              }
-              className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="url"
-              placeholder="Spotify Album/Track URL (optional)"
-              value={recForm.spotify_url}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, spotify_url: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs font-mono text-stone-900 dark:text-stone-100"
-            />
-            <input
-              type="text"
-              placeholder="Brief note (e.g. Iconic 1963 DG stereo cycle)"
-              value={recForm.notes}
-              onChange={(e) =>
-                setRecForm((f) => ({ ...f, notes: e.target.value }))
-              }
-              className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#191714] text-xs text-stone-900 dark:text-stone-100"
-            />
-          </div>
-          {recError && (
-            <p className="text-xs text-red-600 dark:text-red-400">{recError}</p>
-          )}
-          <div className="flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={recForm.is_reference}
-                onChange={(e) =>
-                  setRecForm((f) => ({ ...f, is_reference: e.target.checked }))
-                }
-              />
-              Mark as Benchmark Reference Recording
-            </label>
-            <button
-              type="submit"
-              disabled={savingRec}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1a1816] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
-            >
-              {savingRec ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5" />
-              )}
-              Save Recording
-            </button>
-          </div>
-        </form>
+        <RecordingFormEditor
+          mode="add"
+          workTitle={title}
+          composerName={composerName}
+          movements={movements}
+          onSave={handleCreateRecording}
+          onCancel={() => setAddingRec(false)}
+        />
       )}
 
       {recordingNotes && (
@@ -1316,6 +1138,11 @@ export function WorkListeningPanel({
               const hasApple = Boolean(toAppleMusicEmbedUrl(rec.apple_music_url));
               const hasSpotify = Boolean(toSpotifyEmbedUrl(rec.spotify_url));
               const canPlayInline = hasYt || hasApple || hasSpotify;
+              const isEditingThis = editingRecId === rec.id;
+              const tsMap = parseMovementTimestamps(rec.movement_timestamps);
+              const linkedArtists = (rec.work_recording_performers ?? [])
+                .filter((j) => Boolean(j.performers))
+                .sort((a, b) => a.display_order - b.display_order);
 
               return (
                 <div
@@ -1327,8 +1154,62 @@ export function WorkListeningPanel({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3 min-w-0 flex-1">
-                      {canPlayInline && (
+                    <div className="flex flex-col sm:flex-row items-start gap-3.5 min-w-0 flex-1">
+                      {/* YouTube Thumbnail Preview (clickable to play/pause inline) or Play Medallion */}
+                      {recYtId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openRecordingInPlayer(rec, "youtube", {
+                              toggleIfActive: true,
+                            })
+                          }
+                          title={
+                            isCurrent && isPlaying
+                              ? "Pause playback"
+                              : isCurrent
+                                ? "Resume playback"
+                                : "Play inline"
+                          }
+                          aria-label={
+                            isCurrent && isPlaying
+                              ? "Pause playback"
+                              : "Play inline"
+                          }
+                          className={`group relative w-full sm:w-36 aspect-video rounded-xl overflow-hidden bg-black shrink-0 border transition-all cursor-pointer ${
+                            isCurrent
+                              ? "border-[#9a7432] dark:border-[#d4af6a] ring-2 ring-[#d4af6a]/30"
+                              : "border-stone-200/80 dark:border-stone-800 hover:border-[#d4af6a]/80"
+                          }`}
+                        >
+                          <img
+                            src={`https://i.ytimg.com/vi/${recYtId}/hqdefault.jpg`}
+                            alt={rec.performers_text}
+                            loading="lazy"
+                            className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition-transform duration-200"
+                          />
+                          <span className="absolute inset-0 bg-black/25 group-hover:bg-black/15 transition-colors flex items-center justify-center">
+                            <span
+                              className={`w-9 h-9 rounded-full flex items-center justify-center shadow-lg transition-transform group-hover:scale-105 ${
+                                isCurrent
+                                  ? "bg-[#d4af6a] text-[#11100e]"
+                                  : "bg-[#1a1816]/90 text-[#f3efe6] border border-white/25"
+                              }`}
+                            >
+                              {isCurrent && isPlaying ? (
+                                <Pause className="w-4 h-4 fill-current" />
+                              ) : (
+                                <Play className="w-4 h-4 fill-current ml-0.5" />
+                              )}
+                            </span>
+                          </span>
+                          {dur && (
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
+                              {dur}
+                            </span>
+                          )}
+                        </button>
+                      ) : canPlayInline ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -1336,7 +1217,7 @@ export function WorkListeningPanel({
                               toggleIfActive: true,
                             })
                           }
-                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer ${
+                          className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer ${
                             isCurrent
                               ? "bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e]"
                               : "bg-[#1a1816] dark:bg-stone-800 text-[#d4af6a] hover:bg-[#9a7432] hover:text-white"
@@ -1351,9 +1232,7 @@ export function WorkListeningPanel({
                           aria-label={
                             isCurrent && isPlaying
                               ? "Pause playback"
-                              : isCurrent
-                                ? "Resume playback"
-                                : "Play inline"
+                              : "Play inline"
                           }
                         >
                           {isCurrent && isPlaying ? (
@@ -1362,8 +1241,9 @@ export function WorkListeningPanel({
                             <Play className="w-4 h-4 fill-current ml-0.5" />
                           )}
                         </button>
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1">
+                      ) : null}
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">
                             {rec.performers_text}
@@ -1373,11 +1253,9 @@ export function WorkListeningPanel({
                               Reference
                             </span>
                           )}
-                          {Object.keys(
-                            parseMovementTimestamps(rec.movement_timestamps)
-                          ).length >= 2 ? (
+                          {Object.keys(tsMap).length >= 2 ? (
                             <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60">
-                              Exact Chapters
+                              Exact Chapters ({Object.keys(tsMap).length})
                             </span>
                           ) : (
                             isAdmin &&
@@ -1396,40 +1274,143 @@ export function WorkListeningPanel({
                             )
                           )}
                         </div>
+
                         <p className="text-xs text-stone-500 dark:text-stone-400">
                           {[
                             rec.conductor ? `cond. ${rec.conductor}` : null,
                             rec.orchestra_or_ensemble,
                             rec.label,
                             rec.recording_year ? String(rec.recording_year) : null,
-                            dur,
+                            !recYtId ? dur : null,
                           ]
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
+
                         {rec.notes && (
                           <p className="text-xs text-stone-600 dark:text-stone-300 italic">
                             {rec.notes}
                           </p>
                         )}
+
+                        {/* Linked World Stage Artist Avatars & Profile Links */}
+                        {linkedArtists.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {linkedArtists.map((join) => {
+                              const p = join.performers!;
+                              return (
+                                <Link
+                                  key={join.id}
+                                  href={`/stage/artists/${p.slug}`}
+                                  title={`View ${p.name} on World Stage (${p.instrument_or_role || join.billing_role})`}
+                                  className="group inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full bg-white dark:bg-[#1c1915] border border-stone-200/90 dark:border-stone-800 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors"
+                                >
+                                  {p.avatar_url ? (
+                                    <img
+                                      src={p.avatar_url}
+                                      alt={p.name}
+                                      loading="lazy"
+                                      className="w-5 h-5 rounded-full object-cover shrink-0"
+                                    />
+                                  ) : (
+                                    <span className="w-5 h-5 rounded-full bg-[#1a1816] dark:bg-[#d4af6a] text-[#f3efe6] dark:text-[#11100e] text-[9px] font-bold flex items-center justify-center shrink-0">
+                                      {p.name.slice(0, 2).toUpperCase()}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] font-medium text-stone-800 dark:text-stone-200 group-hover:text-[#9a7432] dark:group-hover:text-[#d4af6a] transition-colors">
+                                    {p.name}
+                                  </span>
+                                  <span className="text-[9px] uppercase tracking-wider text-stone-400">
+                                    {join.billing_role}
+                                  </span>
+                                </Link>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteRecording(rec.id)}
-                        title="Remove recording"
-                        className="p-1.5 rounded-lg text-stone-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingRecId((cur) =>
+                              cur === rec.id ? null : rec.id
+                            )
+                          }
+                          title="Edit recording metadata, World Stage artists & movement timestamps"
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                            isEditingThis
+                              ? "bg-amber-50 dark:bg-amber-950/60 border-amber-400/70 text-[#9a7432] dark:text-[#e5c27b]"
+                              : "border-stone-200 dark:border-stone-700 text-stone-500 dark:text-stone-400 hover:border-[#d4af6a] hover:text-[#9a7432] dark:hover:text-[#d4af6a]"
+                          }`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span className="hidden sm:inline">
+                            {isEditingThis ? "Close" : "Edit"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRecording(rec.id)}
+                          title="Remove recording"
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
+                  {/* Inline Admin Edit & Movement Chapter Timestamp Editor */}
+                  {isAdmin && isEditingThis && (
+                    <RecordingFormEditor
+                      mode="edit"
+                      recordingId={rec.id}
+                      workTitle={title}
+                      composerName={composerName}
+                      movements={movements}
+                      initialValues={{
+                        performers_text: rec.performers_text,
+                        conductor: rec.conductor ?? "",
+                        orchestra_or_ensemble: rec.orchestra_or_ensemble ?? "",
+                        recording_year: rec.recording_year
+                          ? String(rec.recording_year)
+                          : "",
+                        label: rec.label ?? "",
+                        duration_mmss: dur ?? "",
+                        is_reference: rec.is_reference,
+                        youtube_url: rec.youtube_url ?? "",
+                        spotify_url: rec.spotify_url ?? "",
+                        apple_music_url: rec.apple_music_url ?? "",
+                        notes: rec.notes ?? "",
+                        movement_timestamps: tsMap,
+                        linkedCredits: linkedArtists.map((j) => ({
+                          billing_role: j.billing_role as
+                            | "soloist"
+                            | "conductor"
+                            | "orchestra"
+                            | "ensemble",
+                          performer: j.performers!,
+                        })),
+                      }}
+                      getLivePlaybackSeconds={
+                        isCurrent
+                          ? () => Math.floor(ytCurrentTimeRef.current || 0)
+                          : undefined
+                      }
+                      onSave={(payload) =>
+                        handleUpdateRecording(rec.id, payload)
+                      }
+                      onCancel={() => setEditingRecId(null)}
+                    />
+                  )}
+
                   <div
                     className={`flex flex-wrap items-center gap-1.5 ${
-                      canPlayInline ? "sm:pl-12" : ""
+                      recYtId ? "sm:pl-[9.875rem]" : canPlayInline ? "sm:pl-13" : ""
                     }`}
                   >
                     {hasYt && (

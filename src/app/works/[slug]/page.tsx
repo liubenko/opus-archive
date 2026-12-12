@@ -30,7 +30,10 @@ import type {
 } from "@/types/database";
 import { formatLifespan, getEraStyle } from "@/lib/constants";
 import { ComposerAvatar } from "@/components/ComposerAvatar";
-import { WorkListeningPanel } from "@/components/WorkListeningPanel";
+import {
+  WorkListeningPanel,
+  type WorkRecordingWithPerformers,
+} from "@/components/WorkListeningPanel";
 import { WorkImslpEditions } from "@/components/WorkImslpEditions";
 import { WorkWorkspaceActions } from "@/components/WorkWorkspaceActions";
 import { AdminWorkEnrichButton } from "@/components/AdminWorkEnrichButton";
@@ -175,7 +178,9 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       .order("chair_order", { ascending: true }),
     supabase
       .from("work_recordings")
-      .select("*")
+      .select(
+        "*, work_recording_performers(id, billing_role, display_order, performers(id, slug, name, performer_type, instrument_or_role, avatar_url))"
+      )
       .eq("work_id", work.id)
       .order("is_reference", { ascending: false })
       .order("recording_year", { ascending: false }),
@@ -333,7 +338,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
   const movements = (movementsRes.data ?? []) as WorkMovement[];
   const structuredInstrumentation = (instrumentationRes.data ??
     []) as WorkInstrumentationWithInstrument[];
-  const recordings = (recordingsRes.data ?? []) as WorkRecording[];
+  const recordings = (recordingsRes.data ?? []) as unknown as WorkRecordingWithPerformers[];
   const moreByComposer = (moreByComposerRes.data ?? []) as Pick<
     Work,
     | "id"
@@ -796,6 +801,13 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
         spotifyUrl={work.spotify_url}
         appleMusicUrl={work.apple_music_url}
         recordingNotes={work.recording_notes}
+        movements={movements.map((m) => ({
+          id: m.id,
+          movement_number: m.movement_number,
+          label: m.label,
+          title: m.title,
+          duration_seconds: m.duration_seconds,
+        }))}
         initialRecordings={recordings}
       />
 

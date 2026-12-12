@@ -25,17 +25,31 @@ function parseTimestampToken(raw: string): number | null {
   return null;
 }
 
+const ROMAN_TO_NUM: Record<string, number> = {
+  I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10, XI: 11, XII: 12,
+};
+
+function detectExplicitMovementNumber(label: string): number | null {
+  const roman = label.match(/^([IVX]{1,4})[.)\s:\-–—]/);
+  if (roman && ROMAN_TO_NUM[roman[1]]) return ROMAN_TO_NUM[roman[1]];
+  const num = label.match(/^(\d{1,2})\s*[.)]\s*(?:satz|mvt|mov|[A-Za-zÀ-ÿ])/i);
+  if (num) {
+    const n = Number(num[1]);
+    if (n >= 1 && n <= 24) return n;
+  }
+  return null;
+}
+
 function extractChaptersFromDescription(desc: string): ParsedChapter[] {
   const chapters: ParsedChapter[] = [];
   const seenSec = new Set<number>();
 
   for (const rawLine of desc.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.length > 220) continue;
+    if (!line || line.length > 240) continue;
 
-    // Match timestamp anywhere near the beginning or end, e.g. "(07:28) - 2. Satz", "07:20 II. Andante", "II. Andante 07:20"
     const tsMatch = line.match(
-      /(?:^|[\s([\-–—])((?:\d{1,2}:)?\d{1,2}:\d{2})(?:[\s)\]\-–—:]|$)/
+      /(?:^|[\s([\-–—∙•])((?:\d{1,2}:)?\d{1,2}:\d{2})(?:[\s)\]\-–—:|•∙.]|$)/
     );
     if (!tsMatch) continue;
 
@@ -44,15 +58,18 @@ function extractChaptersFromDescription(desc: string): ParsedChapter[] {
 
     const cleanedLabel = line
       .replace(tsMatch[1], "")
-      .replace(/^[\s()[\]\-–—:|•.]+/, "")
-      .replace(/[\s()[\]\-–—:|•]+$/, "")
+      .replace(/^[\s()[\]\-–—:|•∙]+/, "")
+      .replace(/[\s()[\]\-–—:|•∙]+$/, "")
       .trim();
 
     if (!cleanedLabel) continue;
-    // Skip obvious promo/applause/encore chatter unless it's clearly numbered
+    const explicitNum = detectExplicitMovementNumber(cleanedLabel);
+    const bare = cleanedLabel.replace(/[()[\]]/g, "").trim();
     if (
-      /^(intro|outro|applause|subscribe|credits|encore)\b/i.test(cleanedLabel) &&
-      !/^[IVX0-9]+[.)\s]/i.test(cleanedLabel)
+      /^(auftritt|einlass|entrance|stage entrance|tuning|stimmung|intro|outro|applause|applaus|subscribe|credits|encore|zugabe)\b/i.test(
+        bare
+      ) &&
+      !explicitNum
     ) {
       continue;
     }

@@ -1518,6 +1518,48 @@ export type Database = {
           },
         ];
       };
+      work_recording_performers: {
+        Row: {
+          billing_role: string;
+          created_at: string;
+          display_order: number;
+          id: number;
+          performer_id: number;
+          recording_id: number;
+        };
+        Insert: {
+          billing_role?: string;
+          created_at?: string;
+          display_order?: number;
+          id?: never;
+          performer_id: number;
+          recording_id: number;
+        };
+        Update: {
+          billing_role?: string;
+          created_at?: string;
+          display_order?: number;
+          id?: never;
+          performer_id?: number;
+          recording_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_recording_performers_recording_id_fkey";
+            columns: ["recording_id"];
+            isOneToOne: false;
+            referencedRelation: "work_recordings";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "work_recording_performers_performer_id_fkey";
+            columns: ["performer_id"];
+            isOneToOne: false;
+            referencedRelation: "performers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       work_recordings: {
         Row: {
           apple_music_url: string | null;
@@ -2363,6 +2405,8 @@ export type WorkInstrumentation =
 export type WorkInstrumentationWithInstrument = WorkInstrumentation & {
   instruments: Instrument | null;
 };
+export type WorkRecordingPerformer =
+  Database["public"]["Tables"]["work_recording_performers"]["Row"];
 export type WorkRecording =
   Database["public"]["Tables"]["work_recordings"]["Row"];
 export type MusicTerm = Database["public"]["Tables"]["music_terms"]["Row"];
