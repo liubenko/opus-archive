@@ -17,13 +17,14 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import type { WorkRecording } from "@/types/database";
+import type { WorkLandmark, WorkRecording } from "@/types/database";
 import {
   extractYouTubeId,
   toAppleMusicEmbedUrl,
   toSpotifyEmbedUrl,
   type StreamingPlatform,
 } from "@/lib/streaming";
+import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import {
   RecordingFormEditor,
   type LinkedPerformerSummary,
@@ -45,6 +46,7 @@ export type WorkRecordingWithPerformers = WorkRecording & {
 
 interface WorkListeningPanelProps {
   workId: number;
+  workSlug?: string;
   title: string;
   composerName?: string | null;
   catalogDisplay?: string | null;
@@ -54,6 +56,8 @@ interface WorkListeningPanelProps {
   recordingNotes?: string | null;
   movements?: MovementTimestampTarget[];
   initialRecordings?: WorkRecordingWithPerformers[];
+  initialLandmarks?: WorkLandmark[];
+  recordingLandmarkTimesByRecId?: Record<number, Record<number, number>>;
 }
 
 interface ActivePlayerTarget {
@@ -136,6 +140,7 @@ function firstAvailablePlatform(
 
 export function WorkListeningPanel({
   workId,
+  workSlug,
   title,
   composerName,
   catalogDisplay,
@@ -145,8 +150,11 @@ export function WorkListeningPanel({
   recordingNotes,
   movements = [],
   initialRecordings = [],
+  initialLandmarks = [],
+  recordingLandmarkTimesByRecId = {},
 }: WorkListeningPanelProps) {
   const router = useRouter();
+  const globalPlayer = useGlobalPlayer();
   const [userId, setUserId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [voteCount, setVoteCount] = useState(0);
@@ -283,61 +291,26 @@ export function WorkListeningPanel({
     }
   };
 
-  // Listen for direct movement jump events dispatched by WorkMovementsSection
+  // Listen for direct movement jump events dispatched by WorkMovementsSection -> play in persistent SitePlayerDock!
   useEffect(() => {
     function onListenMovement(e: Event) {
       const detail = (e as CustomEvent<OpusListenMovementDetail>).detail;
       if (!detail || detail.workId !== workId) return;
 
-      const scrollPlayerIntoView = () => {
-        requestAnimationFrame(() => {
-          setTimeout(() => {
-            sectionRef.current?.scrollIntoView({
-              behavior: "smooth",
-              block: "start",
-            });
-          }, 60);
-        });
-      };
-
       const estimatedSec = Math.max(0, Math.round(detail.startSeconds || 0));
       const movKey = String(detail.movementNumber);
-      const labelTitle = `${detail.label} ${detail.title}`.trim();
 
-      const current = activePlayerRef.current;
+      // If this work is already loaded in the persistent SitePlayerDock on YouTube, seek right there without jumping scroll!
       if (
-        current &&
-        current.platform === "youtube" &&
-        extractYouTubeId(current.youtubeUrl)
+        globalPlayer.track &&
+        globalPlayer.track.workId === workId &&
+        globalPlayer.track.platform === "youtube" &&
+        extractYouTubeId(globalPlayer.track.youtubeUrl)
       ) {
-        const activeRec = current.recordingId
-          ? recordingsRef.current.find((r) => r.id === current.recordingId)
-          : undefined;
-        const tsMap = parseMovementTimestamps(activeRec?.movement_timestamps);
-        const hasExact = typeof tsMap[movKey] === "number";
-        const jumpSec = hasExact ? tsMap[movKey] : estimatedSec;
-        const tsLabel = formatRecordingDuration(jumpSec) || "0:00";
-        const hint = hasExact
-          ? `${labelTitle} · ${tsLabel}`
-          : `${labelTitle} · ~${tsLabel} est.`;
-
-        ytCurrentTimeRef.current = jumpSec;
-        setLiveYtSeconds(jumpSec);
-        sendYtCommand("seekTo", [jumpSec, true]);
-        sendYtCommand("playVideo");
-        setActivePlayer((prev) =>
-          prev
-            ? {
-                ...prev,
-                movementHint: hint,
-                movementNumber: detail.movementNumber,
-                movementLabelTitle: labelTitle,
-                isExactTimestamp: hasExact,
-              }
-            : prev
-        );
-        setIsPlaying(true);
-        scrollPlayerIntoView();
+        const tsMap = globalPlayer.track.movementTimestamps;
+        const jumpSec =
+          typeof tsMap[movKey] === "number" ? tsMap[movKey] : estimatedSec;
+        globalPlayer.seekTo(jumpSec, true);
         return;
       }
 
@@ -352,70 +325,81 @@ export function WorkListeningPanel({
 
       if (ytRec) {
         const tsMap = parseMovementTimestamps(ytRec.movement_timestamps);
-        const hasExact = typeof tsMap[movKey] === "number";
-        const jumpSec = hasExact ? tsMap[movKey] : estimatedSec;
-        const tsLabel = formatRecordingDuration(jumpSec) || "0:00";
-        const hint = hasExact
-          ? `${labelTitle} · ${tsLabel}`
-          : `${labelTitle} · ~${tsLabel} est.`;
-
-        ytCurrentTimeRef.current = jumpSec;
-        setLiveYtSeconds(jumpSec);
-        setActivePlayer({
-          id: `rec-${ytRec.id}`,
-          recordingId: ytRec.id,
-          label: ytRec.performers_text,
-          subtitle: [
-            ytRec.conductor ? `cond. ${ytRec.conductor}` : null,
-            ytRec.orchestra_or_ensemble,
-            ytRec.recording_year ? String(ytRec.recording_year) : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-          youtubeUrl: ytRec.youtube_url,
-          appleMusicUrl: ytRec.apple_music_url,
-          spotifyUrl: ytRec.spotify_url,
-          platform: "youtube",
-          autoPlay: true,
-          startSeconds: jumpSec,
-          movementHint: hint,
-          movementNumber: detail.movementNumber,
-          movementLabelTitle: labelTitle,
-          isExactTimestamp: hasExact,
-        });
-        setIsPlaying(true);
-        scrollPlayerIntoView();
+        const jumpSec =
+          typeof tsMap[movKey] === "number" ? tsMap[movKey] : estimatedSec;
+        globalPlayer.playTrack(
+          {
+            id: `rec-${ytRec.id}`,
+            workId,
+            workSlug: workSlug || String(workId),
+            workTitle: title,
+            composerName,
+            recordingId: ytRec.id,
+            label: ytRec.performers_text,
+            subtitle: [
+              ytRec.conductor ? `cond. ${ytRec.conductor}` : null,
+              ytRec.orchestra_or_ensemble,
+              ytRec.recording_year ? String(ytRec.recording_year) : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            youtubeUrl: ytRec.youtube_url,
+            appleMusicUrl: ytRec.apple_music_url,
+            spotifyUrl: ytRec.spotify_url,
+            platform: "youtube",
+            durationSeconds: ytRec.duration_seconds,
+            movements,
+            movementTimestamps: tsMap,
+            landmarks: initialLandmarks,
+            recordingLandmarkTimes:
+              recordingLandmarkTimesByRecId[ytRec.id] ?? {},
+          },
+          { startSeconds: jumpSec, autoPlay: true }
+        );
         return;
       }
 
       if (extractYouTubeId(youtubeUrl)) {
-        const tsLabel = formatRecordingDuration(estimatedSec) || "0:00";
-        ytCurrentTimeRef.current = estimatedSec;
-        setLiveYtSeconds(estimatedSec);
-        setActivePlayer({
-          id: "work-default",
-          label: `${title} — Curated Reference`,
-          subtitle: recordingNotes || composerName || undefined,
-          youtubeUrl,
-          appleMusicUrl,
-          spotifyUrl,
-          platform: "youtube",
-          autoPlay: true,
-          startSeconds: estimatedSec,
-          movementHint: `${labelTitle} · ~${tsLabel} est.`,
-          movementNumber: detail.movementNumber,
-          movementLabelTitle: labelTitle,
-          isExactTimestamp: false,
-        });
-        setIsPlaying(true);
-        scrollPlayerIntoView();
+        globalPlayer.playTrack(
+          {
+            id: "work-default",
+            workId,
+            workSlug: workSlug || String(workId),
+            workTitle: title,
+            composerName,
+            label: `${title} — Curated Reference`,
+            subtitle: recordingNotes || composerName || undefined,
+            youtubeUrl,
+            appleMusicUrl,
+            spotifyUrl,
+            platform: "youtube",
+            movements,
+            movementTimestamps: {},
+            landmarks: initialLandmarks,
+            recordingLandmarkTimes: {},
+          },
+          { startSeconds: estimatedSec, autoPlay: true }
+        );
       }
     }
 
     window.addEventListener("opus:listen-movement", onListenMovement);
     return () =>
       window.removeEventListener("opus:listen-movement", onListenMovement);
-  }, [workId, youtubeUrl, appleMusicUrl, spotifyUrl, title, recordingNotes, composerName]);
+  }, [
+    workId,
+    workSlug,
+    youtubeUrl,
+    appleMusicUrl,
+    spotifyUrl,
+    title,
+    recordingNotes,
+    composerName,
+    movements,
+    initialLandmarks,
+    recordingLandmarkTimesByRecId,
+    globalPlayer,
+  ]);
 
   // Sync Play/Pause button state with YouTube iframe events (e.g. if user clicks inside video)
   useEffect(() => {
@@ -666,64 +650,71 @@ export function WorkListeningPanel({
       );
     if (!plat) return;
 
-    // If this exact recording is already active and the user clicked its Play/Pause button:
+    // If this exact recording is already playing in the SitePlayerDock, toggle Play/Pause!
     if (
       options?.toggleIfActive &&
-      activePlayer?.id === targetId &&
-      (!preferredPlatform || activePlayer.platform === preferredPlatform)
+      globalPlayer.track?.id === targetId &&
+      globalPlayer.track?.workId === workId &&
+      (!preferredPlatform || globalPlayer.track.platform === preferredPlatform)
     ) {
-      if (activePlayer.platform === "youtube") {
-        if (isPlaying) {
-          sendYtCommand("pauseVideo");
-          setIsPlaying(false);
-        } else {
-          sendYtCommand("playVideo");
-          setIsPlaying(true);
-        }
-      } else {
-        // Apple Music / Spotify iframes don't expose cross-origin pause; close player to stop playback
-        setActivePlayer(null);
-        setIsPlaying(false);
-      }
+      globalPlayer.togglePlay();
       return;
     }
 
-    ytCurrentTimeRef.current = 0;
-    setLiveYtSeconds(0);
-    setActivePlayer({
-      id: targetId,
-      recordingId: rec.id,
-      label: rec.performers_text,
-      subtitle: [
-        rec.conductor ? `cond. ${rec.conductor}` : null,
-        rec.orchestra_or_ensemble,
-        rec.recording_year ? String(rec.recording_year) : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      youtubeUrl: rec.youtube_url,
-      appleMusicUrl: rec.apple_music_url,
-      spotifyUrl: rec.spotify_url,
-      platform: plat,
-      autoPlay: true,
-    });
-    setIsPlaying(plat === "youtube");
+    const tsMap = parseMovementTimestamps(rec.movement_timestamps);
+    globalPlayer.playTrack(
+      {
+        id: targetId,
+        workId,
+        workSlug: workSlug || String(workId),
+        workTitle: title,
+        composerName,
+        recordingId: rec.id,
+        label: rec.performers_text,
+        subtitle: [
+          rec.conductor ? `cond. ${rec.conductor}` : null,
+          rec.orchestra_or_ensemble,
+          rec.recording_year ? String(rec.recording_year) : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        youtubeUrl: rec.youtube_url,
+        appleMusicUrl: rec.apple_music_url,
+        spotifyUrl: rec.spotify_url,
+        platform: plat,
+        durationSeconds: rec.duration_seconds,
+        movements,
+        movementTimestamps: tsMap,
+        landmarks: initialLandmarks,
+        recordingLandmarkTimes: recordingLandmarkTimesByRecId[rec.id] ?? {},
+      },
+      { startSeconds: 0, autoPlay: true }
+    );
   };
 
   const openWorkDefaultInPlayer = (preferredPlatform?: StreamingPlatform) => {
     const plat = preferredPlatform ?? workDefaultPlatform;
     if (!plat) return;
-    setActivePlayer({
-      id: "work-default",
-      label: `${title} — Curated Reference`,
-      subtitle: recordingNotes || composerName || undefined,
-      youtubeUrl,
-      appleMusicUrl,
-      spotifyUrl,
-      platform: plat,
-      autoPlay: true,
-    });
-    setIsPlaying(plat === "youtube");
+    globalPlayer.playTrack(
+      {
+        id: "work-default",
+        workId,
+        workSlug: workSlug || String(workId),
+        workTitle: title,
+        composerName,
+        label: `${title} — Curated Reference`,
+        subtitle: recordingNotes || composerName || undefined,
+        youtubeUrl,
+        appleMusicUrl,
+        spotifyUrl,
+        platform: plat,
+        movements,
+        movementTimestamps: {},
+        landmarks: initialLandmarks,
+        recordingLandmarkTimes: {},
+      },
+      { startSeconds: 0, autoPlay: true }
+    );
   };
 
   // Resolve current embed for the active inline player
@@ -1271,7 +1262,10 @@ export function WorkListeningPanel({
           <div className="grid grid-cols-1 gap-2.5">
             {recordings.map((rec) => {
               const dur = formatRecordingDuration(rec.duration_seconds);
-              const isCurrent = activePlayer?.id === `rec-${rec.id}`;
+              const isCurrent =
+                globalPlayer.track?.id === `rec-${rec.id}` &&
+                globalPlayer.track?.workId === workId;
+              const isRecPlaying = isCurrent && globalPlayer.isPlaying;
               const recYtId = extractYouTubeId(rec.youtube_url);
               const hasYt = Boolean(recYtId);
               const hasApple = Boolean(toAppleMusicEmbedUrl(rec.apple_music_url));
@@ -1304,14 +1298,14 @@ export function WorkListeningPanel({
                             })
                           }
                           title={
-                            isCurrent && isPlaying
+                            isRecPlaying
                               ? "Pause playback"
                               : isCurrent
                                 ? "Resume playback"
                                 : "Play inline"
                           }
                           aria-label={
-                            isCurrent && isPlaying
+                            isRecPlaying
                               ? "Pause playback"
                               : "Play inline"
                           }
@@ -1335,7 +1329,7 @@ export function WorkListeningPanel({
                                   : "bg-[#1a1816]/90 text-[#f3efe6] border border-white/25"
                               }`}
                             >
-                              {isCurrent && isPlaying ? (
+                              {isRecPlaying ? (
                                 <Pause className="w-4 h-4 fill-current" />
                               ) : (
                                 <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -1362,19 +1356,19 @@ export function WorkListeningPanel({
                               : "bg-[#1a1816] dark:bg-stone-800 text-[#d4af6a] hover:bg-[#9a7432] hover:text-white"
                           }`}
                           title={
-                            isCurrent && isPlaying
+                            isRecPlaying
                               ? "Pause playback"
                               : isCurrent
                                 ? "Resume playback"
                                 : "Play inline"
                           }
                           aria-label={
-                            isCurrent && isPlaying
+                            isRecPlaying
                               ? "Pause playback"
                               : "Play inline"
                           }
                         >
-                          {isCurrent && isPlaying ? (
+                          {isRecPlaying ? (
                             <Pause className="w-4 h-4 fill-current" />
                           ) : (
                             <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -1537,7 +1531,7 @@ export function WorkListeningPanel({
                       }}
                       getLivePlaybackSeconds={
                         isCurrent
-                          ? () => Math.floor(ytCurrentTimeRef.current || 0)
+                          ? () => Math.floor(globalPlayer.currentTimeSeconds || 0)
                           : undefined
                       }
                       onSave={(payload) =>
@@ -1557,7 +1551,7 @@ export function WorkListeningPanel({
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "youtube")}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                          isCurrent && activePlayer?.platform === "youtube"
+                          isCurrent && globalPlayer.track?.platform === "youtube"
                             ? "bg-red-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-red-400"
                         }`}
@@ -1584,7 +1578,7 @@ export function WorkListeningPanel({
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "apple")}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                          isCurrent && activePlayer?.platform === "apple"
+                          isCurrent && globalPlayer.track?.platform === "apple"
                             ? "bg-pink-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-pink-400"
                         }`}
@@ -1598,7 +1592,7 @@ export function WorkListeningPanel({
                         type="button"
                         onClick={() => openRecordingInPlayer(rec, "spotify")}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                          isCurrent && activePlayer?.platform === "spotify"
+                          isCurrent && globalPlayer.track?.platform === "spotify"
                             ? "bg-emerald-600 text-white border-transparent"
                             : "border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:border-emerald-400"
                         }`}

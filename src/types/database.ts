@@ -1581,6 +1581,105 @@ export type Database = {
           },
         ];
       };
+      work_landmarks: {
+        Row: {
+          created_at: string;
+          created_by: string | null;
+          id: number;
+          label: string;
+          landmark_type: string;
+          measure_number: number | null;
+          movement_id: number | null;
+          rehearsal_mark: string | null;
+          sort_order: number;
+          work_id: number;
+        };
+        Insert: {
+          created_at?: string;
+          created_by?: string | null;
+          id?: never;
+          label: string;
+          landmark_type?: string;
+          measure_number?: number | null;
+          movement_id?: number | null;
+          rehearsal_mark?: string | null;
+          sort_order?: number;
+          work_id: number;
+        };
+        Update: {
+          created_at?: string;
+          created_by?: string | null;
+          id?: never;
+          label?: string;
+          landmark_type?: string;
+          measure_number?: number | null;
+          movement_id?: number | null;
+          rehearsal_mark?: string | null;
+          sort_order?: number;
+          work_id?: number;
+        };
+        Relationships: [];
+      };
+      recording_landmark_times: {
+        Row: {
+          created_at: string;
+          id: number;
+          landmark_id: number;
+          recording_id: number;
+          timestamp_seconds: number;
+          updated_by: string | null;
+        };
+        Insert: {
+          created_at?: string;
+          id?: never;
+          landmark_id: number;
+          recording_id: number;
+          timestamp_seconds: number;
+          updated_by?: string | null;
+        };
+        Update: {
+          created_at?: string;
+          id?: never;
+          landmark_id?: number;
+          recording_id?: number;
+          timestamp_seconds?: number;
+          updated_by?: string | null;
+        };
+        Relationships: [];
+      };
+      score_file_landmarks: {
+        Row: {
+          created_at: string;
+          id: number;
+          landmark_id: number;
+          page_number: number;
+          score_file_id: number;
+          updated_by: string | null;
+          x_ratio: number;
+          y_ratio: number;
+        };
+        Insert: {
+          created_at?: string;
+          id?: never;
+          landmark_id: number;
+          page_number: number;
+          score_file_id: number;
+          updated_by?: string | null;
+          x_ratio?: number;
+          y_ratio?: number;
+        };
+        Update: {
+          created_at?: string;
+          id?: never;
+          landmark_id?: number;
+          page_number?: number;
+          score_file_id?: number;
+          updated_by?: string | null;
+          x_ratio?: number;
+          y_ratio?: number;
+        };
+        Relationships: [];
+      };
       work_recording_performers: {
         Row: {
           billing_role: string;
@@ -2468,6 +2567,12 @@ export type WorkInstrumentation =
 export type WorkInstrumentationWithInstrument = WorkInstrumentation & {
   instruments: Instrument | null;
 };
+export type WorkLandmark =
+  Database["public"]["Tables"]["work_landmarks"]["Row"];
+export type RecordingLandmarkTime =
+  Database["public"]["Tables"]["recording_landmark_times"]["Row"];
+export type ScoreFileLandmark =
+  Database["public"]["Tables"]["score_file_landmarks"]["Row"];
 export type WorkRecordingPerformer =
   Database["public"]["Tables"]["work_recording_performers"]["Row"];
 export type WorkRecording =

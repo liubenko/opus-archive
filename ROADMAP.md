@@ -180,26 +180,17 @@
 
 ---
 
-## Phase 20 — Persistent Site-Wide Docked Player & Score-Synced Auto-Turning Follower 🔜
+## Phase 20 — Persistent Site-Wide Docked Player & Score-Synced Auto-Turning Follower ✅
 
 **Why third:** Unlocks uninterrupted listening across the entire website, provides the live running playback engine for timestamped reflections, and bridges YouTube recordings directly with our local IMSLP PDF score viewer for true two-way score following.
 
-- [ ] **Global Player Context (`GlobalPlayerProvider.tsx` mounted in root `src/app/layout.tsx`):**
-  - Holds active track/recording state (`work`, `recording`, `movements`, `landmarks`, `platform`, `isPlaying`, `currentTimeSeconds`, `durationSeconds`, `activeMovementNumber`), surviving Next.js App Router client navigation seamlessly.
-  - Exposes `playRecording(...)`, `jumpToMovement(...)`, `jumpToLandmark(...)`, `togglePlay()`, `seekTo(seconds)`, and `nudge(delta)`.
-- [ ] **Compact Fixed Bottom Dock (`SitePlayerDock.tsx`):**
-  - Slim, concert-hall dark glass bar docked cleanly at the bottom of every page whenever audio is active:
-    - Left: Work link + Recording performers + live active Movement & Rehearsal Letter pill (`II. Adagio · [C] Second Theme`).
-    - Center: Play/Pause, `-15s` / `+15s` nudges, **live running scrubber timeline** partitioned by exact movement & landmark markers, and current time / total duration.
-    - Right: Expand/collapse **Mini-Video Popout** (keeps YouTube iframe visible per YouTube ToS while browsing scores, Deep Study drawers, or other works), platform switcher (`YouTube` / `Apple Music` / `Spotify`), and Close button.
-- [ ] **Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Score Follower (Decoupled 3-Layer Schema):**
-  - `public.work_landmarks`: Canonical work-level landmarks shared across all editions & recordings — rehearsal letters/numbers (`A`, `B`, `C`, `[1]`, `[2]`), measure numbers (`m. 90`), and formal sections (`Orchestral Exposition`, `Solo Entrance`, `Second Theme`, `Development`, `Recapitulation`, `Cadenza`, `Coda`), linked to `work_id` + `movement_id`.
-  - `public.recording_landmark_times`: Maps `(recording_id, landmark_id) → timestamp_seconds`, authored rapidly via a **"Tap-to-Sync"** mode while listening (tap each landmark on the beat to capture its exact recording timestamp).
-  - `public.score_file_landmarks`: Maps `(score_file_id, landmark_id) → (page_number, x_ratio, y_ratio)`, authored with a **Rehearsal Letter / Section Stamp tool** inside `ScorePdfPreviewModal.tsx`.
-  - **Bi-Directional Auto-Turn inside Floating Score Preview (`ScorePdfPreviewModal.tsx`):**
-    - Dock a sleek collapsible **YouTube PiP Player** in the corner of the floating PDF viewer with clickable movement / rehearsal letter / form section chips along the top.
-    - **Score → Audio:** Click `[C]` or `Development` on the PDF (or top chip bar) to jump YouTube straight to that exact timestamp.
-    - **Audio → Score:** As YouTube playback crosses each stamped landmark, the PDF **automatically turns to the corresponding page** and highlights the rehearsal mark/section on the page — working across *every* combination of synced recording and synced IMSLP full score or orchestral part!
+- [x] **Global Player Context (`GlobalPlayerContext.tsx` mounted in root `src/app/layout.tsx`):**
+  - Persists active playback state (`work`, `recording`, `movements`, `landmarks`, `recordingLandmarkTimes`, `platform`, `isPlaying`, `currentTimeSeconds`, `durationSeconds`, `activeChapter`, `activeLandmark`) seamlessly across Next.js App Router navigation.
+- [x] **Compact Fixed Bottom Dock (`SitePlayerDock.tsx`):**
+  - Concert-hall dark glass dock fixed at the bottom across all pages with a YouTube ToS-compliant expandable mini-video popout, live running scrubber timeline with movement & landmark pins, `-15s`/`+15s` nudges, clickable **Movements** / **Letters & Sections** switcher, and live **Tap-to-Sync** timestamp stamper.
+- [x] **Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Score Follower (`work_landmarks`, `recording_landmark_times`, `score_file_landmarks`, `/api/v1/works/[slug]/landmarks`):**
+  - Seeded canonical rehearsal marks & formal landmarks on Brahms Violin Concerto & Beethoven Symphony No. 5.
+  - Wired **Auto-Turn ON/OFF**, clickable landmark jump chips, and the **Stamp Mark** PDF overlay tool directly into `ScorePdfPreviewModal.tsx` — clicking a boxed rehearsal badge on the score jumps YouTube playback to that exact bar, and playing YouTube auto-turns PDF pages as each stamped mark is crossed.
 
 ---
 

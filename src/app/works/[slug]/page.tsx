@@ -25,6 +25,7 @@ import type {
   OperaRole,
   Work,
   WorkInstrumentationWithInstrument,
+  WorkLandmark,
   WorkMovement,
   WorkRecording,
 } from "@/types/database";
@@ -139,6 +140,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
     operaRolesRes,
     operaNumbersRes,
     dictionaryTermsRes,
+    landmarksRes,
   ] = await Promise.all([
     supabase
       .from("work_movements")
@@ -244,9 +246,16 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       .from("music_terms")
       .select("slug, term, category, language, pronunciation, short_definition, synonyms")
       .order("term", { ascending: true }),
+    supabase
+      .from("work_landmarks")
+      .select("*")
+      .eq("work_id", work.id)
+      .order("sort_order", { ascending: true })
+      .order("id", { ascending: true }),
   ]);
 
   const dictionaryTerms = (dictionaryTermsRes.data ?? []) as MovementDictionaryTerm[];
+  const workLandmarks = (landmarksRes.data ?? []) as WorkLandmark[];
 
   const operaDetails = (operaDetailsRes.data ?? null) as OperaDetails | null;
   const operaRoles = (operaRolesRes.data ?? []) as OperaRole[];
@@ -339,6 +348,23 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
   const structuredInstrumentation = (instrumentationRes.data ??
     []) as WorkInstrumentationWithInstrument[];
   const recordings = (recordingsRes.data ?? []) as unknown as WorkRecordingWithPerformers[];
+
+  // Fetch per-recording landmark timestamps for all cataloged recordings of this work
+  const recIds = recordings.map((r) => r.id);
+  const recordingLandmarkTimesByRecId: Record<number, Record<number, number>> = {};
+  if (recIds.length > 0 && workLandmarks.length > 0) {
+    const { data: recLmRows } = await supabase
+      .from("recording_landmark_times")
+      .select("recording_id, landmark_id, timestamp_seconds")
+      .in("recording_id", recIds);
+    for (const row of recLmRows ?? []) {
+      if (!recordingLandmarkTimesByRecId[row.recording_id]) {
+        recordingLandmarkTimesByRecId[row.recording_id] = {};
+      }
+      recordingLandmarkTimesByRecId[row.recording_id][row.landmark_id] =
+        row.timestamp_seconds;
+    }
+  }
   const moreByComposer = (moreByComposerRes.data ?? []) as Pick<
     Work,
     | "id"
@@ -794,6 +820,7 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
       {/* Listen & Reference Recordings */}
       <WorkListeningPanel
         workId={work.id}
+        workSlug={work.slug || String(work.id)}
         title={work.title}
         composerName={composer?.name}
         catalogDisplay={work.catalog_display}
@@ -809,6 +836,8 @@ export default async function WorkDetailPage({ params }: WorkPageProps) {
           duration_seconds: m.duration_seconds,
         }))}
         initialRecordings={recordings}
+        initialLandmarks={workLandmarks}
+        recordingLandmarkTimesByRecId={recordingLandmarkTimesByRecId}
       />
 
       {/* Orchestral Excerpts & Audition Study */}

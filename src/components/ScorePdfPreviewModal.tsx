@@ -29,10 +29,22 @@ import {
   Minimize2,
   ChevronDown,
   AlertTriangle,
+  Bookmark,
+  Play,
+  Plus,
+  Radio,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
-import type { Json, ScoreFile, ScoreLayer, ScoreLayerPage } from "@/types/database";
+import type {
+  Json,
+  ScoreFile,
+  ScoreFileLandmark,
+  ScoreLayer,
+  ScoreLayerPage,
+  WorkLandmark,
+} from "@/types/database";
 import type {
   OverlayMark,
   OverlayMarkType,
@@ -407,6 +419,18 @@ export function ScorePdfPreviewModal({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showOtherEditions, setShowOtherEditions] = useState(false);
 
+  // Phase 20: Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Follower
+  const globalPlayer = useGlobalPlayer();
+  const [workLandmarks, setWorkLandmarks] = useState<WorkLandmark[]>([]);
+  const [scoreFileLandmarks, setScoreFileLandmarks] = useState<ScoreFileLandmark[]>([]);
+  const [autoFollowScore, setAutoFollowScore] = useState(true);
+  const [stampingLandmarkId, setStampingLandmarkId] = useState<number | null>(null);
+  const [showStampMenu, setShowStampMenu] = useState(false);
+  const [newStampMark, setNewStampMark] = useState("");
+  const [newStampLabel, setNewStampLabel] = useState("");
+  const [creatingStampLm, setCreatingStampLm] = useState(false);
+  const lastAutoTurnLandmarkIdRef = useRef<number | null>(null);
+
   // Editing tools & state
   const [tool, setTool] = useState<PdfToolMode>("gesture");
   const [gestureProfile, setGestureProfile] = useState<PdfGestureProfile>("strings");
@@ -572,7 +596,244 @@ export function ScorePdfPreviewModal({
     [matchingLayers, userId]
   );
 
+  // Phase 20: Load canonical work landmarks + stamped score coordinates for the active score file
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const qs = activeScoreFileId ? `?score_file_id=${activeScoreFileId}` : "";
+    fetch(`/api/v1/works/${workId}/landmarks${qs}`)
+      .then(
+        (res) =>
+          (res.ok
+            ? (res.json() as Promise<{
+                landmarks?: WorkLandmark[];
+                scoreFileLandmarks?: ScoreFileLandmark[];
+              }>)
+            : Promise.resolve(null))
+      )
+      .then((data) => {
+          if (cancelled || !data) return;
+          if (Array.isArray(data.landmarks)) {
+            setWorkLandmarks(data.landmarks);
+            globalPlayer.syncTrackLandmarks(workId, data.landmarks);
+          }
+          if (Array.isArray(data.scoreFileLandmarks)) {
+            setScoreFileLandmarks(data.scoreFileLandmarks);
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, workId, activeScoreFileId]);
+
+  // Keep modal landmarks updated if user adds a quick landmark from SitePlayerDock
+  useEffect(() => {
+    if (
+      globalPlayer.track?.workId === workId &&
+      globalPlayer.track.landmarks.length > workLandmarks.length
+    ) {
+      setWorkLandmarks(globalPlayer.track.landmarks);
+    }
+  }, [globalPlayer.track, workId, workLandmarks.length]);
+
+  const scoreLandmarkByLandmarkId = useMemo(() => {
+    const map = new Map<number, ScoreFileLandmark>();
+    for (const sl of scoreFileLandmarks) {
+      map.set(sl.landmark_id, sl);
+    }
+    return map;
+  }, [scoreFileLandmarks]);
+
   const canonicalPage = Math.max(1, currentPage + pageOffset);
+
+  // Auto-turn PDF page when the persistent YouTube player crosses a stamped landmark
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !pdfDoc ||
+      !autoFollowScore ||
+      !globalPlayer.isPlaying ||
+      globalPlayer.track?.workId !== workId
+    ) {
+      return;
+    }
+    const activeLm = globalPlayer.activeLandmark;
+    if (!activeLm) return;
+    const stamped = scoreLandmarkByLandmarkId.get(activeLm.id);
+    if (!stamped) return;
+    if (lastAutoTurnLandmarkIdRef.current === activeLm.id) return;
+    lastAutoTurnLandmarkIdRef.current = activeLm.id;
+    const targetPdfPage = Math.max(
+      1,
+      Math.min(numPages || stamped.page_number, stamped.page_number - pageOffset)
+    );
+    if (targetPdfPage !== currentPage) {
+      setCurrentPage(targetPdfPage);
+      setStatusToast(
+        `Auto-turned to p.${targetPdfPage} — ${
+          activeLm.rehearsal_mark ? `[${activeLm.rehearsal_mark}] ` : ""
+        }${activeLm.label}`
+      );
+    }
+  }, [
+    isOpen,
+    pdfDoc,
+    autoFollowScore,
+    globalPlayer.isPlaying,
+    globalPlayer.track?.workId,
+    globalPlayer.activeLandmark,
+    scoreLandmarkByLandmarkId,
+    workId,
+    numPages,
+    pageOffset,
+    currentPage,
+  ]);
+
+  const handleStampLandmarkAtPoint = useCallback(
+    async (xRatio: number, yRatio: number) => {
+      if (stampingLandmarkId === null) return;
+      if (!activeScoreFileId) {
+        setStatusToast(
+          "Save this PDF's fingerprint to the Opus Registry first so rehearsal stamps can bind to this edition."
+        );
+        setStampingLandmarkId(null);
+        return;
+      }
+      if (!userId) {
+        setStatusToast("Sign in to stamp rehearsal letters onto this edition.");
+        setStampingLandmarkId(null);
+        return;
+      }
+      const lm = workLandmarks.find((w) => w.id === stampingLandmarkId);
+      const roundedX = Math.round(xRatio * 10000) / 10000;
+      const roundedY = Math.round(yRatio * 10000) / 10000;
+      const { data, error } = await supabase
+        .from("score_file_landmarks")
+        .upsert(
+          {
+            score_file_id: activeScoreFileId,
+            landmark_id: stampingLandmarkId,
+            page_number: canonicalPage,
+            x_ratio: roundedX,
+            y_ratio: roundedY,
+            updated_by: userId,
+          },
+          { onConflict: "score_file_id,landmark_id" }
+        )
+        .select("*")
+        .single();
+      if (error || !data) {
+        setStatusToast(error?.message || "Could not save rehearsal stamp.");
+        setStampingLandmarkId(null);
+        return;
+      }
+      setScoreFileLandmarks((prev) => {
+        const filtered = prev.filter((item) => item.landmark_id !== data.landmark_id);
+        return [...filtered, data];
+      });
+      setStampingLandmarkId(null);
+      setStatusToast(
+        `Stamped ${lm?.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${
+          lm?.label ?? "landmark"
+        } on p.${canonicalPage}.`
+      );
+    },
+    [stampingLandmarkId, activeScoreFileId, userId, workLandmarks, canonicalPage]
+  );
+
+  const handleCreateAndStartStamping = useCallback(async () => {
+    const label = newStampLabel.trim();
+    const mark = newStampMark.trim() || null;
+    if (!label) return;
+    if (!userId) {
+      setStatusToast("Sign in to add new rehearsal letters or section landmarks.");
+      return;
+    }
+    setCreatingStampLm(true);
+    try {
+      const nextSort =
+        workLandmarks.length > 0
+          ? Math.max(...workLandmarks.map((l) => l.sort_order)) + 10
+          : 10;
+      const { data, error } = await supabase
+        .from("work_landmarks")
+        .insert({
+          work_id: workId,
+          movement_id: globalPlayer.activeChapter?.movementId ?? null,
+          landmark_type: mark ? "rehearsal" : "section",
+          rehearsal_mark: mark,
+          label,
+          sort_order: nextSort,
+          created_by: userId,
+        })
+        .select("*")
+        .single();
+      if (error || !data) {
+        setStatusToast(error?.message || "Could not create landmark.");
+        return;
+      }
+      const nextList = [...workLandmarks, data];
+      setWorkLandmarks(nextList);
+      globalPlayer.syncTrackLandmarks(workId, nextList);
+      setNewStampMark("");
+      setNewStampLabel("");
+      setShowStampMenu(false);
+      setStampingLandmarkId(data.id);
+      setStatusToast(
+        `Click anywhere on p.${currentPage} to stamp ${
+          data.rehearsal_mark ? `[${data.rehearsal_mark}] ` : ""
+        }${data.label}.`
+      );
+    } finally {
+      setCreatingStampLm(false);
+    }
+  }, [
+    newStampLabel,
+    newStampMark,
+    userId,
+    workLandmarks,
+    workId,
+    globalPlayer,
+    currentPage,
+  ]);
+
+  const handleJumpToLandmarkInScore = useCallback(
+    (lm: WorkLandmark) => {
+      const stamped = scoreLandmarkByLandmarkId.get(lm.id);
+      if (stamped) {
+        const targetPdfPage = Math.max(
+          1,
+          Math.min(numPages || stamped.page_number, stamped.page_number - pageOffset)
+        );
+        lastAutoTurnLandmarkIdRef.current = lm.id;
+        setCurrentPage(targetPdfPage);
+      }
+      if (globalPlayer.track?.workId === workId) {
+        globalPlayer.jumpToLandmark(lm.id);
+      } else if (!stamped) {
+        setStatusToast(
+          `Start a recording in the bottom player or stamp ${
+            lm.rehearsal_mark ? `[${lm.rehearsal_mark}]` : lm.label
+          } onto this PDF first.`
+        );
+      }
+    },
+    [scoreLandmarkByLandmarkId, numPages, pageOffset, globalPlayer, workId]
+  );
+
+  const currentPageScoreLandmarks = useMemo(() => {
+    const lmById = new Map(workLandmarks.map((l) => [l.id, l]));
+    return scoreFileLandmarks
+      .filter((sl) => sl.page_number === canonicalPage)
+      .map((sl) => ({ stamp: sl, landmark: lmById.get(sl.landmark_id) }))
+      .filter(
+        (entry): entry is { stamp: ScoreFileLandmark; landmark: WorkLandmark } =>
+          Boolean(entry.landmark)
+      );
+  }, [scoreFileLandmarks, workLandmarks, canonicalPage]);
   const currentNotation = notationByPage[currentPage] ?? null;
   const pageAspect = canvasDims.w / Math.max(1, canvasDims.h);
   const SVG_W = 1000;
@@ -3993,6 +4254,230 @@ export function ScorePdfPreviewModal({
         />
       )}
 
+      {/* Phase 20: Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turn Strip */}
+      {pdfDoc && (
+        <div className="relative z-30 px-4 py-1.5 bg-stone-950/90 border-b border-stone-800/80 flex items-center gap-2 text-[11px] shrink-0">
+          <button
+            type="button"
+            onClick={() => setAutoFollowScore((v) => !v)}
+            title="Automatically turn PDF pages when the docked YouTube recording reaches stamped rehearsal letters"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium shrink-0 transition cursor-pointer ${
+              autoFollowScore && globalPlayer.track?.workId === workId
+                ? "bg-emerald-950/70 border-emerald-600/50 text-emerald-300"
+                : autoFollowScore
+                ? "bg-stone-900 border-stone-700 text-stone-200"
+                : "bg-stone-900/50 border-stone-800 text-stone-500"
+            }`}
+          >
+            <Radio
+              className={`w-3 h-3 ${
+                autoFollowScore &&
+                globalPlayer.isPlaying &&
+                globalPlayer.track?.workId === workId
+                  ? "animate-pulse text-emerald-400"
+                  : ""
+              }`}
+            />
+            <span>Auto-Turn {autoFollowScore ? "ON" : "OFF"}</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
+            {workLandmarks.length === 0 ? (
+              <span className="text-stone-500 text-[11px] whitespace-nowrap">
+                No rehearsal letters or sections yet — stamp one to link this score with the player.
+              </span>
+            ) : (
+              workLandmarks.map((lm) => {
+                const stamped = scoreLandmarkByLandmarkId.get(lm.id);
+                const isActive =
+                  globalPlayer.track?.workId === workId &&
+                  globalPlayer.activeLandmark?.id === lm.id;
+                const hasTime =
+                  globalPlayer.track?.workId === workId &&
+                  globalPlayer.track.recordingLandmarkTimes[lm.id] !== undefined;
+                return (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    onClick={() => handleJumpToLandmarkInScore(lm)}
+                    title={`${lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${lm.label}${
+                      stamped ? ` · Stamped p.${stamped.page_number}` : " · Not stamped on this PDF yet"
+                    }${hasTime ? " · Synced to recording" : ""}`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] whitespace-nowrap transition cursor-pointer shrink-0 ${
+                      isActive
+                        ? "bg-emerald-900/60 border-emerald-500/70 text-emerald-100 shadow-sm shadow-emerald-950"
+                        : stamped
+                        ? "bg-amber-950/35 border-amber-700/40 text-amber-200 hover:bg-amber-900/40"
+                        : "bg-stone-900/70 border-stone-800 text-stone-400 hover:text-stone-200 hover:border-stone-700"
+                    }`}
+                  >
+                    {lm.rehearsal_mark && (
+                      <span className="font-mono font-bold text-[10px] px-1 rounded bg-black/40 border border-current/25">
+                        {lm.rehearsal_mark}
+                      </span>
+                    )}
+                    <span className="max-w-[130px] truncate">{lm.label}</span>
+                    {stamped && (
+                      <span className="text-[9.5px] font-mono opacity-75">
+                        p.{stamped.page_number}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* Stamp Rehearsal Mark Menu */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (stampingLandmarkId !== null) {
+                  setStampingLandmarkId(null);
+                } else {
+                  setShowStampMenu((v) => !v);
+                }
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                stampingLandmarkId !== null
+                  ? "bg-amber-600 border-amber-400 text-stone-950"
+                  : "bg-stone-900 border-stone-700 text-amber-300 hover:bg-stone-800"
+              }`}
+            >
+              <Bookmark className="w-3 h-3" />
+              <span>{stampingLandmarkId !== null ? "Cancel Stamp" : "Stamp Mark"}</span>
+            </button>
+
+            {showStampMenu && (
+              <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-3 z-50 text-left">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                    Stamp Rehearsal / Section on p.{canonicalPage}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStampMenu(false)}
+                    className="text-stone-400 hover:text-stone-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {!activeScoreFileId && (
+                  <p className="text-[10.5px] text-amber-300/90 bg-amber-950/40 border border-amber-700/40 rounded-lg px-2 py-1.5 mb-2">
+                    Open a matched IMSLP edition or save this PDF&apos;s fingerprint in the sidebar to persist stamps.
+                  </p>
+                )}
+
+                {workLandmarks.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto space-y-1 mb-2.5 pr-0.5">
+                    {workLandmarks.map((lm) => {
+                      const existing = scoreLandmarkByLandmarkId.get(lm.id);
+                      return (
+                        <button
+                          key={lm.id}
+                          type="button"
+                          onClick={() => {
+                            setShowStampMenu(false);
+                            setStampingLandmarkId(lm.id);
+                            setStatusToast(
+                              `Click anywhere on p.${currentPage} to stamp ${
+                                lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""
+                              }${lm.label}.`
+                            );
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 border border-stone-800 text-left transition cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {lm.rehearsal_mark && (
+                              <span className="font-mono font-bold text-[10px] px-1 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 shrink-0">
+                                {lm.rehearsal_mark}
+                              </span>
+                            )}
+                            <span className="text-[11px] text-stone-200 truncate">
+                              {lm.label}
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono text-stone-400 shrink-0">
+                            {existing ? `p.${existing.page_number}` : "Place →"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-stone-800/90 space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                    New Rehearsal Letter / Section
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newStampMark}
+                      onChange={(e) => setNewStampMark(e.target.value)}
+                      placeholder="Mark (A, 12)"
+                      className="w-20 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
+                    />
+                    <input
+                      type="text"
+                      value={newStampLabel}
+                      onChange={(e) => setNewStampLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleCreateAndStartStamping();
+                        }
+                      }}
+                      placeholder="Section (e.g. Development)"
+                      className="flex-1 min-w-0 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!newStampLabel.trim() || creatingStampLm}
+                    onClick={() => void handleCreateAndStartStamping()}
+                    className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 font-semibold text-[11px] transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{creatingStampLm ? "Creating..." : "Create & Place on Score"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active Rehearsal Stamp Placement Banner */}
+      {pdfDoc && stampingLandmarkId !== null && (
+        <div className="px-4 py-1.5 bg-amber-950/80 border-b border-amber-700/60 flex items-center justify-between gap-2 text-[11.5px] text-amber-100 shrink-0">
+          <div className="flex items-center gap-2">
+            <Bookmark className="w-3.5 h-3.5 text-amber-400" />
+            <span>
+              <strong>Stamp Mode:</strong> Click anywhere on page {currentPage} to place{" "}
+              <span className="font-semibold text-amber-300">
+                {(() => {
+                  const lm = workLandmarks.find((w) => w.id === stampingLandmarkId);
+                  return lm
+                    ? `${lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${lm.label}`
+                    : "landmark";
+                })()}
+              </span>
+              .
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStampingLandmarkId(null)}
+            className="px-2 py-0.5 rounded bg-stone-900 hover:bg-stone-800 text-stone-200 text-[11px] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
       {/* Contextual Help Strip for Passage Fingering Selection Mode (Admin Beta) */}
       {pdfDoc && noteRecognitionActive && tool === "suggest_range" && (
         <div className="px-4 py-1.5 bg-emerald-950/50 border-b border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
@@ -4988,6 +5473,71 @@ export function ScorePdfPreviewModal({
                         );
                       })()}
                   </svg>
+
+                  {/* Phase 20: Stamped Boxed Rehearsal Letters & Section Badges on this PDF Page */}
+                  {currentPageScoreLandmarks.length > 0 && (
+                    <div className="pointer-events-none absolute inset-0 z-20">
+                      {currentPageScoreLandmarks.map(({ stamp, landmark }) => {
+                        const isActive =
+                          globalPlayer.track?.workId === workId &&
+                          globalPlayer.activeLandmark?.id === landmark.id;
+                        return (
+                          <button
+                            key={stamp.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJumpToLandmarkInScore(landmark);
+                            }}
+                            style={{
+                              left: `${stamp.x_ratio * 100}%`,
+                              top: `${stamp.y_ratio * 100}%`,
+                            }}
+                            title={`Jump audio to ${
+                              landmark.rehearsal_mark ? `[${landmark.rehearsal_mark}] ` : ""
+                            }${landmark.label}`}
+                            className={`pointer-events-auto -translate-x-1/2 -translate-y-1/2 absolute inline-flex items-center gap-1 px-1.5 py-0.5 rounded border-2 font-serif text-[11px] font-bold shadow-md transition cursor-pointer ${
+                              isActive
+                                ? "bg-emerald-600 border-emerald-200 text-white ring-4 ring-emerald-400/40 scale-110"
+                                : "bg-stone-950/90 border-amber-400 text-amber-200 hover:bg-amber-500 hover:text-stone-950 hover:border-amber-200"
+                            }`}
+                          >
+                            {landmark.rehearsal_mark ? (
+                              <span className="font-mono tracking-tight">
+                                {landmark.rehearsal_mark}
+                              </span>
+                            ) : (
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                            )}
+                            <span className="max-w-[96px] truncate font-sans font-semibold text-[10px]">
+                              {landmark.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Click-to-Place Capture Overlay when Stamping a Rehearsal Letter */}
+                  {stampingLandmarkId !== null && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0 || rect.height <= 0) return;
+                        const xRatio = Math.max(
+                          0.02,
+                          Math.min(0.98, (e.clientX - rect.left) / rect.width)
+                        );
+                        const yRatio = Math.max(
+                          0.02,
+                          Math.min(0.98, (e.clientY - rect.top) / rect.height)
+                        );
+                        void handleStampLandmarkAtPoint(xRatio, yRatio);
+                      }}
+                      className="absolute inset-0 z-30 cursor-crosshair bg-amber-500/5 ring-2 ring-inset ring-amber-400/60"
+                    />
+                  )}
                 </div>
 
                 {/* Per-Staff Left-Margin Clef / Key / Suggest Chips (Admin Beta Only) */}

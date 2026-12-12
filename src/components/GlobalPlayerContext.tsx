@@ -1,0 +1,523 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { supabase } from "@/lib/supabase";
+import { extractYouTubeId, type StreamingPlatform } from "@/lib/streaming";
+import type { WorkLandmark } from "@/types/database";
+
+export interface GlobalPlayerMovement {
+  id: number;
+  movement_number: number;
+  label: string | null;
+  title: string;
+  duration_seconds: number | null;
+}
+
+export interface GlobalPlayerTrack {
+  id: string; // "work-default" or `rec-${id}`
+  workId: number;
+  workSlug: string;
+  workTitle: string;
+  composerName?: string | null;
+  recordingId?: number;
+  label: string;
+  subtitle?: string | null;
+  youtubeUrl?: string | null;
+  appleMusicUrl?: string | null;
+  spotifyUrl?: string | null;
+  platform: StreamingPlatform;
+  durationSeconds?: number | null;
+  movements: GlobalPlayerMovement[];
+  movementTimestamps: Record<string, number>;
+  landmarks: WorkLandmark[];
+  recordingLandmarkTimes: Record<number, number>; // landmark_id -> timestamp_seconds
+}
+
+export interface ResolvedChapter {
+  movementId: number;
+  movementNumber: number;
+  label: string;
+  title: string;
+  startSeconds: number;
+  isExact: boolean;
+}
+
+interface GlobalPlayerContextValue {
+  track: GlobalPlayerTrack | null;
+  isPlaying: boolean;
+  currentTimeSeconds: number;
+  durationSeconds: number;
+  videoExpanded: boolean;
+  setVideoExpanded: (v: boolean) => void;
+  chapters: ResolvedChapter[];
+  activeChapter: ResolvedChapter | null;
+  activeLandmark: WorkLandmark | null;
+  registerYouTubeIframe: (iframe: HTMLIFrameElement | null) => void;
+  playTrack: (
+    nextTrack: GlobalPlayerTrack,
+    options?: { startSeconds?: number; autoPlay?: boolean }
+  ) => void;
+  togglePlay: () => void;
+  seekTo: (seconds: number, autoPlay?: boolean) => void;
+  nudge: (deltaSeconds: number) => void;
+  switchPlatform: (platform: StreamingPlatform) => void;
+  jumpToMovement: (movementNumber: number) => void;
+  jumpToLandmark: (landmarkId: number) => void;
+  stampLandmarkTime: (
+    landmarkId: number,
+    seconds?: number
+  ) => Promise<boolean>;
+  addQuickLandmark: (input: {
+    movementId: number | null;
+    landmarkType: "rehearsal" | "section" | "cadenza" | "theme" | "coda";
+    rehearsalMark?: string | null;
+    label: string;
+    measureNumber?: number | null;
+    timestampSeconds?: number | null;
+  }) => Promise<WorkLandmark | null>;
+  syncTrackLandmarks: (
+    workId: number,
+    landmarks: WorkLandmark[],
+    recordingLandmarkTimes?: Record<number, number>
+  ) => void;
+  closePlayer: () => void;
+  initialStartSeconds: number;
+  initialAutoPlay: boolean;
+}
+
+const GlobalPlayerContext = createContext<GlobalPlayerContextValue | null>(null);
+
+export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
+  const [track, setTrack] = useState<GlobalPlayerTrack | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTimeSeconds, setCurrentTimeSeconds] = useState(0);
+  const [reportedDuration, setReportedDuration] = useState(0);
+  const [videoExpanded, setVideoExpanded] = useState(false);
+  const [initialStartSeconds, setInitialStartSeconds] = useState(0);
+  const [initialAutoPlay, setInitialAutoPlay] = useState(true);
+
+  const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const currentTimeRef = useRef<number>(0);
+  const trackRef = useRef<GlobalPlayerTrack | null>(null);
+
+  useEffect(() => {
+    trackRef.current = track;
+  }, [track]);
+
+  const registerYouTubeIframe = useCallback(
+    (iframe: HTMLIFrameElement | null) => {
+      ytIframeRef.current = iframe;
+    },
+    []
+  );
+
+  const sendYtCommand = useCallback(
+    (func: "playVideo" | "pauseVideo" | "seekTo", args: unknown[] = []) => {
+      const win = ytIframeRef.current?.contentWindow;
+      if (!win) return;
+      win.postMessage(
+        JSON.stringify({ event: "command", func, args }),
+        "*"
+      );
+    },
+    []
+  );
+
+  // Listen to YouTube postMessage stream for real-time currentTime, duration, and playerState
+  useEffect(() => {
+    function onMessage(e: MessageEvent) {
+      if (
+        typeof e.origin !== "string" ||
+        (!e.origin.includes("youtube.com") &&
+          !e.origin.includes("youtube-nocookie.com"))
+      ) {
+        return;
+      }
+      try {
+        const data = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (data && data.event === "infoDelivery" && data.info) {
+          if (typeof data.info.playerState === "number") {
+            const st = data.info.playerState;
+            if (st === 1 || st === 3) setIsPlaying(true);
+            else if (st === 2 || st === 0 || st === -1) setIsPlaying(false);
+          }
+          if (typeof data.info.currentTime === "number") {
+            currentTimeRef.current = data.info.currentTime;
+            setCurrentTimeSeconds(Math.floor(data.info.currentTime));
+          }
+          if (
+            typeof data.info.duration === "number" &&
+            data.info.duration > 0
+          ) {
+            setReportedDuration(Math.floor(data.info.duration));
+          }
+        }
+      } catch {
+        // ignore non-JSON messages
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const chapters = useMemo<ResolvedChapter[]>(() => {
+    if (!track) return [];
+    let running = 0;
+    return track.movements.map((m) => {
+      const key = String(m.movement_number);
+      const hasExact = typeof track.movementTimestamps[key] === "number";
+      const startSeconds = hasExact ? track.movementTimestamps[key] : running;
+      running += m.duration_seconds ?? 0;
+      const cleanLabel = m.label || `${m.movement_number}.`;
+      const cleanTitle = m.title
+        .trim()
+        .replace(
+          new RegExp(
+            `^${cleanLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`,
+            "i"
+          ),
+          ""
+        );
+      return {
+        movementId: m.id,
+        movementNumber: m.movement_number,
+        label: cleanLabel,
+        title: cleanTitle,
+        startSeconds,
+        isExact: hasExact,
+      };
+    });
+  }, [track]);
+
+  const activeChapter = useMemo<ResolvedChapter | null>(() => {
+    if (chapters.length === 0) return null;
+    let current = chapters[0];
+    for (const ch of chapters) {
+      if (currentTimeSeconds + 1 >= ch.startSeconds) {
+        current = ch;
+      }
+    }
+    return current;
+  }, [chapters, currentTimeSeconds]);
+
+  const activeLandmark = useMemo<WorkLandmark | null>(() => {
+    if (!track || track.landmarks.length === 0) return null;
+    const timed = track.landmarks
+      .map((lm) => ({
+        lm,
+        sec: track.recordingLandmarkTimes[lm.id],
+      }))
+      .filter(
+        (x): x is { lm: WorkLandmark; sec: number } => typeof x.sec === "number"
+      )
+      .sort((a, b) => a.sec - b.sec);
+    if (timed.length === 0) return null;
+    let active: WorkLandmark | null = null;
+    for (const item of timed) {
+      if (currentTimeSeconds + 1 >= item.sec) {
+        active = item.lm;
+      }
+    }
+    return active;
+  }, [track, currentTimeSeconds]);
+
+  const durationSeconds = useMemo(() => {
+    if (reportedDuration > 0) return reportedDuration;
+    if (track?.durationSeconds && track.durationSeconds > 0) {
+      return track.durationSeconds;
+    }
+    const movSum = (track?.movements ?? []).reduce(
+      (s, m) => s + (m.duration_seconds ?? 0),
+      0
+    );
+    return movSum;
+  }, [reportedDuration, track]);
+
+  const seekTo = useCallback(
+    (seconds: number, autoPlay = true) => {
+      const target = Math.max(0, Math.floor(seconds));
+      currentTimeRef.current = target;
+      setCurrentTimeSeconds(target);
+      sendYtCommand("seekTo", [target, true]);
+      if (autoPlay) {
+        sendYtCommand("playVideo");
+        setIsPlaying(true);
+      }
+    },
+    [sendYtCommand]
+  );
+
+  const playTrack = useCallback(
+    (
+      nextTrack: GlobalPlayerTrack,
+      options?: { startSeconds?: number; autoPlay?: boolean }
+    ) => {
+      const startSec = Math.max(0, Math.floor(options?.startSeconds ?? 0));
+      const auto = options?.autoPlay ?? true;
+      const cur = trackRef.current;
+
+      const sameYt =
+        cur &&
+        cur.id === nextTrack.id &&
+        cur.workId === nextTrack.workId &&
+        cur.platform === "youtube" &&
+        nextTrack.platform === "youtube" &&
+        extractYouTubeId(cur.youtubeUrl) ===
+          extractYouTubeId(nextTrack.youtubeUrl);
+
+      if (sameYt) {
+        setTrack(nextTrack);
+        if (options?.startSeconds !== undefined) {
+          seekTo(startSec, auto);
+        } else if (auto) {
+          sendYtCommand("playVideo");
+          setIsPlaying(true);
+        }
+        return;
+      }
+
+      setReportedDuration(nextTrack.durationSeconds ?? 0);
+      setInitialStartSeconds(startSec);
+      setInitialAutoPlay(auto);
+      currentTimeRef.current = startSec;
+      setCurrentTimeSeconds(startSec);
+      setTrack(nextTrack);
+      setIsPlaying(nextTrack.platform === "youtube" && auto);
+    },
+    [seekTo, sendYtCommand]
+  );
+
+  const togglePlay = useCallback(() => {
+    const cur = trackRef.current;
+    if (!cur) return;
+    if (cur.platform === "youtube") {
+      if (isPlaying) {
+        sendYtCommand("pauseVideo");
+        setIsPlaying(false);
+      } else {
+        sendYtCommand("playVideo");
+        setIsPlaying(true);
+      }
+    } else {
+      setTrack(null);
+      setIsPlaying(false);
+    }
+  }, [isPlaying, sendYtCommand]);
+
+  const nudge = useCallback(
+    (deltaSeconds: number) => {
+      seekTo(currentTimeRef.current + deltaSeconds, true);
+    },
+    [seekTo]
+  );
+
+  const switchPlatform = useCallback((platform: StreamingPlatform) => {
+    setTrack((prev) => (prev ? { ...prev, platform } : null));
+    setIsPlaying(platform === "youtube");
+  }, []);
+
+  const jumpToMovement = useCallback(
+    (movementNumber: number) => {
+      const ch = chapters.find((c) => c.movementNumber === movementNumber);
+      if (!ch) return;
+      seekTo(ch.startSeconds, true);
+    },
+    [chapters, seekTo]
+  );
+
+  const jumpToLandmark = useCallback(
+    (landmarkId: number) => {
+      const cur = trackRef.current;
+      if (!cur) return;
+      const sec = cur.recordingLandmarkTimes[landmarkId];
+      if (typeof sec === "number") {
+        seekTo(sec, true);
+      }
+    },
+    [seekTo]
+  );
+
+  const stampLandmarkTime = useCallback(
+    async (landmarkId: number, seconds?: number): Promise<boolean> => {
+      const cur = trackRef.current;
+      if (!cur?.recordingId) return false;
+      const targetSec = Math.max(
+        0,
+        Math.floor(seconds ?? currentTimeRef.current)
+      );
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.user) return false;
+
+      const { error } = await supabase.from("recording_landmark_times").upsert(
+        {
+          recording_id: cur.recordingId,
+          landmark_id: landmarkId,
+          timestamp_seconds: targetSec,
+          updated_by: session.user.id,
+        },
+        { onConflict: "recording_id,landmark_id" }
+      );
+      if (error) return false;
+
+      setTrack((prev) =>
+        prev
+          ? {
+              ...prev,
+              recordingLandmarkTimes: {
+                ...prev.recordingLandmarkTimes,
+                [landmarkId]: targetSec,
+              },
+            }
+          : null
+      );
+      return true;
+    },
+    []
+  );
+
+  const addQuickLandmark = useCallback(
+    async (input: {
+      movementId: number | null;
+      landmarkType: "rehearsal" | "section" | "cadenza" | "theme" | "coda";
+      rehearsalMark?: string | null;
+      label: string;
+      measureNumber?: number | null;
+      timestampSeconds?: number | null;
+    }): Promise<WorkLandmark | null> => {
+      const cur = trackRef.current;
+      if (!cur) return null;
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.user) return null;
+
+      const { data: inserted, error } = await supabase
+        .from("work_landmarks")
+        .insert({
+          work_id: cur.workId,
+          movement_id: input.movementId,
+          landmark_type: input.landmarkType,
+          rehearsal_mark: input.rehearsalMark?.trim() || null,
+          label: input.label.trim(),
+          measure_number: input.measureNumber ?? null,
+          sort_order: cur.landmarks.length + 1,
+          created_by: session.user.id,
+        })
+        .select("*")
+        .single();
+
+      if (error || !inserted) return null;
+      const lm = inserted as WorkLandmark;
+
+      let stampedSec: number | undefined;
+      if (
+        cur.recordingId &&
+        typeof input.timestampSeconds === "number" &&
+        input.timestampSeconds >= 0
+      ) {
+        stampedSec = Math.floor(input.timestampSeconds);
+        await supabase.from("recording_landmark_times").upsert(
+          {
+            recording_id: cur.recordingId,
+            landmark_id: lm.id,
+            timestamp_seconds: stampedSec,
+            updated_by: session.user.id,
+          },
+          { onConflict: "recording_id,landmark_id" }
+        );
+      }
+
+      setTrack((prev) =>
+        prev
+          ? {
+              ...prev,
+              landmarks: [...prev.landmarks, lm],
+              recordingLandmarkTimes:
+                stampedSec !== undefined
+                  ? { ...prev.recordingLandmarkTimes, [lm.id]: stampedSec }
+                  : prev.recordingLandmarkTimes,
+            }
+          : null
+      );
+      return lm;
+    },
+    []
+  );
+
+  const syncTrackLandmarks = useCallback(
+    (
+      workId: number,
+      landmarks: WorkLandmark[],
+      recordingLandmarkTimes?: Record<number, number>
+    ) => {
+      setTrack((prev) => {
+        if (!prev || prev.workId !== workId) return prev;
+        return {
+          ...prev,
+          landmarks,
+          recordingLandmarkTimes:
+            recordingLandmarkTimes ?? prev.recordingLandmarkTimes,
+        };
+      });
+    },
+    []
+  );
+
+  const closePlayer = useCallback(() => {
+    setTrack(null);
+    setIsPlaying(false);
+    setCurrentTimeSeconds(0);
+    currentTimeRef.current = 0;
+  }, []);
+
+  return (
+    <GlobalPlayerContext.Provider
+      value={{
+        track,
+        isPlaying,
+        currentTimeSeconds,
+        durationSeconds,
+        videoExpanded,
+        setVideoExpanded,
+        chapters,
+        activeChapter,
+        activeLandmark,
+        registerYouTubeIframe,
+        playTrack,
+        togglePlay,
+        seekTo,
+        nudge,
+        switchPlatform,
+        jumpToMovement,
+        jumpToLandmark,
+        stampLandmarkTime,
+        addQuickLandmark,
+        syncTrackLandmarks,
+        closePlayer,
+        initialStartSeconds,
+        initialAutoPlay,
+      }}
+    >
+      {children}
+    </GlobalPlayerContext.Provider>
+  );
+}
+
+export function useGlobalPlayer() {
+  const ctx = useContext(GlobalPlayerContext);
+  if (!ctx) {
+    throw new Error("useGlobalPlayer must be used within GlobalPlayerProvider");
+  }
+  return ctx;
+}
