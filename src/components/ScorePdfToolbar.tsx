@@ -29,7 +29,17 @@ import {
   Paintbrush,
   Keyboard,
   Layers as LayersIcon,
+  Glasses,
 } from "lucide-react";
+import {
+  DYNAMIC_FONT_FAMILY,
+  MARK_CATEGORIES,
+  MARK_COLOR_MODES,
+  MARK_FONTS,
+  markFontFamily,
+  newMarkColor,
+  type MarkStyle,
+} from "@/lib/score-mark-style";
 import {
   CELLO_STYLE_PRESETS,
   type CelloStylePresetId,
@@ -90,6 +100,8 @@ interface ScorePdfToolbarProps {
   detectedNoteCount: number | null;
   inkColor: string;
   onChangeInkColor: (hex: string) => void;
+  markStyle: MarkStyle;
+  onChangeMarkStyle: (style: MarkStyle) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -196,6 +208,46 @@ function toggleClass(on: boolean) {
   }`;
 }
 
+/** A stamp drawn on a paper chip, in the colour and font it will have on the score. */
+function StampPreview({ preset, color, font }: { preset: ScoreStampPreset; color: string; font: string }) {
+  const base = "h-9 rounded-md bg-[#f3efe6] flex items-center justify-center overflow-hidden";
+  if (preset.type === "eyeglasses") {
+    return (
+      <span className={base} aria-hidden="true">
+        <Glasses className="w-5 h-5" style={{ color }} />
+      </span>
+    );
+  }
+  if (preset.type === "rehearsal") {
+    return (
+      <span className={base} aria-hidden="true">
+        <span className="px-1.5 border-[1.5px] rounded-sm text-[13px] font-bold leading-5" style={{ color, borderColor: color, fontFamily: font }}>
+          {preset.symbol}
+        </span>
+      </span>
+    );
+  }
+  const isDynamic = preset.type === "dynamic";
+  const isAccidental = preset.type === "accidental";
+  const italic = isDynamic || preset.type === "string" || preset.type === "pizz" || preset.type === "arco";
+  const long = preset.symbol.length > 5;
+  return (
+    <span className={base} aria-hidden="true">
+      <span
+        className="font-bold leading-none whitespace-nowrap"
+        style={{
+          color,
+          fontFamily: isDynamic ? DYNAMIC_FONT_FAMILY : isAccidental ? "Georgia, Cambria, serif" : font,
+          fontStyle: italic ? "italic" : "normal",
+          fontSize: isDynamic ? 19 : isAccidental ? 18 : long ? 11.5 : 14,
+        }}
+      >
+        {preset.symbol}
+      </span>
+    </span>
+  );
+}
+
 const SPANNER_TOOLS: {
   id: PdfToolMode;
   short: string;
@@ -225,6 +277,8 @@ export function ScorePdfToolbar({
   detectedNoteCount,
   inkColor,
   onChangeInkColor,
+  markStyle,
+  onChangeMarkStyle,
   canUndo,
   canRedo,
   onUndo,
@@ -280,6 +334,7 @@ export function ScorePdfToolbar({
     setOpenPopover(id);
   }
   const popoverPos = popoverAlignRight ? { right: popoverLeft } : { left: popoverLeft };
+  const markFont = markFontFamily(markStyle);
   const activeSweep = SWEEP_MODES.find((m) => m.id === sweepMode) ?? SWEEP_MODES[0];
   const activeProfile = GESTURE_PROFILES.find((g) => g.id === gestureProfile) ?? GESTURE_PROFILES[0];
   const [stampTab, setStampTab] = useState<StampCategory>("strings");
@@ -594,8 +649,8 @@ export function ScorePdfToolbar({
           <button
             type="button"
             onClick={(e) => togglePopover("color", e)}
-            title="Ink colour"
-            aria-label="Ink colour"
+            title="Ink, colours & font"
+            aria-label="Ink, colours and font"
             aria-haspopup="menu"
             aria-expanded={openPopover === "color"}
             className={`inline-flex items-center gap-1 h-7 px-1.5 rounded-md border border-stone-700 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
@@ -825,7 +880,7 @@ export function ScorePdfToolbar({
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-900 border border-stone-800">
             {(
               [
-                { id: "strings", label: "Strings & Bow" },
+                { id: "strings", label: "Strings" },
                 { id: "dynamics", label: "Dynamics" },
                 { id: "accidentals", label: "♯ ♭ ♮" },
                 { id: "rehearsal", label: "Rehearsal" },
@@ -847,7 +902,7 @@ export function ScorePdfToolbar({
           </div>
 
           {/* Stamp Grid */}
-          <div className="grid grid-cols-4 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+          <div className="grid grid-cols-4 gap-1.5 max-h-72 overflow-y-auto pr-0.5">
             {visibleStamps.map((preset) => {
               const selected = tool === "stamp" && activeStamp.id === preset.id;
               return (
@@ -860,17 +915,15 @@ export function ScorePdfToolbar({
                     onSelectTool("stamp");
                     setOpenPopover(null);
                   }}
-                  className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                  className={`p-1 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-stretch gap-1 ${FOCUS_RING} ${
                     selected
-                      ? "bg-[#d4af6a]/20 border-[#d4af6a] text-[#f3efe6]"
-                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-200"
+                      ? "border-[#d4af6a] bg-[#d4af6a]/10"
+                      : "border-stone-800 bg-stone-900/80 hover:border-stone-600"
                   }`}
                 >
-                  <span className="text-xs font-bold leading-none">
-                    {preset.type === "eyeglasses" ? "👓" : preset.symbol}
-                  </span>
-                  <span className="text-[9px] text-stone-400 truncate max-w-full">
-                    {preset.label.split(" ")[0]}
+                  <StampPreview preset={preset} color={newMarkColor(preset.type, markStyle, inkColor)} font={markFont} />
+                  <span className="text-[10px] leading-tight text-stone-400 line-clamp-2 min-h-[2lh] px-0.5">
+                    {preset.label}
                   </span>
                 </button>
               );
@@ -1122,24 +1175,143 @@ export function ScorePdfToolbar({
         </div>
       )}
 
-      {/* ---- Floating Popover: Ink Color ---- */}
+      {/* ---- Floating Popover: Ink, colours & font ---- */}
       {openPopover === "color" && (
-        <div role="menu" style={popoverPos} className="absolute top-full mt-1.5 z-50 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-2 flex items-center gap-2">
-          {INK_PALETTE.map((c) => (
-            <button
-              key={c.hex}
-              type="button"
-              title={c.label}
-              onClick={() => {
-                onChangeInkColor(c.hex);
-                setOpenPopover(null);
-              }}
-              className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${
-                inkColor === c.hex ? "border-white scale-110" : "border-stone-600"
-              }`}
-              style={{ backgroundColor: c.hex }}
-            />
-          ))}
+        <div style={popoverPos} className="absolute top-full mt-1.5 z-50 w-[320px] max-w-[calc(100%-16px)] max-h-[70vh] overflow-y-auto rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3.5">
+          <section className="space-y-1.5">
+            <h3 className="text-xs font-semibold text-[#f3efe6]">Ink</h3>
+            <p className="text-[11px] text-stone-400 leading-snug">Pen and highlighter always use this ink.</p>
+            <div className="flex items-center gap-2">
+              {INK_PALETTE.map((c) => (
+                <button
+                  key={c.hex}
+                  type="button"
+                  title={c.label}
+                  aria-label={`${c.label} ink`}
+                  aria-pressed={inkColor === c.hex}
+                  onClick={() => onChangeInkColor(c.hex)}
+                  className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${FOCUS_RING} ${
+                    inkColor === c.hex ? "border-white scale-110" : "border-stone-600 hover:border-stone-400"
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                />
+              ))}
+            </div>
+          </section>
+
+          <section className="space-y-1.5 pt-3 border-t border-stone-800">
+            <h3 className="text-xs font-semibold text-[#f3efe6]">Mark colours</h3>
+            <div role="radiogroup" aria-label="Mark colours" className="space-y-1">
+              {MARK_COLOR_MODES.map((m) => {
+                const on = markStyle.colorMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => onChangeMarkStyle({ ...markStyle, colorMode: m.id })}
+                    className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${FOCUS_RING} ${
+                      on ? "bg-[#d4af6a]/15" : "hover:bg-stone-800"
+                    }`}
+                  >
+                    <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${on ? "text-[#d4af6a]" : "opacity-0"}`} />
+                    <span>
+                      <span className={`block text-xs font-medium ${on ? "text-[#f3efe6]" : "text-stone-200"}`}>{m.label}</span>
+                      <span className="block text-[11px] text-stone-400 leading-snug">{m.hint}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {markStyle.colorMode === "custom" && (
+              <div className="mt-1 space-y-1.5 rounded-lg bg-stone-950/60 border border-stone-800 p-2">
+                {MARK_CATEGORIES.map((cat) => {
+                  const current = markStyle.customPalette[cat.id];
+                  const setColor = (hex: string) =>
+                    onChangeMarkStyle({
+                      ...markStyle,
+                      customPalette: { ...markStyle.customPalette, [cat.id]: hex },
+                    });
+                  return (
+                    <div key={cat.id} className="flex items-center gap-2">
+                      <span
+                        className="w-12 h-6 shrink-0 rounded bg-[#f3efe6] flex items-center justify-center text-[13px] font-bold"
+                        style={{ color: current, fontFamily: cat.id === "dynamics" ? DYNAMIC_FONT_FAMILY : markFont, fontStyle: cat.id === "dynamics" ? "italic" : undefined }}
+                        aria-hidden="true"
+                      >
+                        {cat.example}
+                      </span>
+                      <span className="flex-1 min-w-0 text-[11px] text-stone-300 truncate">{cat.label}</span>
+                      <div className="flex items-center gap-1">
+                        {INK_PALETTE.map((c) => (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={c.label}
+                            aria-label={`${cat.label}: ${c.label}`}
+                            aria-pressed={current === c.hex}
+                            onClick={() => setColor(c.hex)}
+                            className={`w-4 h-4 rounded-full border cursor-pointer ${FOCUS_RING} ${
+                              current === c.hex ? "border-white ring-1 ring-white/70" : "border-stone-600"
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          />
+                        ))}
+                        <label
+                          title="Any colour"
+                          className="relative w-4 h-4 rounded-full border border-dashed border-stone-500 cursor-pointer overflow-hidden focus-within:ring-2 focus-within:ring-[#d4af6a]/70"
+                        >
+                          <span className="sr-only">{`${cat.label}: any colour`}</span>
+                          <input
+                            type="color"
+                            value={current}
+                            onChange={(e) => setColor(e.target.value)}
+                            className="absolute inset-0 opacity-0 cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-1.5 pt-3 border-t border-stone-800">
+            <h3 className="text-xs font-semibold text-[#f3efe6]">Fingering & text font</h3>
+            <div role="radiogroup" aria-label="Fingering and text font" className="grid grid-cols-3 gap-1.5">
+              {MARK_FONTS.map((f) => {
+                const on = markStyle.font === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    title={f.hint}
+                    onClick={() => onChangeMarkStyle({ ...markStyle, font: f.id })}
+                    className={`flex flex-col items-stretch gap-1 p-1 rounded-lg border cursor-pointer transition-colors ${FOCUS_RING} ${
+                      on ? "border-[#d4af6a] bg-[#d4af6a]/10" : "border-stone-800 hover:border-stone-600"
+                    }`}
+                  >
+                    <span
+                      className="h-8 rounded bg-[#f3efe6] text-[#1c1917] flex items-center justify-center text-[15px] font-bold"
+                      style={{ fontFamily: f.family }}
+                      aria-hidden="true"
+                    >
+                      1 4 ϙ
+                    </span>
+                    <span className={`text-[10px] ${on ? "text-[#f3efe6]" : "text-stone-400"}`}>{f.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-stone-400 leading-snug">
+              Saved in this browser. Shared layers keep their data; only how you see them changes.
+            </p>
+          </section>
         </div>
       )}
     </div>
