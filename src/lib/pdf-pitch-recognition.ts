@@ -249,7 +249,12 @@ export function resolvePagePitches(
         : defaultClef;
     staffContexts[st.index] = {
       clef: ov?.clef ?? autoClef,
-      keyFifths: ov?.keyFifths ?? defaultKeyFifths,
+      // Precedence: user override → key signature read from the page → work's catalogued key
+      keyFifths:
+        ov?.keyFifths ??
+        (st.detectedKeyFifths !== undefined && (st.keyConfidence ?? 0) >= 0.8
+          ? st.detectedKeyFifths
+          : defaultKeyFifths),
     };
   }
 
@@ -466,6 +471,28 @@ export function buildCelloSolverInputFromPdfNotes(
   const pinnedByNoteId: Record<string, PinnedNoteConstraint> = {};
   const noteById: Record<string, DetectedPdfNote> = {};
 
+  // Engravers space notes by length, so the gap to the next note (in staff spaces) is a good
+  // proxy for rhythm: tight = 16ths/8ths (where open strings are routine), wide = long notes.
+  const estimateBeats = (i: number): number => {
+    const n = sorted[i];
+    if (n.kind === "hollow") return 2.0;
+    const spPx = Math.max(1e-6, n.staffSpace * svgH);
+    const gapTo = (j: number) => Math.abs(sorted[j].x - n.x) * svgW / spPx;
+    let gap: number | null = null;
+    for (let j = i + 1; j < sorted.length && sorted[j].staffIndex === n.staffIndex; j++) {
+      const g = gapTo(j);
+      if (g > 0.6) { gap = g; break; } // skip chord notes stacked at the same x
+    }
+    if (gap === null) {
+      for (let j = i - 1; j >= 0 && sorted[j].staffIndex === n.staffIndex; j--) {
+        const g = gapTo(j);
+        if (g > 0.6) { gap = g; break; }
+      }
+    }
+    if (gap === null) return 1;
+    return gap < 2.4 ? 0.25 : gap < 3.3 ? 0.5 : 1;
+  };
+
   for (let i = 0; i < sorted.length; i++) {
     const n = sorted[i];
     const prev = i > 0 ? sorted[i - 1] : null;
@@ -497,7 +524,7 @@ export function buildCelloSolverInputFromPdfNotes(
       noteIndex: pitch.noteIndexInMeasure,
       midi: pitch.midi,
       pitchName: pitch.asciiPitchName,
-      durationBeats: n.kind === "hollow" ? 2.0 : 0.75,
+      durationBeats: estimateBeats(i),
       slurredFromPrev: slurredFromPrev || Boolean(pitch.aiSlurredFromPrev),
       tiedFromPrev: Boolean(pitch.aiTiedFromPrev),
       svgX: n.x * svgW,

@@ -34,6 +34,10 @@ export interface DetectedPdfStaff {
   detectedClef?: "bass" | "tenor" | "alto" | "treble";
   /** Confidence (0..1) of the visual clef classification */
   clefConfidence?: number;
+  /** Key signature read from the ♯/♭ glyphs after the clef (circle of fifths, -7..7) */
+  detectedKeyFifths?: number;
+  /** Confidence (0..1) of the key-signature reading */
+  keyConfidence?: number;
 }
 
 export interface DetectedPdfNote {
@@ -133,14 +137,64 @@ export function analyzeInkBuffer(
     fullRowSum[y] = rs;
   }
 
+  // Estimate the page's global skew first: scanned pages are routinely tilted 0.5–2°, which smears
+  // a horizontal projection so badly that no staff line survives as a peak. We pick the shear that
+  // makes the row projection sharpest (max sum of squares), coarse-to-fine over ±3°.
+  function estimateSkew(): number {
+    const x0 = Math.floor(W * 0.08);
+    const x1 = Math.floor(W * 0.92);
+    const xc = (x0 + x1) * 0.5;
+    const colStep = 2;
+    const sharpness = (slope: number) => {
+      const rs = new Float64Array(H + 400);
+      const pad = 200;
+      for (let x = x0; x < x1; x += colStep) {
+        const off = Math.round(slope * (x - xc));
+        for (let y = 0; y < H; y++) {
+          if (rawInk[y * W + x]) rs[y - off + pad] += 1;
+        }
+      }
+      let sum = 0;
+      for (let i = 0; i < rs.length; i++) sum += rs[i] * rs[i];
+      return sum;
+    };
+    let best = 0;
+    let bestScore = sharpness(0);
+    for (let deg = -3; deg <= 3.001; deg += 0.25) {
+      if (Math.abs(deg) < 1e-6) continue;
+      const sl = Math.tan((deg * Math.PI) / 180);
+      const sc = sharpness(sl);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = sl;
+      }
+    }
+    const center = best;
+    for (let d = -0.2; d <= 0.2001; d += 0.04) {
+      if (Math.abs(d) < 1e-6) continue;
+      const sl = center + Math.tan((d * Math.PI) / 180);
+      const sc = sharpness(sl);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = sl;
+      }
+    }
+    return best;
+  }
+  const globalSlope = estimateSkew();
+  const shearCx = W * 0.5;
+  /** Row offset of the staff line at column x relative to the page centre column. */
+  const shearOff = (x: number) => Math.round(globalSlope * (x - shearCx));
+
   function detectPeaksInRange(x0: number, x1: number) {
     const spanW = Math.max(1, x1 - x0);
     const rs = new Int32Array(H);
-    for (let y = 0; y < H; y++) {
-      let s = 0;
-      const off = y * W;
-      for (let x = x0; x < x1; x++) s += rawInk[off + x];
-      rs[y] = s;
+    for (let x = x0; x < x1; x++) {
+      const off = shearOff(x);
+      for (let y = 0; y < H; y++) {
+        const yy = y + off;
+        if (yy >= 0 && yy < H && rawInk[yy * W + x]) rs[y]++;
+      }
     }
 
     const minLineInk = Math.floor(spanW * 0.27);
@@ -279,10 +333,11 @@ export function analyzeInkBuffer(
     const marginY = Math.max(3, Math.ceil(cs.staffSpace * 0.55));
     for (let x = 0; x < W; x++) {
       let lineHits = 0;
+      const so = shearOff(x);
       for (const ly of cs.lineYs) {
         let hit = false;
         for (let dy = -marginY; dy <= marginY; dy++) {
-          const yy = ly + dy;
+          const yy = ly + so + dy;
           if (yy >= 0 && yy < H && rawInk[yy * W + x]) {
             hit = true;
             break;
@@ -312,9 +367,11 @@ export function analyzeInkBuffer(
       const sx1 = Math.min(xEnd, sx0 + sliceW);
       if (sx1 - sx0 < 12) continue;
 
-      // Compute row ink sums inside this horizontal slice
-      const yMin = Math.max(0, Math.floor(cs.topY - searchRad - 2));
-      const yMax = Math.min(H - 1, Math.ceil(cs.bottomY + searchRad + 2));
+      // Compute row ink sums inside this horizontal slice (centred on the skew-predicted staff position)
+      const sliceShift = shearOff((sx0 + sx1) * 0.5);
+      const csTop = cs.topY + sliceShift;
+      const yMin = Math.max(0, Math.floor(csTop - searchRad - 2));
+      const yMax = Math.min(H - 1, Math.ceil(cs.bottomY + sliceShift + searchRad + 2));
       const sliceRS = new Float32Array(H);
       for (let y = yMin; y <= yMax; y++) {
         let acc = 0;
@@ -325,14 +382,14 @@ export function analyzeInkBuffer(
 
       // 5-line comb matched filter with sub-pixel (0.25px) refinement over topY & staffSpace
       let bestScore = -1;
-      let bestTop = cs.topY;
+      let bestTop = csTop;
       let bestSp = sp;
 
       for (let dSp = -0.35; dSp <= 0.35; dSp += 0.175) {
         const candSp = sp + dSp;
         if (candSp < 4) continue;
         for (let dTop = -searchRad; dTop <= searchRad; dTop += 0.5) {
-          const candTop = cs.topY + dTop;
+          const candTop = csTop + dTop;
           if (candTop < 1 || candTop + 4 * candSp >= H - 2) continue;
           let lineScore = 0;
           let spacePenalty = 0;
@@ -385,7 +442,7 @@ export function analyzeInkBuffer(
     const { yMid: topYMid, slope: slopePx } =
       sliceSamples.length >= 2
         ? fitRobustLine(sliceSamples, xMid)
-        : { yMid: cs.topY, slope: 0 };
+        : { yMid: cs.topY + shearOff(xMid), slope: globalSlope };
 
     refinedSpacings.sort((a, b) => a - b);
     const refinedSp =
@@ -499,6 +556,154 @@ export function analyzeInkBuffer(
    *  - Must be thin (clear paper adjacent outside the stem for >= 50% of its run — rejects thick letters/blocks!)
    *  - Must NOT continue through both sides (rejects barlines passing beside a symbol!)
    */
+  /**
+   * Longest vertical ink run (gaps ≤ 1px) in columns [xa, xb], starting at yStart and walking
+   * `dir` (-1 = up, +1 = down) for at most maxLen px. Used to tell stems/accidental strokes apart.
+   */
+  function strokeRun(xa: number, xb: number, yStart: number, dir: -1 | 1, maxLen: number): number {
+    const c0 = Math.max(0, Math.round(xa));
+    const c1 = Math.min(W - 1, Math.round(xb));
+    const y0 = Math.round(yStart);
+    let best = 0;
+    for (let x = c0; x <= c1; x++) {
+      let run = 0;
+      let gap = 0;
+      for (let k = 0; k <= maxLen; k++) {
+        const y = y0 + dir * k;
+        if (y < 0 || y >= H) break;
+        if (cleanInk[y * W + x]) {
+          run = k + 1;
+          gap = 0;
+        } else if (++gap > 1) break;
+      }
+      if (run > best) best = run;
+    }
+    return best;
+  }
+
+  interface VStroke {
+    x0: number;
+    x1: number;
+    top: number;
+    bottom: number;
+  }
+  /**
+   * Vertical strokes in columns [xa, xb]: for each column, the longest ink run (gaps ≤ 1px, raw ink so
+   * staff lines never cut a stroke) that passes through rows [ya, yb] and is at least minLen tall.
+   * Adjacent stroke columns are merged into one stroke.
+   */
+  function findStrokes(xa: number, xb: number, ya: number, yb: number, minLen: number, maxLen: number): VStroke[] {
+    const c0 = Math.max(0, Math.round(xa));
+    const c1 = Math.min(W - 1, Math.round(xb));
+    const r0 = Math.max(0, Math.round(ya));
+    const r1 = Math.min(H - 1, Math.round(yb));
+    const cols: { x: number; top: number; bottom: number }[] = [];
+    for (let x = c0; x <= c1; x++) {
+      let bestTop = 0;
+      let bestBot = -1;
+      let y = r0;
+      while (y <= r1) {
+        if (!rawInk[y * W + x]) {
+          y++;
+          continue;
+        }
+        let top = y;
+        let gap = 0;
+        for (let yy = y - 1; yy >= 0 && y - yy <= maxLen; yy--) {
+          if (rawInk[yy * W + x]) {
+            top = yy;
+            gap = 0;
+          } else if (++gap > 1) break;
+        }
+        let bot = y;
+        gap = 0;
+        for (let yy = y + 1; yy < H && yy - top <= maxLen; yy++) {
+          if (rawInk[yy * W + x]) {
+            bot = yy;
+            gap = 0;
+          } else if (++gap > 1) break;
+        }
+        if (bot - top > bestBot - bestTop) {
+          bestTop = top;
+          bestBot = bot;
+        }
+        y = bot + 2;
+      }
+      const len = bestBot - bestTop + 1;
+      // Only count a column whose run is a thin stroke (not the middle of a filled blob)
+      if (len >= minLen && len <= maxLen) cols.push({ x, top: bestTop, bottom: bestBot });
+    }
+    const out: VStroke[] = [];
+    for (const c of cols) {
+      const last = out[out.length - 1];
+      if (last && c.x - last.x1 <= 1) {
+        last.x1 = c.x;
+        last.top = Math.min(last.top, c.top);
+        last.bottom = Math.max(last.bottom, c.bottom);
+      } else out.push({ x0: c.x, x1: c.x, top: c.top, bottom: c.bottom });
+    }
+    return out;
+  }
+
+  /**
+   * Reads an accidental whose ink ends at xRight, for a note centred at cy.
+   *  ♯ = two strokes of similar height both crossing the note line
+   *  ♮ = two strokes, the left one higher and the right one lower
+   *  ♭ = one stroke rising well above the note with a bowl on its lower right
+   */
+  function readAccidental(
+    xLeft: number,
+    xRight: number,
+    cy: number,
+    sp: number
+  ): { kind: "sharp" | "flat" | "natural"; conf: number } | null {
+    const strokes = findStrokes(xLeft, xRight, cy - sp * 0.55, cy + sp * 0.55, sp * 1.25, sp * 3.6);
+    if (strokes.length === 0) return null;
+    const rightmost = strokes[strokes.length - 1];
+    const glyph = strokes.filter((st) => st.x0 >= rightmost.x1 - sp * 1.15);
+    const cxOf = (st: VStroke) => (st.x0 + st.x1) * 0.5;
+    if (glyph.length >= 2) {
+      const a = glyph[glyph.length - 2];
+      const b = glyph[glyph.length - 1];
+      const dx = cxOf(b) - cxOf(a);
+      if (dx < sp * 0.22 || dx > sp * 1.05) return null;
+      const topDiff = b.top - a.top;
+      const botDiff = b.bottom - a.bottom;
+      // ♮: left stroke clearly higher AND right stroke lower (crossbars blur the exact ends)
+      if (topDiff >= sp * 0.35 && botDiff >= sp * 0.15 && topDiff + botDiff >= sp * 0.75)
+        return { kind: "natural", conf: 0.84 };
+      const crosses = (st: VStroke) => st.top < cy - sp * 0.6 && st.bottom > cy + sp * 0.6;
+      if (crosses(a) && crosses(b) && topDiff < sp * 0.35) return { kind: "sharp", conf: 0.86 };
+      return null;
+    }
+    const st = glyph[0];
+    const width = st.x1 - st.x0 + 1;
+    // Blurred sharp: both strokes merged into one wide bar crossing the note
+    if (width >= sp * 0.45 && st.top < cy - sp * 0.8 && st.bottom > cy + sp * 0.8) return { kind: "sharp", conf: 0.7 };
+    if (st.top < cy - sp * 0.85 && st.bottom <= cy + sp * 1.0 && st.bottom >= cy + sp * 0.05) {
+      const bowl = rectDensity(st.x1 + 1, cy - sp * 0.4, st.x1 + sp * 0.7, st.bottom - sp * 0.05);
+      if (bowl >= 0.16) return { kind: "flat", conf: 0.82 };
+    }
+    return null;
+  }
+
+  /** True when a thick band continues diagonally away from (x, y) on either side: a slanted beam. */
+  function onSlantedBeam(x: number, y: number, hw: number, sp: number): boolean {
+    const bh = sp * 0.18;
+    for (const side of [-1, 1]) {
+      for (const slope of [-0.55, -0.3, 0.3, 0.55]) {
+        let hits = 0;
+        for (const d of [0.75, 1.15, 1.55]) {
+          const bx = x + side * (hw + d * sp);
+          const by = y + side * slope * (hw + d * sp);
+          if (rectDensity(bx - sp * 0.15, by - bh, bx + sp * 0.15, by + bh) > 0.62) hits++;
+        }
+        if (hits === 3) return true;
+      }
+    }
+    return false;
+  }
+
   function detectStem(
     cx: number,
     cy: number,
@@ -764,6 +969,23 @@ export function analyzeInkBuffer(
           const stem = detectStem(x, y, hw, hh, sp * 1.65);
           if (stem.dir === "none") continue;
 
+          // A notehead has a stem on ONE side only. Long vertical strokes in both halves of the box
+          // mean a sharp, natural or key-signature glyph (blurred scans fill their middle in).
+          const strokeMin = hh + sp * 0.6;
+          const strokeMax = Math.round(sp * 2.4);
+          const leftStroke = Math.max(
+            strokeRun(x - hw - sp * 0.1, x - sp * 0.12, y, -1, strokeMax),
+            strokeRun(x - hw - sp * 0.1, x - sp * 0.12, y, 1, strokeMax)
+          );
+          const rightStroke = Math.max(
+            strokeRun(x + sp * 0.12, x + hw + sp * 0.1, y, -1, strokeMax),
+            strokeRun(x + sp * 0.12, x + hw + sp * 0.1, y, 1, strokeMax)
+          );
+          if (leftStroke >= strokeMin && rightStroke >= strokeMin) continue;
+
+          // Slanted beams (horizontal ones are caught above)
+          if (onSlantedBeam(x, y, hw, sp)) continue;
+
           // GOLDEN ENGRAVING INVARIANT FOR LEDGER ZONE:
           // Real notes above the staff have stems pointing DOWN into the staff;
           // real notes below the staff have stems pointing UP into the staff!
@@ -970,45 +1192,163 @@ export function analyzeInkBuffer(
     barlinesPxByStaff.push(barXs);
     staves[si].barlines = barXs.map((bx) => Number((bx / W).toFixed(5)));
 
-    // Tilt-aware visual clef heuristic at left start of staff
-    const cx0 = st.xStart + sp * 0.12;
-    const cx1 = Math.min(st.xEnd, st.xStart + sp * 3.15);
-    const clefTop = st.localTopY(cx0 + sp);
-    const clefBot = st.localBottomY(cx0 + sp);
+    // ---- Clef: read from the glyph's vertical extent (staff lines removed) ----
+    // Skip an initial system barline/brace if the staff starts with one.
+    let cx0 = Math.round(st.xStart + sp * 0.1);
+    for (let k = 0; k < Math.round(sp * 0.8); k++) {
+      const yT = Math.round(st.localTopY(cx0));
+      const yB = Math.round(st.localBottomY(cx0));
+      let ink = 0;
+      for (let y = yT; y <= yB; y++) ink += rawInk[y * W + cx0];
+      if (ink / Math.max(1, yB - yT + 1) >= 0.85) cx0++;
+      else break;
+    }
+    // The clef ends at the first clear vertical gap (≥ 0.3 sp) after some ink.
+    const bandTopAt = (x: number) => Math.round(st.localTopY(x) - sp * 2.4);
+    const bandBotAt = (x: number) => Math.round(st.localBottomY(x) + sp * 2.2);
+    let clefEnd = Math.round(st.xStart + sp * 3.6);
+    {
+      let seen = 0;
+      let blank = 0;
+      for (let x = cx0; x < Math.min(st.xEnd, st.xStart + sp * 5); x++) {
+        let ink = 0;
+        for (let y = Math.max(0, bandTopAt(x)); y <= Math.min(H - 1, bandBotAt(x)); y++) ink += cleanInk[y * W + x];
+        if (ink >= 2) {
+          seen++;
+          blank = 0;
+        } else if (seen >= sp * 0.9 && ++blank >= sp * 0.3) {
+          clefEnd = x - blank;
+          break;
+        }
+      }
+    }
+    staves[si].detectedClef = undefined;
+    staves[si].clefConfidence = 0;
+    {
+      const x0c = cx0;
+      const x1c = Math.max(x0c + 3, Math.min(clefEnd, Math.round(st.xStart + sp * 4)));
+      const refTop = st.localTopY((x0c + x1c) * 0.5);
+      const minRowInk = Math.max(2, Math.round((x1c - x0c) * 0.06));
+      let runTop = -1;
+      let runBot = -1;
+      let bestTop = 0;
+      let bestBot = -1;
+      let gapRows = 0;
+      const yStart = Math.max(0, Math.round(refTop - sp * 2.6));
+      const yEnd = Math.min(H - 1, Math.round(refTop + sp * 6.6));
+      for (let y = yStart; y <= yEnd; y++) {
+        let ink = 0;
+        for (let x = x0c; x <= x1c; x++) ink += cleanInk[y * W + x];
+        if (ink >= minRowInk) {
+          if (runTop < 0) runTop = y;
+          runBot = y;
+          gapRows = 0;
+        } else if (runTop >= 0 && ++gapRows > Math.max(2, sp * 0.3)) {
+          if (runBot - runTop > bestBot - bestTop) {
+            bestTop = runTop;
+            bestBot = runBot;
+          }
+          runTop = -1;
+          gapRows = 0;
+        }
+      }
+      if (runTop >= 0 && runBot - runTop > bestBot - bestTop) {
+        bestTop = runTop;
+        bestBot = runBot;
+      }
+      if (bestBot > bestTop) {
+        const top = (bestTop - refTop) / sp; // in staff spaces from the top line
+        const bot = (bestBot - refTop) / sp;
+        const span = bot - top;
+        const centre = (top + bot) / 2;
+        if (top <= -0.7 && bot >= 4.5 && span >= 5.6) {
+          staves[si].detectedClef = "treble";
+          staves[si].clefConfidence = 0.9;
+        } else if (span >= 2.2 && span <= 3.7 && top >= -0.7 && top <= 0.6 && bot <= 3.6) {
+          staves[si].detectedClef = "bass";
+          staves[si].clefConfidence = 0.86;
+        } else if (span >= 3.2 && span <= 4.9) {
+          if (Math.abs(centre - 2) <= 0.45) {
+            staves[si].detectedClef = "alto";
+            staves[si].clefConfidence = 0.82;
+          } else if (Math.abs(centre - 1) <= 0.45) {
+            staves[si].detectedClef = "tenor";
+            staves[si].clefConfidence = 0.82;
+          }
+        }
+      }
+    }
 
-    const aboveStaff = rectDensity(cx0, clefTop - sp * 1.85, cx1, clefTop - sp * 0.28);
-    const belowStaff = rectDensity(cx0, clefBot + sp * 0.28, cx1, clefBot + sp * 1.75);
-    const upperHalf = rectDensity(cx0, clefTop, cx1, clefTop + sp * 2.15);
-    const lowerHalf = rectDensity(cx0, clefTop + sp * 2.15, cx1, clefBot);
-    const leftBar = rectDensity(cx0, clefTop + sp * 0.1, cx0 + sp * 0.95, clefBot - sp * 0.1);
-
-    if (aboveStaff >= 0.08 && belowStaff >= 0.07) {
-      staves[si].detectedClef = "treble";
-      staves[si].clefConfidence = 0.85;
-    } else if (
-      aboveStaff < 0.06 &&
-      belowStaff < 0.06 &&
-      upperHalf >= 0.15 &&
-      upperHalf > lowerHalf * 1.45
-    ) {
-      staves[si].detectedClef = "bass";
-      staves[si].clefConfidence = 0.82;
-    } else if (
-      aboveStaff < 0.05 &&
-      belowStaff < 0.05 &&
-      leftBar >= 0.34 &&
-      upperHalf >= 0.15 &&
-      lowerHalf >= 0.15 &&
-      Math.abs(upperHalf - lowerHalf) < 0.14
-    ) {
-      const pinchLine4 = rectDensity(cx0 + sp * 1.0, clefTop + sp * 0.65, cx1, clefTop + sp * 1.35);
-      const pinchLine3 = rectDensity(cx0 + sp * 1.0, clefTop + sp * 1.65, cx1, clefTop + sp * 2.35);
-      if (pinchLine4 < pinchLine3 * 0.85) {
-        staves[si].detectedClef = "tenor";
-        staves[si].clefConfidence = 0.74;
-      } else {
-        staves[si].detectedClef = "alto";
-        staves[si].clefConfidence = 0.72;
+    // ---- Key signature: ♯/♭ glyphs between the clef and the first note ----
+    {
+      const firstNoteX = notes
+        .filter((n) => n.staffIndex === si)
+        .reduce((m, n) => Math.min(m, n.x * W), Infinity);
+      const ksEnd = Math.min(firstNoteX - sp * 0.75, clefEnd + sp * 9, st.xEnd);
+      const strokes =
+        ksEnd > clefEnd + sp * 0.5
+          ? findStrokes(
+              clefEnd + 1,
+              ksEnd,
+              st.localTopY(clefEnd) - sp * 1.2,
+              st.localBottomY(clefEnd) + sp * 1.0,
+              sp * 1.6,
+              sp * 3.6
+            )
+          : [];
+      let sharps = 0;
+      let flats = 0;
+      let i = 0;
+      let prevRight = -1;
+      while (i < strokes.length) {
+        const a = strokes[i];
+        const b = strokes[i + 1];
+        // Key-signature glyphs are packed tightly; a wide gap means we've reached a note's accidental
+        if (prevRight >= 0 && a.x0 - prevRight > sp * 1.1) break;
+        // …and it starts right after the clef; anything further right is a note's own accidental
+        if (prevRight < 0 && a.x0 - clefEnd > sp * 1.6) break;
+        const len = (q: VStroke) => q.bottom - q.top;
+        if (
+          b &&
+          b.x0 - a.x1 <= sp * 0.85 &&
+          // a sharp's right stroke sits level with or a little higher than its left one
+          b.top - a.top <= sp * 0.35 &&
+          b.top - a.top >= -sp * 0.85 &&
+          b.bottom - a.bottom <= sp * 0.35 &&
+          b.bottom - a.bottom >= -sp * 0.85 &&
+          len(a) >= sp * 2 &&
+          len(b) >= sp * 2
+        ) {
+          sharps++;
+          prevRight = b.x1;
+          i += 2;
+          continue;
+        }
+        // Blurred sharp: both strokes merged into one wide bar
+        if (a.x1 - a.x0 + 1 >= sp * 0.42 && len(a) >= sp * 2 && (!b || b.x0 - a.x1 >= sp * 0.2)) {
+          sharps++;
+          prevRight = a.x1;
+          i++;
+          continue;
+        }
+        const bowl = rectDensity(a.x1 + 1, a.bottom - sp * 0.9, a.x1 + sp * 0.7, a.bottom - sp * 0.05);
+        if (len(a) >= sp * 1.6 && bowl >= 0.16 && (!b || b.x0 - a.x1 >= sp * 0.4)) {
+          flats++;
+          prevRight = a.x1 + sp * 0.6;
+          i++;
+          continue;
+        }
+        break; // time signature or something else: the key signature is over
+      }
+      if (sharps > 0 && flats === 0) {
+        staves[si].detectedKeyFifths = Math.min(7, sharps);
+        staves[si].keyConfidence = 0.85;
+      } else if (flats > 0 && sharps === 0) {
+        staves[si].detectedKeyFifths = -Math.min(7, flats);
+        staves[si].keyConfidence = 0.85;
+      } else if (sharps === 0 && flats === 0 && strokes.length === 0) {
+        staves[si].detectedKeyFifths = 0;
+        staves[si].keyConfidence = 0.6;
       }
     }
   }
@@ -1051,83 +1391,11 @@ export function analyzeInkBuffer(
     }
     if (blockedByPrevNote) continue;
 
-    let minX = ax1;
-    let maxX = ax0;
-    let minY = ay1;
-    let maxY = ay0;
-    let inkCount = 0;
-    for (let y = ay0; y <= ay1; y++) {
-      const off = y * W;
-      for (let x = ax0; x <= ax1; x++) {
-        if (cleanInk[off + x]) {
-          inkCount++;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    const bw = maxX - minX + 1;
-    const bh = maxY - minY + 1;
-    // Must be a cleanly isolated, narrow accidental glyph with white separation from the notehead
-    if (
-      inkCount < Math.max(10, sp * sp * 0.3) ||
-      bw < sp * 0.48 ||
-      bw > sp * 1.18 ||
-      bh < sp * 1.35 ||
-      bh > sp * 3.25 ||
-      maxX >= ax1
-    ) {
-      continue;
-    }
-
-    const centerBandD = rectDensity(minX, cy - sp * 0.5, maxX + 1, cy + sp * 0.5);
-    if (centerBandD < 0.22) continue;
-
-    const midX = (minX + maxX) * 0.5;
-    const centerLeft = rectDensity(minX, cy - sp * 0.5, midX, cy + sp * 0.5);
-    const centerRight = rectDensity(midX, cy - sp * 0.5, maxX + 1, cy + sp * 0.5);
-    if (centerLeft < 0.14 || centerRight < 0.14) continue;
-
-    const topExt = cy - minY;
-    const botExt = maxY - cy;
-
-    const topLeft = rectDensity(minX, Math.max(ay0, cy - sp * 1.75), midX, cy - sp * 0.25);
-    const topRight = rectDensity(midX, Math.max(ay0, cy - sp * 1.75), maxX + 1, cy - sp * 0.25);
-    const botLeft = rectDensity(minX, cy + sp * 0.25, midX, Math.min(ay1 + 1, cy + sp * 1.65));
-    const botRight = rectDensity(midX, cy + sp * 0.25, maxX + 1, Math.min(ay1 + 1, cy + sp * 1.65));
-
-    if (
-      topExt >= sp * 0.8 &&
-      botExt <= sp * 0.72 &&
-      topLeft >= 0.14 &&
-      topLeft > topRight * 1.35 &&
-      topLeft > botRight * 1.45
-    ) {
-      n.detectedAccidental = "flat";
-      n.accidentalConfidence = 0.78;
-    } else if (
-      topLeft >= 0.14 &&
-      botRight >= 0.14 &&
-      topLeft > topRight * 1.35 &&
-      botRight > botLeft * 1.35 &&
-      topExt >= sp * 0.65 &&
-      botExt >= sp * 0.58
-    ) {
-      n.detectedAccidental = "natural";
-      n.accidentalConfidence = 0.82;
-    } else if (
-      topExt >= sp * 0.7 &&
-      botExt >= sp * 0.7 &&
-      topLeft >= 0.12 &&
-      topRight >= 0.12 &&
-      botLeft >= 0.12 &&
-      botRight >= 0.12
-    ) {
-      n.detectedAccidental = "sharp";
-      n.accidentalConfidence = 0.76;
+    // Right bound stops short of the notehead's own left-side stem (stem-down notes)
+    const acc = readAccidental(ax0, cx - sp * 0.78, cy, sp);
+    if (acc) {
+      n.detectedAccidental = acc.kind;
+      n.accidentalConfidence = acc.conf;
     }
   }
 
