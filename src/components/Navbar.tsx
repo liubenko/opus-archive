@@ -123,7 +123,7 @@ export function Navbar() {
                   key={href}
                   href={href}
                   title={label}
-                  className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
                     isActive
                       ? "bg-[#1a1816] dark:bg-[#f3efe6] text-[#faf8f4] dark:text-[#11100e] shadow-xs"
                       : "text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-white hover:bg-stone-200/60 dark:hover:bg-stone-800/70"
@@ -136,7 +136,7 @@ export function Navbar() {
                   ) : (
                     <Icon className="w-4 h-4 shrink-0" />
                   )}
-                  <span className="hidden lg:inline">{label}</span>
+                  <span className="hidden xl:inline">{label}</span>
                 </Link>
               );
             })}
@@ -156,6 +156,7 @@ export function Navbar() {
             <Link
               href="/admin"
               title="Admin Cabinet"
+              aria-label="Admin Cabinet"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
                 pathname.startsWith("/admin")
                   ? "bg-[#9a7432] dark:bg-[#d4af6a] border-[#9a7432] dark:border-[#d4af6a] text-white dark:text-[#11100e]"
@@ -163,7 +164,6 @@ export function Navbar() {
               }`}
             >
               <Shield className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">Admin</span>
             </Link>
           )}
           <div className="hidden md:block">
