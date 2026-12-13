@@ -182,6 +182,16 @@ interface GestureResolution {
   maxFingers?: number;
 }
 
+/** Free a loaded PDF. Never throws: a failed cleanup must not block opening the next PDF. */
+async function releasePdfDoc(doc: PdfDocumentProxy | null): Promise<void> {
+  if (!doc || typeof doc.destroy !== "function") return;
+  try {
+    await doc.destroy();
+  } catch {
+    /* already released */
+  }
+}
+
 function resolvePdfGesture(
   profile: PdfGestureProfile,
   dx: number,
@@ -424,6 +434,31 @@ export function ScorePdfPreviewModal({
   const [workLandmarks, setWorkLandmarks] = useState<WorkLandmark[]>([]);
   const [scoreFileLandmarks, setScoreFileLandmarks] = useState<ScoreFileLandmark[]>([]);
   const [autoFollowScore, setAutoFollowScore] = useState(true);
+
+  // Rehearsal-mark row: fade whichever edge has chips scrolled out of view
+  const landmarkStripRef = useRef<HTMLDivElement | null>(null);
+  const [landmarkStripEdges, setLandmarkStripEdges] = useState({ left: false, right: false });
+  const updateLandmarkStripFade = useCallback(() => {
+    const el = landmarkStripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setLandmarkStripEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  const landmarkStripMask =
+    landmarkStripEdges.left || landmarkStripEdges.right
+      ? `linear-gradient(to right, ${landmarkStripEdges.left ? "transparent, black 28px" : "black"}, ${
+          landmarkStripEdges.right ? "black calc(100% - 36px), transparent" : "black"
+        })`
+      : undefined;
+  useEffect(() => {
+    updateLandmarkStripFade();
+    const el = landmarkStripRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateLandmarkStripFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [workLandmarks, pdfDoc, updateLandmarkStripFade]);
   const [stampingLandmarkId, setStampingLandmarkId] = useState<number | null>(null);
   const [showStampMenu, setShowStampMenu] = useState(false);
   const [newStampMark, setNewStampMark] = useState("");
@@ -1659,7 +1694,7 @@ export function ScorePdfPreviewModal({
 
       try {
         if (pdfDocRef.current) {
-          await pdfDocRef.current.destroy().catch(() => {});
+          await releasePdfDoc(pdfDocRef.current);
           pdfDocRef.current = null;
         }
 
@@ -1805,7 +1840,7 @@ export function ScorePdfPreviewModal({
   useEffect(() => {
     return () => {
       if (pdfDocRef.current) {
-        pdfDocRef.current.destroy().catch(() => {});
+        void releasePdfDoc(pdfDocRef.current);
       }
     };
   }, []);
@@ -4281,7 +4316,22 @@ export function ScorePdfPreviewModal({
             <span>Auto-Turn {autoFollowScore ? "ON" : "OFF"}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
+          <div
+            ref={landmarkStripRef}
+            onScroll={updateLandmarkStripFade}
+            onWheel={(e) => {
+              // Mouse wheels scroll vertically; turn that into sideways scrolling for this row
+              const el = e.currentTarget;
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+                el.scrollLeft += e.deltaY;
+              }
+            }}
+            style={{
+              maskImage: landmarkStripMask,
+              WebkitMaskImage: landmarkStripMask,
+            }}
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5"
+          >
             {workLandmarks.length === 0 ? (
               <span className="text-stone-500 text-[11px] whitespace-nowrap">
                 No rehearsal letters or sections yet — stamp one to link this score with the player.
