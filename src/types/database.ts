@@ -783,6 +783,115 @@ export type Database = {
         };
         Relationships: [];
       };
+      composer_journeys: {
+        Row: {
+          composer_id: number;
+          created_at: string;
+          end_date: string | null;
+          id: number;
+          kind: string;
+          latitude: number;
+          longitude: number;
+          note: string | null;
+          place: string;
+          start_date: string;
+          updated_at: string;
+        };
+        Insert: {
+          composer_id: number;
+          created_at?: string;
+          end_date?: string | null;
+          id?: never;
+          kind?: string;
+          latitude: number;
+          longitude: number;
+          note?: string | null;
+          place: string;
+          start_date: string;
+          updated_at?: string;
+        };
+        Update: {
+          composer_id?: number;
+          created_at?: string;
+          end_date?: string | null;
+          id?: never;
+          kind?: string;
+          latitude?: number;
+          longitude?: number;
+          note?: string | null;
+          place?: string;
+          start_date?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "composer_journeys_composer_id_fkey";
+            columns: ["composer_id"];
+            isOneToOne: false;
+            referencedRelation: "composers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      composer_moments: {
+        Row: {
+          body: string;
+          composer_id: number;
+          created_at: string;
+          date_precision: string;
+          id: number;
+          is_paraphrase: boolean;
+          kind: string;
+          moment_date: string;
+          place: string | null;
+          recipient: string | null;
+          sort_order: number;
+          source: string | null;
+          source_url: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          body: string;
+          composer_id: number;
+          created_at?: string;
+          date_precision?: string;
+          id?: never;
+          is_paraphrase?: boolean;
+          kind: string;
+          moment_date: string;
+          place?: string | null;
+          recipient?: string | null;
+          sort_order?: number;
+          source?: string | null;
+          source_url?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          body?: string;
+          composer_id?: number;
+          created_at?: string;
+          date_precision?: string;
+          id?: never;
+          is_paraphrase?: boolean;
+          kind?: string;
+          moment_date?: string;
+          place?: string | null;
+          recipient?: string | null;
+          sort_order?: number;
+          source?: string | null;
+          source_url?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "composer_moments_composer_id_fkey";
+            columns: ["composer_id"];
+            isOneToOne: false;
+            referencedRelation: "composers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       composer_relations: {
         Row: {
           created_at: string;

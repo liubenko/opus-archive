@@ -29,7 +29,7 @@ const NAV_ITEMS = [
   { href: "/dictionary", label: "Dictionary", icon: BookOpen },
   { href: "/calendar", label: "Calendar", icon: Calendar },
   { href: "/stage", label: "Stage", icon: Globe2 },
-  { href: "/explore", label: "Graph", icon: Network },
+  { href: "/explore", label: "Explore", icon: Network },
   { href: "/studio", label: "Studio", icon: Bookmark },
 ];
 

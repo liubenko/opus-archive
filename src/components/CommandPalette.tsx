@@ -28,7 +28,7 @@ const QUICK_LINKS = [
   { label: "Browse All Composers", href: "/", icon: User },
   { label: "Master Works & Opus Index", href: "/works", icon: Library },
   { label: "World Stage (Venues, Orchestras & Soloists)", href: "/stage", icon: Globe2 },
-  { label: "Knowledge Graph & Timeline", href: "/explore", icon: Network },
+  { label: "Explore: atlas, orbit & influence web", href: "/explore", icon: Network },
   { label: "My Studio (Repertoire & Programs)", href: "/studio", icon: Bookmark },
   { label: "Public & Personal REST API Docs", href: "/docs/api", icon: Code2 },
 ];

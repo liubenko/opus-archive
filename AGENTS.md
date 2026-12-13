@@ -60,6 +60,20 @@ Preserve these hard product decisions across all changes:
 - **Timeline hierarchy in `SitePlayerDock.tsx`:** Movements (colored bands) → Sections (subtle row below) → Rehearsal letters/numbers (lowest row). Keep comments off the timeline by default — surface organically via animated avatar → comic speech bubble → minimize popups while playing.
 - **No `tailwindcss-animate` plugin installed:** Use plain CSS transitions or `@keyframes` in `src/app/globals.css` (do not rely on `animate-in` / `fade-in` classes).
 
+### Design skills workflow (so the UI doesn't look AI-generated)
+
+Four design skills are installed globally (`~/.agents/skills/`, symlinked into `~/.claude/skills/`). Before writing UI code, read each relevant `SKILL.md` in full. Each skill has one job:
+
+- **ui-ux-pro-max** chooses a design system (style, palette, type pairing). Use it only where no system exists. Opus Archive already has one: the Dark Concert Hall / Light Editorial theme above, its gold, parchment and canvas colours, and its serif + mono type. Keep those tokens and fonts. Consult this skill for UX rules and accessibility checks, never to replace the brand.
+- **impeccable** designs and builds every screen and component. Follow it on hierarchy, layout, typography, spacing and UX copy.
+- **animate-expo** covers motion, gestures, sheets, transitions and haptics, but it targets React Native/Expo. This repo is a Next.js website, so apply its principles only. Only animate where the motion has a purpose, keep it off frequent actions, and always support reduced motion. Implement motion with plain CSS transitions/`@keyframes` in `globals.css`, per the invariant above.
+- **no-ai-design-slop** is the final check. Before calling any screen done, audit it against this skill and remove what it flags.
+
+Rules:
+- Use one design system for the whole app. Add no one-off colours, sizes or fonts.
+- Use real content and realistic data. No lorem ipsum, no placeholder stats, and no invented metrics or testimonials.
+- When skills disagree, the existing brand wins, then impeccable.
+
 ---
 
 ## 4. Build, Type-Check & Deploy Commands
