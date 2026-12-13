@@ -187,8 +187,13 @@ export function positionSemiToLabel(
 function generateCelloStates(
   midi: number,
   weights: CelloFingeringWeights,
-  constraint?: PinnedNoteConstraint
+  constraint?: PinnedNoteConstraint,
+  durationBeats = 1
 ): CelloFingeringCandidate[] {
+  // Open strings only hurt where vibrato matters: long, sustained notes. In fast passagework
+  // (and Baroque bariolage) cellists use them constantly.
+  const openDurFactor =
+    durationBeats <= 0.26 ? 0.35 : durationBeats <= 0.51 ? 0.7 : durationBeats <= 1.01 ? 1.4 : 2.1;
   const states: CelloFingeringCandidate[] = [];
 
   for (const str of CELLO_STRINGS) {
@@ -213,7 +218,7 @@ function generateCelloStates(
           finger: "0",
           isExtension: false,
           isThumbRegion: false,
-          baseCost: 0.25 + weights.avoidOpenStrings * 2.1,
+          baseCost: 0.1 + weights.avoidOpenStrings * openDurFactor,
         });
       }
       continue;
@@ -240,9 +245,12 @@ function generateCelloStates(
       if (posSemi < 1 || posSemi > 11) continue;
       if (constraint?.finger && constraint.finger !== finger) continue;
 
-      let cost = heightCost + stringColorCost;
-      // Neck block (4th pos = 7) and 1st pos (2) are super natural anchor positions on cello!
-      if (posSemi === 2 || posSemi === 7) cost -= 0.18;
+      // Leaving 1st position has to buy something (a saved crossing or shift): charge for height
+      const positionCost = posSemi <= 2 ? 0 : posSemi <= 4 ? (posSemi - 2) * 0.12 : 0.24 + (posSemi - 4) * 0.12;
+      let cost = heightCost + stringColorCost + positionCost;
+      // 1st position (2) and the neck block / 4th position (7) are natural anchors on cello
+      if (posSemi === 2) cost -= 0.18;
+      if (posSemi === 7) cost -= 0.1;
       // Above 4th pos (posSemi > 7), 4th finger is less favored unless user likes it
       if (posSemi >= 8 && finger === "4") {
         cost += 0.45 + weights.fourthFingerHighPenalty * 1.4;
@@ -364,7 +372,7 @@ function transitionCost(
 
   // 1. String crossing cost (adjacent 5th crossing is cheap; skipping strings is expensive)
   if (!sameString) {
-    cost += stringJump === 1 ? 0.55 + weights.warmStringBias * 0.45 : stringJump * 1.9;
+    cost += stringJump === 1 ? 0.3 + weights.warmStringBias * 0.35 : stringJump * 1.9;
   }
 
   // 2. Position shift cost (open string lets the left hand shift silently!)
@@ -494,7 +502,7 @@ export function solveCelloFingerings(
   if (notes.length === 0) return [];
 
   const layers: CelloFingeringCandidate[][] = notes.map((n) =>
-    generateCelloStates(n.midi, weights, pinnedByNoteId[n.noteId])
+    generateCelloStates(n.midi, weights, pinnedByNoteId[n.noteId], n.durationBeats)
   );
 
   const dpCost: number[][] = [];

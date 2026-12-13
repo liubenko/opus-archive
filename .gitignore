@@ -8,3 +8,6 @@ next-env.d.ts
 /dist/
 .vinext/
 .cloudflare/
+
+# catalog dry-run reports
+scripts/data/dry-run/
