@@ -16,100 +16,43 @@ export interface QuickGestureRadialHudProps {
   dy: number;
   symbol: string;
   label: string;
+  /** Ink colour of the mark that will be placed */
   accentColor: string;
+  /** Ink colour per direction, so each target previews the mark as it will look on paper */
+  directionColors?: Partial<Record<Exclude<RadialDirection, "idle">, string>>;
   fingerIndex?: number;
   maxFingers?: number;
+  /** Drag distance (px) between finger numbers; must match the gesture resolver */
+  fingerStepPx?: number;
+  /** Font used for fingering numbers on the score */
+  fontFamily?: string;
   /** Optional recognized pitch label of the snapped notehead (e.g. "E♭3", "B♮3") */
   notePitch?: string;
 }
 
-const CX = 76;
-const CY = 76;
-const R_INNER = 23;
-const R_OUTER = 64;
+/** Drag distance (px) before any gesture counts; must match the gesture resolver. */
+const DEAD_ZONE = 14;
+const SIZE = 236;
+const C = SIZE / 2;
+const CHIP_DIST = 34;
+const CHIP_R = 13;
+const STOP_R = 10.5;
+const PAPER = "#f3efe6";
+const GOLD = "#d4af6a";
+const DEFAULT_FONT = '"Times New Roman", Times, Georgia, serif';
 
-function polar(cx: number, cy: number, r: number, deg: number): [number, number] {
-  const rad = (deg * Math.PI) / 180;
-  return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
-}
-
-/**
- * Builds an annular pie-wedge SVG path between `startDeg` and `endDeg`.
- */
-function wedgePath(
-  cx: number,
-  cy: number,
-  rIn: number,
-  rOut: number,
-  startDeg: number,
-  endDeg: number
-): string {
-  const [x1, y1] = polar(cx, cy, rOut, startDeg);
-  const [x2, y2] = polar(cx, cy, rOut, endDeg);
-  const [x3, y3] = polar(cx, cy, rIn, endDeg);
-  const [x4, y4] = polar(cx, cy, rIn, startDeg);
-  const largeArc = endDeg - startDeg > 180 ? 1 : 0;
-  return [
-    `M ${x1.toFixed(2)} ${y1.toFixed(2)}`,
-    `A ${rOut} ${rOut} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-    `L ${x3.toFixed(2)} ${y3.toFixed(2)}`,
-    `A ${rIn} ${rIn} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)}`,
-    "Z",
-  ].join(" ");
-}
-
-function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
-  const [x1, y1] = polar(cx, cy, r, startDeg);
-  const [x2, y2] = polar(cx, cy, r, endDeg);
-  const largeArc = endDeg - startDeg > 180 ? 1 : 0;
-  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
-}
-
-const WEDGES: {
-  dir: Exclude<RadialDirection, "idle">;
-  startDeg: number;
-  endDeg: number;
-  midDeg: number;
-  activeFill: string;
-  activeStroke: string;
-}[] = [
-  {
-    dir: "up",
-    startDeg: -131,
-    endDeg: -49,
-    midDeg: -90,
-    activeFill: "rgba(37, 99, 235, 0.88)",
-    activeStroke: "#93c5fd",
-  },
-  {
-    dir: "right",
-    startDeg: -41,
-    endDeg: 41,
-    midDeg: 0,
-    activeFill: "rgba(180, 134, 54, 0.92)",
-    activeStroke: "#fde68a",
-  },
-  {
-    dir: "down",
-    startDeg: 49,
-    endDeg: 131,
-    midDeg: 90,
-    activeFill: "rgba(185, 28, 28, 0.90)",
-    activeStroke: "#fca5a5",
-  },
-  {
-    dir: "left",
-    startDeg: 139,
-    endDeg: 221,
-    midDeg: 180,
-    activeFill: "rgba(126, 34, 206, 0.88)",
-    activeStroke: "#d8b4fe",
-  },
-];
+type Dir = Exclude<RadialDirection, "idle">;
+const DIR_VEC: Record<Dir, [number, number]> = {
+  up: [0, -1],
+  right: [1, 0],
+  down: [0, 1],
+  left: [-1, 0],
+};
 
 /**
- * Smoked-dark-glass & warm-gold animated radial wheel for Quick Gesture.
- * Positioned in screen pixels so it stays crisp and consistently sized at every zoom level!
+ * Quick Gesture wheel: shows where each drag direction leads, drawn as the marks themselves
+ * (in the colour they will have), with finger numbers placed at the exact drag distance that
+ * selects them. The centre stays open so the notehead remains visible.
  */
 export function QuickGestureRadialHud({
   leftPct,
@@ -122,321 +65,175 @@ export function QuickGestureRadialHud({
   symbol,
   label,
   accentColor,
+  directionColors,
   fingerIndex,
-  maxFingers,
+  fingerStepPx,
+  fontFamily = DEFAULT_FONT,
   notePitch,
 }: QuickGestureRadialHudProps) {
-  // Clamp live elastic joystick tether cleanly inside the wheel radius
+  const step = fingerStepPx ?? (profile === "strings" ? 22 : 20);
+  const fingerCount = profile === "strings" ? 4 : 5;
+  // Directions whose drag distance picks a finger number (shown as a ruler instead of one chip)
+  const rulerDirs: Dir[] = profile === "strings" ? ["right"] : ["right", "left"];
+  const chipDirs: Dir[] = (["up", "right", "down", "left"] as Dir[]).filter((d) => !rulerDirs.includes(d));
+  const rulerLen = DEAD_ZONE + step * fingerCount + 4;
+
   const dist = Math.hypot(dx, dy);
-  const maxTether = 54;
-  const clampedDist = Math.min(maxTether, dist);
-  const angle = Math.atan2(dy, dx);
-  const tipX = CX + Math.cos(angle) * clampedDist;
-  const tipY = CY + Math.sin(angle) * clampedDist;
+  const tether = Math.min(rulerLen, dist);
+  const ang = Math.atan2(dy, dx);
+  const tipX = C + Math.cos(ang) * tether;
+  const tipY = C + Math.sin(ang) * tether;
 
-  function renderWedgeIcon(
-    dir: Exclude<RadialDirection, "idle">,
-    isAct: boolean
-  ) {
-    const iconColor = isAct ? "#ffffff" : "#e7e1d5";
-    const mutedAccent =
-      dir === "down"
-        ? "#f87171"
-        : dir === "up"
-          ? "#60a5fa"
-          : dir === "left"
-            ? "#c084fc"
-            : "#e3c27d";
-    const col = isAct ? "#ffffff" : mutedAccent;
+  const inkFor = (d: Dir) => directionColors?.[d] ?? accentColor;
 
+  function glyph(d: Dir, color: string) {
     if (profile === "strings") {
-      if (dir === "down") {
-        // Crisp custom vector Down-Bow (⊓)
+      if (d === "down") {
         return (
           <g>
-            <path
-              d="M -6.5 5.5 L -6.5 -5.5 L 6.5 -5.5 L 6.5 5.5"
-              fill="none"
-              stroke={col}
-              strokeWidth={2.2}
-              strokeLinecap="square"
-            />
-            <rect x={-6.5} y={-5.5} width={13} height={3.5} fill={col} />
+            <path d="M -5.5 4.5 L -5.5 -4.5 L 5.5 -4.5 L 5.5 4.5" fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="square" />
+            <rect x={-5.5} y={-4.5} width={11} height={3} fill={color} />
           </g>
         );
       }
-      if (dir === "up") {
-        // Crisp custom vector Up-Bow (∨)
+      if (d === "up") {
         return (
-          <path
-            d="M -6 -6 L 0 6.5 L 6 -6"
-            fill="none"
-            stroke={col}
-            strokeWidth={2.2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          <path d="M -5 -5 L 0 5.5 L 5 -5" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
         );
       }
-      if (dir === "right") {
-        return (
-          <text
-            textAnchor="middle"
-            dominantBaseline="central"
-            fill={col}
-            fontSize={isAct && fingerIndex ? 16 : 12.5}
-            fontWeight={800}
-            fontFamily="ui-sans-serif, system-ui, sans-serif"
-          >
-            {isAct && fingerIndex ? String(fingerIndex) : "1–4"}
-          </text>
-        );
-      }
-      // Left: Thumb position (ϙ)
       return (
-        <text
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={col}
-          fontSize={16}
-          fontWeight={800}
-          fontFamily="Georgia, serif"
-        >
+        <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={15} fontWeight={700} fontFamily={fontFamily}>
           ϙ
         </text>
       );
     }
-
-    // Piano profile icons
-    if (dir === "right") {
+    if (d === "down") {
       return (
-        <text
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={iconColor}
-          fontSize={isAct && fingerIndex ? 15 : 11.5}
-          fontWeight={800}
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
-        >
-          {isAct && fingerIndex ? `R${fingerIndex}` : "RH"}
-        </text>
-      );
-    }
-    if (dir === "left") {
-      return (
-        <text
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={iconColor}
-          fontSize={isAct && fingerIndex ? 15 : 11.5}
-          fontWeight={800}
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
-        >
-          {isAct && fingerIndex ? `L${fingerIndex}` : "LH"}
-        </text>
-      );
-    }
-    if (dir === "down") {
-      return (
-        <text
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={col}
-          fontSize={11.5}
-          fontWeight={700}
-          fontStyle="italic"
-          fontFamily="Georgia, serif"
-        >
+        <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={10.5} fontWeight={700} fontStyle="italic" fontFamily={DEFAULT_FONT}>
           Ped.
         </text>
       );
     }
     return (
-      <text
-        textAnchor="middle"
-        dominantBaseline="central"
-        fill={col}
-        fontSize={15}
-        fontWeight={700}
-      >
+      <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={13} fontWeight={700} fontFamily={DEFAULT_FONT}>
         ✳
       </text>
     );
   }
 
+  const stateLabel = active ? label : "Drag from the note";
+
   return (
     <div
-      style={{
-        left: `${leftPct}%`,
-        top: `${topPct}%`,
-      }}
+      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
       className="opus-radial-pop pointer-events-none absolute z-40 select-none"
     >
-      <div className="relative w-[152px] h-[152px]">
-        {/* Subtle smoked-glass ambient halo behind the wheel */}
-        <div
-          className="absolute inset-[10px] rounded-full"
-          style={{
-            background: "radial-gradient(circle, rgba(22,19,16,0.18) 28%, rgba(16,14,12,0.52) 100%)",
-            backdropFilter: "blur(8px)",
-            WebkitBackdropFilter: "blur(8px)",
-            boxShadow:
-              "0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(212, 175, 106, 0.25)",
-          }}
-        />
-
-        <svg
-          width={152}
-          height={152}
-          viewBox="0 0 152 152"
-          className="relative overflow-visible"
-        >
+      <div className="relative" style={{ width: SIZE, height: SIZE }}>
+        <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="overflow-visible" aria-hidden="true">
           <defs>
-            <filter id="opus-wheel-glow" x="-25%" y="-25%" width="150%" height="150%">
-              <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#000000" floodOpacity="0.4" />
+            <filter id="opus-gesture-shadow" x="-30%" y="-30%" width="160%" height="160%">
+              <feDropShadow dx="0" dy="3" stdDeviation="4" floodColor="#000000" floodOpacity="0.35" />
             </filter>
           </defs>
 
-          {/* 4 Sculpted Annular Wedges */}
-          {WEDGES.map((w) => {
-            const isAct = active && direction === w.dir;
-            const dimmed = active && !isAct;
-            const [ix, iy] = polar(CX, CY, (R_INNER + R_OUTER) / 2, w.midDeg);
+          {/* Dark backing so the targets read on any score; finger rulers extend as arms */}
+          <g filter="url(#opus-gesture-shadow)" fill="rgba(20, 18, 15, 0.86)" stroke="rgba(212, 175, 106, 0.28)" strokeWidth={1}>
+            <circle cx={C} cy={C} r={CHIP_DIST + CHIP_R + 6} />
+            {rulerDirs.map((d) => {
+              const [vx] = DIR_VEC[d];
+              const x0 = vx > 0 ? C : C - rulerLen - 8;
+              return <rect key={`arm-${d}`} x={x0} y={C - 14} width={rulerLen + 8} height={28} rx={14} />;
+            })}
+          </g>
+
+          {/* Single-mark targets (bowings, thumb, pedal) drawn on paper chips in their ink */}
+          {chipDirs.map((d) => {
+            const [vx, vy] = DIR_VEC[d];
+            const isAct = active && direction === d;
             return (
               <g
-                key={w.dir}
-                style={{
-                  transformOrigin: `${CX}px ${CY}px`,
-                  transform: isAct ? "scale(1.065)" : "scale(1)",
-                  opacity: dimmed ? 0.34 : 1,
-                  transition: "transform 115ms cubic-bezier(0.22, 1, 0.36, 1), opacity 115ms ease",
-                }}
+                key={d}
+                transform={`translate(${C + vx * CHIP_DIST}, ${C + vy * CHIP_DIST})`}
+                style={{ opacity: active && !isAct ? 0.45 : 1, transition: "opacity 100ms ease" }}
               >
-                <path
-                  d={wedgePath(CX, CY, R_INNER, R_OUTER, w.startDeg, w.endDeg)}
-                  fill={isAct ? w.activeFill : "rgba(22, 19, 16, 0.86)"}
-                  stroke={isAct ? w.activeStroke : "rgba(212, 175, 106, 0.34)"}
-                  strokeWidth={isAct ? 1.5 : 1}
-                  filter="url(#opus-wheel-glow)"
-                />
-                {isAct && (
-                  <path
-                    d={arcPath(CX, CY, R_OUTER + 3.5, w.startDeg + 4, w.endDeg - 4)}
-                    fill="none"
-                    stroke="#f3d28f"
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                  />
-                )}
-                <g transform={`translate(${ix.toFixed(1)}, ${iy.toFixed(1)})`}>
-                  {renderWedgeIcon(w.dir, isAct)}
+                <g style={{ transform: isAct ? "scale(1.18)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
+                  <circle r={CHIP_R} fill={PAPER} stroke={isAct ? GOLD : "rgba(212, 175, 106, 0.35)"} strokeWidth={isAct ? 2 : 1} />
+                  {glyph(d, inkFor(d))}
                 </g>
               </g>
             );
           })}
 
-          {/* Open Center Target Ring (keeps the snapped notehead clearly visible inside!) */}
-          <circle
-            cx={CX}
-            cy={CY}
-            r={R_INNER - 3}
-            fill="rgba(212, 175, 106, 0.1)"
-            stroke="rgba(212, 175, 106, 0.7)"
-            strokeWidth={1.25}
-          />
+          {/* Finger rulers: each number sits where the drag selects it */}
+          {rulerDirs.map((d) => {
+            const [vx] = DIR_VEC[d];
+            return Array.from({ length: fingerCount }).map((_, i) => {
+              const n = i + 1;
+              const at = DEAD_ZONE + step * (i + 0.5);
+              const isAct = active && direction === d && fingerIndex === n;
+              const dim = active && !isAct;
+              return (
+                <g
+                  key={`${d}-${n}`}
+                  transform={`translate(${C + vx * at}, ${C})`}
+                  style={{ opacity: dim ? 0.45 : 1, transition: "opacity 100ms ease" }}
+                >
+                  <g style={{ transform: isAct ? "scale(1.25)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
+                    <circle r={STOP_R} fill={PAPER} stroke={isAct ? GOLD : "rgba(212, 175, 106, 0.35)"} strokeWidth={isAct ? 2 : 1} />
+                    <text textAnchor="middle" dominantBaseline="central" fill={inkFor(d)} fontSize={12} fontWeight={700} fontFamily={fontFamily}>
+                      {n}
+                    </text>
+                  </g>
+                </g>
+              );
+            });
+          })}
+          {profile === "piano" &&
+            (["left", "right"] as Dir[]).map((d) => (
+              <text
+                key={`hand-${d}`}
+                x={C + DIR_VEC[d][0] * (rulerLen + 2)}
+                y={C - 19}
+                textAnchor="middle"
+                fill="#a8a29e"
+                fontSize={9}
+                fontWeight={600}
+                fontFamily="var(--font-inter), system-ui, sans-serif"
+              >
+                {d === "left" ? "LH" : "RH"}
+              </text>
+            ))}
 
-          {/* Elastic Joystick Tether + Glowing Drag Bead */}
+          {/* Open centre: the notehead stays visible */}
+          <circle cx={C} cy={C} r={DEAD_ZONE - 3} fill="none" stroke="rgba(212, 175, 106, 0.75)" strokeWidth={1.25} />
+
+          {/* Drag tether */}
           {dist > 4 && (
             <g>
-              <line
-                x1={CX}
-                y1={CY}
-                x2={tipX}
-                y2={tipY}
-                stroke={active ? "#f3d28f" : "rgba(212, 175, 106, 0.65)"}
-                strokeWidth={2}
-                strokeLinecap="round"
-              />
-              <circle
-                cx={tipX}
-                cy={tipY}
-                r={active ? 4.5 : 3}
-                fill={active ? "#f3d28f" : "#d4af6a"}
-                stroke="#141210"
-                strokeWidth={1.5}
-              />
+              <line x1={C} y1={C} x2={tipX} y2={tipY} stroke={active ? "#f3d28f" : "rgba(212, 175, 106, 0.6)"} strokeWidth={1.75} strokeLinecap="round" />
+              <circle cx={tipX} cy={tipY} r={active ? 4 : 3} fill={active ? "#f3d28f" : GOLD} stroke="#141210" strokeWidth={1.5} />
             </g>
           )}
-
-          {/* Subtle center dot when idle */}
-          <circle cx={CX} cy={CY} r={2.2} fill="#d4af6a" />
+          <circle cx={C} cy={C} r={2} fill={GOLD} />
         </svg>
 
-        {/* Floating Action Label Pill cleanly above the wheel */}
+        {/* Result label under the wheel, clear of the staff above the note where marks go */}
         <div
-          className="absolute left-1/2 -top-7 -translate-x-1/2 whitespace-nowrap px-2.5 py-1 rounded-full text-[10.5px] font-semibold tracking-wide flex items-center gap-1.5 shadow-lg border"
+          className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1.5 shadow-lg border"
           style={{
-            backgroundColor: "rgba(20, 18, 15, 0.92)",
-            borderColor: active ? "rgba(212, 175, 106, 0.65)" : "rgba(212, 175, 106, 0.25)",
-            color: active ? "#f7f3ea" : "#b8afa2",
-            backdropFilter: "blur(8px)",
+            top: C + CHIP_DIST + CHIP_R + 12,
+            backgroundColor: "rgba(20, 18, 15, 0.94)",
+            borderColor: active ? "rgba(212, 175, 106, 0.6)" : "rgba(212, 175, 106, 0.22)",
+            color: active ? "#f7f3ea" : "#a8a29e",
           }}
         >
           {notePitch && (
-            <span className="font-mono text-[10.5px] font-extrabold text-[#e3c27d] pr-1.5 border-r border-stone-700/80">
-              {notePitch}
-            </span>
+            <span className="tabular-nums font-semibold text-[#e3c27d] pr-1.5 border-r border-stone-700/80">{notePitch}</span>
           )}
-          {active && (
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: accentColor }}
-            />
-          )}
-          <span>{active ? label : profile === "strings" ? "Drag to mark" : "Drag for finger / ped"}</span>
-          {active && symbol && (
-            <span className="font-mono text-[#e3c27d] font-bold">{symbol}</span>
-          )}
+          {active && <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-white/40" style={{ backgroundColor: accentColor }} />}
+          <span>{stateLabel}</span>
+          {active && symbol && !/^\d$/.test(symbol) && <span className="font-semibold text-[#e3c27d]">{symbol}</span>}
         </div>
-
-        {/* Gliding Tactile Finger Stepper Rail (1–4 Strings / 1–5 Piano) */}
-        {active && fingerIndex && maxFingers && (
-          <div
-            className="opus-rail-slide absolute top-1/2 px-1 py-1 rounded-xl flex items-center shadow-2xl border"
-            style={{
-              left: direction === "left" ? undefined : "calc(100% + 6px)",
-              right: direction === "left" ? "calc(100% + 6px)" : undefined,
-              backgroundColor: "rgba(20, 18, 15, 0.94)",
-              borderColor: "rgba(212, 175, 106, 0.55)",
-              backdropFilter: "blur(10px)",
-            }}
-          >
-            <div className="relative flex items-center">
-              {/* Smoothly gliding gold highlight pill */}
-              <div
-                className="absolute top-0 left-0 w-7 h-7 rounded-lg shadow-sm"
-                style={{
-                  background: "linear-gradient(135deg, #e3c27d 0%, #b88c3e 100%)",
-                  transform: `translateX(${(fingerIndex - 1) * 28}px)`,
-                  transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)",
-                }}
-              />
-              {Array.from({ length: maxFingers }).map((_, idx) => {
-                const num = idx + 1;
-                const isSel = num === fingerIndex;
-                return (
-                  <div
-                    key={num}
-                    className="relative z-10 w-7 h-7 flex items-center justify-center font-mono text-xs font-extrabold transition-colors duration-100"
-                    style={{ color: isSel ? "#171411" : "#a8a29e" }}
-                  >
-                    {num}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

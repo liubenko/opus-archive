@@ -105,6 +105,16 @@ import {
   PlacementRipple,
   QuickGestureRadialHud,
 } from "@/components/QuickGestureRadialHud";
+import {
+  DEFAULT_MARK_STYLE,
+  DYNAMIC_FONT_FAMILY,
+  displayMarkColor,
+  loadMarkStyle,
+  markFontFamily,
+  newMarkColor,
+  saveMarkStyle,
+  type MarkStyle,
+} from "@/lib/score-mark-style";
 
 // Minimal pdfjs-dist runtime types so pdfjs-dist is only dynamically imported client-side
 interface PdfViewport {
@@ -180,6 +190,16 @@ interface GestureResolution {
   placement: "above_bow" | "above_finger" | "below_staff";
   fingerIndex?: number;
   maxFingers?: number;
+}
+
+/** Free a loaded PDF. Never throws: a failed cleanup must not block opening the next PDF. */
+async function releasePdfDoc(doc: PdfDocumentProxy | null): Promise<void> {
+  if (!doc || typeof doc.destroy !== "function") return;
+  try {
+    await doc.destroy();
+  } catch {
+    /* already released */
+  }
 }
 
 function resolvePdfGesture(
@@ -424,6 +444,31 @@ export function ScorePdfPreviewModal({
   const [workLandmarks, setWorkLandmarks] = useState<WorkLandmark[]>([]);
   const [scoreFileLandmarks, setScoreFileLandmarks] = useState<ScoreFileLandmark[]>([]);
   const [autoFollowScore, setAutoFollowScore] = useState(true);
+
+  // Rehearsal-mark row: fade whichever edge has chips scrolled out of view
+  const landmarkStripRef = useRef<HTMLDivElement | null>(null);
+  const [landmarkStripEdges, setLandmarkStripEdges] = useState({ left: false, right: false });
+  const updateLandmarkStripFade = useCallback(() => {
+    const el = landmarkStripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setLandmarkStripEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  const landmarkStripMask =
+    landmarkStripEdges.left || landmarkStripEdges.right
+      ? `linear-gradient(to right, ${landmarkStripEdges.left ? "transparent, black 28px" : "black"}, ${
+          landmarkStripEdges.right ? "black calc(100% - 36px), transparent" : "black"
+        })`
+      : undefined;
+  useEffect(() => {
+    updateLandmarkStripFade();
+    const el = landmarkStripRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateLandmarkStripFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [workLandmarks, pdfDoc, updateLandmarkStripFade]);
   const [stampingLandmarkId, setStampingLandmarkId] = useState<number | null>(null);
   const [showStampMenu, setShowStampMenu] = useState(false);
   const [newStampMark, setNewStampMark] = useState("");
@@ -439,6 +484,16 @@ export function ScorePdfPreviewModal({
   const [stringSpanLabel, setStringSpanLabel] = useState("sul D");
   const [snapToNote, setSnapToNote] = useState(true);
   const [inkColor, setInkColor] = useState("#b91c1c");
+  // Personal colours & fonts for marks (saved per browser; display-only for shared layers)
+  const [markStyle, setMarkStyleState] = useState<MarkStyle>(DEFAULT_MARK_STYLE);
+  useEffect(() => {
+    setMarkStyleState(loadMarkStyle());
+  }, []);
+  const setMarkStyle = useCallback((next: MarkStyle) => {
+    setMarkStyleState(next);
+    saveMarkStyle(next);
+  }, []);
+  const markFont = markFontFamily(markStyle);
   const [activeEditLayerId, setActiveEditLayerId] = useState<number | "scratch">("scratch");
   const [scratchPages, setScratchPages] = useState<Record<number, PageDataBucket>>({});
   const [dirtyPages, setDirtyPages] = useState<Set<string>>(new Set());
@@ -1659,7 +1714,7 @@ export function ScorePdfPreviewModal({
 
       try {
         if (pdfDocRef.current) {
-          await pdfDocRef.current.destroy().catch(() => {});
+          await releasePdfDoc(pdfDocRef.current);
           pdfDocRef.current = null;
         }
 
@@ -1805,7 +1860,7 @@ export function ScorePdfPreviewModal({
   useEffect(() => {
     return () => {
       if (pdfDocRef.current) {
-        pdfDocRef.current.destroy().catch(() => {});
+        void releasePdfDoc(pdfDocRef.current);
       }
     };
   }, []);
@@ -2269,7 +2324,7 @@ export function ScorePdfPreviewModal({
           x: pos.x,
           y: pos.y,
           text: sug.finger,
-          color: "#1d4ed8",
+          color: newMarkColor("fingering", markStyle, inkColor),
           scale: 1,
         },
         note,
@@ -2287,7 +2342,9 @@ export function ScorePdfPreviewModal({
       }, 360);
       setHoveredGhostId(null);
     },
-    [computeSnappedPlacement, upsertNoteMark]
+    [
+      markStyle,
+      inkColor,computeSnappedPlacement, upsertNoteMark]
   );
 
   const handleAcceptAllSuggestions = useCallback(() => {
@@ -2303,7 +2360,7 @@ export function ScorePdfPreviewModal({
           x: item.x,
           y: item.y,
           text: item.suggestion.finger,
-          color: "#1d4ed8",
+          color: newMarkColor("fingering", markStyle, inkColor),
           scale: 1,
         },
         item.note,
@@ -2314,6 +2371,8 @@ export function ScorePdfPreviewModal({
     handleClearSuggestions();
     setStatusToast(`Accepted ${count} cello fingering suggestion${count === 1 ? "" : "s"} on p.${canonicalPage}.`);
   }, [
+    markStyle,
+    inkColor,
     activeGhostSuggestions,
     pushHistorySnapshot,
     upsertNoteMark,
@@ -2546,7 +2605,7 @@ export function ScorePdfPreviewModal({
             type: nextBow,
             x: pos.x,
             y: pos.y,
-            color: nextBow === "down_bow" ? "#b91c1c" : "#1d4ed8",
+            color: newMarkColor(nextBow, markStyle, inkColor),
             scale: 1,
           },
           snapped,
@@ -2580,7 +2639,7 @@ export function ScorePdfPreviewModal({
           x: accX,
           y: snapped.y,
           text: activeStamp.symbol,
-          color: activeStamp.defaultColor || inkColor,
+          color: newMarkColor(activeStamp.type, markStyle, inkColor),
           scale: 1,
         };
         mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
@@ -2595,7 +2654,7 @@ export function ScorePdfPreviewModal({
         x: pos.x,
         y: pos.y,
         text: activeStamp.symbol,
-        color: activeStamp.defaultColor || inkColor,
+        color: newMarkColor(activeStamp.type, markStyle, inkColor),
         scale: 1,
       };
       mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
@@ -2880,7 +2939,7 @@ export function ScorePdfPreviewModal({
             type: bowToPlace,
             x: pos.x,
             y: pos.y,
-            color: bowToPlace === "down_bow" ? "#b91c1c" : "#1d4ed8",
+            color: newMarkColor(bowToPlace, markStyle, inkColor),
             scale: 1,
           },
           near,
@@ -3084,7 +3143,7 @@ export function ScorePdfPreviewModal({
             res.markType === "down_bow" || res.markType === "up_bow"
               ? undefined
               : res.symbol,
-          color: res.color,
+          color: newMarkColor(res.markType, markStyle, inkColor),
           scale: 1,
         };
         upsertNoteMark(mark, gestureDrag.snappedNote, res.placement);
@@ -3093,7 +3152,7 @@ export function ScorePdfPreviewModal({
           id: rippleId,
           leftPct: pos.x * 100,
           topPct: pos.y * 100,
-          color: res.color,
+          color: newMarkColor(res.markType, markStyle, inkColor),
         });
         window.setTimeout(() => {
           setDropRipple((prev) => (prev?.id === rippleId ? null : prev));
@@ -3118,7 +3177,7 @@ export function ScorePdfPreviewModal({
           anchorOffset: draftSlur.anchorOffset,
           curveHeight: -Math.min(0.036, Math.max(0.014, dist * 0.24)),
           curveShift: 0,
-          color: inkColor,
+          color: newMarkColor("slur", markStyle, inkColor),
         };
         mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
         setSelectedMarkIds(new Set([newId]));
@@ -3156,12 +3215,7 @@ export function ScorePdfPreviewModal({
           x2,
           y2,
           text: draftSpanner.text,
-          color:
-            draftSpanner.type === "cut_box"
-              ? "#b91c1c"
-              : draftSpanner.type === "string_span"
-                ? "#1d4ed8"
-                : inkColor,
+          color: newMarkColor(draftSpanner.type, markStyle, inkColor),
           scale: 1,
         };
         mutateActivePage((b) => ({ ...b, marks: [...b.marks, mark] }));
@@ -3361,7 +3415,7 @@ export function ScorePdfPreviewModal({
     const px = mx * W;
     const py = my * H;
     const s = (mark.scale ?? 1) * markScale;
-    const color = mark.color || fallbackColor;
+    const color = displayMarkColor(mark.type, mark.color || fallbackColor, markStyle);
     const isEditableLayer = layerKey === activeEditLayerId;
     const isErasable = tool === "eraser" && isEditableLayer;
     const isSelectable = (tool === "select" || tool === "slur") && isEditableLayer;
@@ -3563,7 +3617,7 @@ export function ScorePdfPreviewModal({
             fontWeight={700}
             fontStyle="italic"
             dominantBaseline="central"
-            fontFamily="Georgia, serif"
+            fontFamily={markFont}
             style={{ paintOrder: "stroke", stroke: "#ffffff", strokeWidth: 3 }}
           >
             {label}
@@ -3768,7 +3822,7 @@ export function ScorePdfPreviewModal({
             fontWeight={800}
             textAnchor="middle"
             dominantBaseline="central"
-            fontFamily="ui-sans-serif, system-ui, sans-serif"
+            fontFamily={markFont}
           >
             {label}
           </text>
@@ -3813,7 +3867,7 @@ export function ScorePdfPreviewModal({
           fontWeight={700}
           textAnchor="middle"
           dominantBaseline="central"
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
+          fontFamily={markFont}
           style={{
             ...commonProps.style,
             paintOrder: "stroke",
@@ -3840,7 +3894,7 @@ export function ScorePdfPreviewModal({
           fontStyle="italic"
           textAnchor="middle"
           dominantBaseline="central"
-          fontFamily="Georgia, Cambria, serif"
+          fontFamily={DYNAMIC_FONT_FAMILY}
           style={{
             ...commonProps.style,
             paintOrder: "stroke",
@@ -3903,7 +3957,7 @@ export function ScorePdfPreviewModal({
             fontSize={10.5 * s}
             fontWeight={500}
             dominantBaseline="central"
-            fontFamily="ui-sans-serif, system-ui, sans-serif"
+            fontFamily={markFont}
           >
             {label}
           </text>
@@ -3923,11 +3977,7 @@ export function ScorePdfPreviewModal({
         fontStyle={mark.type === "string" || mark.type === "pizz" || mark.type === "arco" ? "italic" : "normal"}
         textAnchor="middle"
         dominantBaseline="central"
-        fontFamily={
-          mark.type === "string" || mark.type === "pizz" || mark.type === "arco"
-            ? "Georgia, serif"
-            : "ui-sans-serif, system-ui, sans-serif"
-        }
+        fontFamily={markFont}
         style={{
           ...commonProps.style,
           paintOrder: "stroke",
@@ -4209,6 +4259,8 @@ export function ScorePdfPreviewModal({
           detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
           inkColor={inkColor}
           onChangeInkColor={setInkColor}
+          markStyle={markStyle}
+          onChangeMarkStyle={setMarkStyle}
           canUndo={undoStack.length > 0}
           canRedo={redoStack.length > 0}
           onUndo={handleUndo}
@@ -4281,7 +4333,22 @@ export function ScorePdfPreviewModal({
             <span>Auto-Turn {autoFollowScore ? "ON" : "OFF"}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
+          <div
+            ref={landmarkStripRef}
+            onScroll={updateLandmarkStripFade}
+            onWheel={(e) => {
+              // Mouse wheels scroll vertically; turn that into sideways scrolling for this row
+              const el = e.currentTarget;
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+                el.scrollLeft += e.deltaY;
+              }
+            }}
+            style={{
+              maskImage: landmarkStripMask,
+              WebkitMaskImage: landmarkStripMask,
+            }}
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5"
+          >
             {workLandmarks.length === 0 ? (
               <span className="text-stone-500 text-[11px] whitespace-nowrap">
                 No rehearsal letters or sections yet — stamp one to link this score with the player.
@@ -4549,90 +4616,26 @@ export function ScorePdfPreviewModal({
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         {showSidebar ? (
           <aside className="w-72 sm:w-80 shrink-0 bg-[#151310] border-r border-stone-800 overflow-y-auto p-4 space-y-5">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#d4af6a]" />
-                  Overlay Alignment
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSidebar(false)}
-                  title="Hide panel (L)"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-stone-400 hover:text-stone-100 hover:bg-stone-800 transition-colors cursor-pointer"
-                >
-                  <PanelLeftClose className="w-3.5 h-3.5" />
-                  <span>Hide</span>
-                </button>
-              </div>
-
-              <div className="rounded-xl bg-stone-900/80 border border-stone-800 p-3 space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-stone-200 font-medium">Page Offset</div>
-                    <div className="text-[10px] text-stone-400">
-                      PDF p.{currentPage} → Layer p.{canonicalPage}
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setPageOffset((o) => o - 1)}
-                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
-                    >
-                      −
-                    </button>
-                    <span className="w-8 text-center font-mono text-[#e3c27d]">
-                      {pageOffset >= 0 ? `+${pageOffset}` : pageOffset}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPageOffset((o) => o + 1)}
-                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-[11px] text-stone-400">
-                    <span>Mark Size</span>
-                    <span className="font-mono">{Math.round(markScale * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.65}
-                    max={1.7}
-                    step={0.05}
-                    value={markScale}
-                    onChange={(e) => setMarkScale(Number(e.target.value))}
-                    className="w-full accent-[#d4af6a]"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-[11px] text-stone-400">
-                    <span>Overlay Opacity</span>
-                    <span className="font-mono">{Math.round(overlayOpacity * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1}
-                    step={0.05}
-                    value={overlayOpacity}
-                    onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                    className="w-full accent-[#d4af6a]"
-                  />
-                </label>
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#f3efe6] flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[#d4af6a]" aria-hidden="true" />
+                Layers
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSidebar(false)}
+                title="Hide panel (L)"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-stone-400 hover:text-stone-100 hover:bg-stone-800 transition-colors cursor-pointer"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5" />
+                <span>Hide</span>
+              </button>
             </div>
 
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                  Matching Layers ({matchingLayers.length})
+                  Matching this edition ({matchingLayers.length})
                 </span>
                 {loadingLayers && <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-400" />}
               </div>
@@ -4841,12 +4844,91 @@ export function ScorePdfPreviewModal({
               )}
             </div>
 
-            {pdfFile && fileSha256 && (
-              <div className="rounded-xl bg-stone-900/70 border border-stone-800 p-3 space-y-2 text-[11px]">
-                <div className="font-semibold text-stone-200 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#d4af6a]" />
-                  PDF Fingerprint
+            {/* Secondary settings: alignment & display, PDF fingerprint (collapsed by default) */}
+            <div className="pt-1 border-t border-stone-800/80 space-y-1">
+              <details className="group" open={pageOffset !== 0 ? true : undefined}>
+                <summary className="flex items-center justify-between gap-2 py-2 text-xs text-stone-300 hover:text-stone-100 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-stone-500" aria-hidden="true" />
+                    Alignment & display
+                  </span>
+                  <span className="flex items-center gap-1.5 text-[11px] text-stone-500 tabular-nums">
+                    {pageOffset !== 0 && <span className="text-[#e3c27d]">Offset {pageOffset > 0 ? `+${pageOffset}` : pageOffset}</span>}
+                    <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+                  </span>
+                </summary>
+                <div className="rounded-xl bg-stone-900/80 border border-stone-800 p-3 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-stone-200 font-medium">Page offset</div>
+                    <div className="text-[10px] text-stone-400">
+                      PDF p.{currentPage} → Layer p.{canonicalPage}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPageOffset((o) => o - 1)}
+                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <span className="w-8 text-center font-mono text-[#e3c27d]">
+                      {pageOffset >= 0 ? `+${pageOffset}` : pageOffset}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPageOffset((o) => o + 1)}
+                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-stone-400">
+                    <span>Mark size</span>
+                    <span className="font-mono">{Math.round(markScale * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.65}
+                    max={1.7}
+                    step={0.05}
+                    value={markScale}
+                    onChange={(e) => setMarkScale(Number(e.target.value))}
+                    className="w-full accent-[#d4af6a]"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-stone-400">
+                    <span>Overlay opacity</span>
+                    <span className="font-mono">{Math.round(overlayOpacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1}
+                    step={0.05}
+                    value={overlayOpacity}
+                    onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                    className="w-full accent-[#d4af6a]"
+                  />
+                </label>
+              </div>
+              </details>
+              {pdfFile && fileSha256 && (
+                <details className="group">
+                  <summary className="flex items-center justify-between gap-2 py-2 text-xs text-stone-300 hover:text-stone-100 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-stone-500" aria-hidden="true" />
+                      PDF fingerprint
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-stone-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+                  </summary>
+                  <div className="rounded-xl bg-stone-900/70 border border-stone-800 p-3 space-y-2 text-[11px]">
                 <div className="font-mono text-[10px] text-stone-400 break-all">
                   SHA-256: {fileSha256.slice(0, 24)}…
                 </div>
@@ -4864,8 +4946,10 @@ export function ScorePdfPreviewModal({
                     Save Fingerprint to Opus Registry
                   </button>
                 )}
-              </div>
-            )}
+                  </div>
+                </details>
+              )}
+            </div>
             {isAdmin && (
               <div className="rounded-xl bg-amber-950/25 border border-amber-800/50 p-3 space-y-2.5 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
@@ -5274,7 +5358,7 @@ export function ScorePdfPreviewModal({
                                 fontWeight={800}
                                 textAnchor="middle"
                                 dominantBaseline="central"
-                                fontFamily="ui-sans-serif, system-ui, sans-serif"
+                                fontFamily={markFont}
                                 style={{
                                   paintOrder: "stroke",
                                   stroke: "#ffffff",
@@ -5415,12 +5499,7 @@ export function ScorePdfPreviewModal({
                           x2: draftSpanner.x2,
                           y2: draftSpanner.y2,
                           text: draftSpanner.text,
-                          color:
-                            draftSpanner.type === "cut_box"
-                              ? "#b91c1c"
-                              : draftSpanner.type === "string_span"
-                                ? "#1d4ed8"
-                                : inkColor,
+                          color: newMarkColor(draftSpanner.type, markStyle, inkColor),
                         },
                         inkColor,
                         "scratch"
@@ -5463,10 +5542,10 @@ export function ScorePdfPreviewModal({
                                   gp.markType === "down_bow" || gp.markType === "up_bow"
                                     ? undefined
                                     : gp.symbol,
-                                color: gp.color,
+                                color: newMarkColor(gp.markType, markStyle, inkColor),
                                 scale: 1,
                               },
-                              gp.color,
+                              newMarkColor(gp.markType, markStyle, inkColor),
                               "scratch"
                             )}
                           </g>
@@ -5781,7 +5860,24 @@ export function ScorePdfPreviewModal({
                         dy={dy}
                         symbol={gp.symbol}
                         label={gp.label}
-                        accentColor={gp.color}
+                        accentColor={newMarkColor(gp.markType, markStyle, inkColor)}
+                        directionColors={
+                          gestureProfile === "strings"
+                            ? {
+                                down: newMarkColor("down_bow", markStyle, inkColor),
+                                up: newMarkColor("up_bow", markStyle, inkColor),
+                                right: newMarkColor("fingering", markStyle, inkColor),
+                                left: newMarkColor("thumb", markStyle, inkColor),
+                              }
+                            : {
+                                down: newMarkColor("text", markStyle, inkColor),
+                                up: newMarkColor("text", markStyle, inkColor),
+                                right: newMarkColor("fingering", markStyle, inkColor),
+                                left: newMarkColor("fingering", markStyle, inkColor),
+                              }
+                        }
+                        fingerStepPx={gestureProfile === "strings" ? 22 : 20}
+                        fontFamily={markFont}
                         fingerIndex={gp.fingerIndex}
                         maxFingers={gp.maxFingers}
                         notePitch={gesturePitch}

@@ -106,6 +106,13 @@ body {
   animation: opus-radial-pop 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .opus-radial-pop {
+    animation: none;
+    transform: translate(-50%, -50%);
+  }
+}
+
 .opus-rail-slide {
   animation: opus-rail-slide 130ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
