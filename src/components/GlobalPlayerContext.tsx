@@ -90,6 +90,11 @@ interface GlobalPlayerContextValue {
     recordingLandmarkTimes?: Record<number, number>
   ) => void;
   closePlayer: () => void;
+  /**
+   * Playback position with sub-second precision: the last time YouTube reported,
+   * advanced by the wall clock while playing. For playheads that move within a second.
+   */
+  getPlaybackTime: () => number;
   initialStartSeconds: number;
   initialAutoPlay: boolean;
   /**
@@ -139,6 +144,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
 
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const currentTimeRef = useRef<number>(0);
+  const currentTimeStampRef = useRef<number>(0);
   const trackRef = useRef<GlobalPlayerTrack | null>(null);
   const isPlayingRef = useRef<boolean>(false);
   const reportedDurationRef = useRef<number>(0);
@@ -269,6 +275,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
           }
           if (typeof data.info.currentTime === "number") {
             currentTimeRef.current = data.info.currentTime;
+            currentTimeStampRef.current = performance.now();
             setCurrentTimeSeconds(Math.floor(data.info.currentTime));
           }
           if (
@@ -363,6 +370,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
     (seconds: number, autoPlay = true) => {
       const target = Math.max(0, Math.floor(seconds));
       currentTimeRef.current = target;
+      currentTimeStampRef.current = performance.now();
       setCurrentTimeSeconds(target);
       sendYtCommand("seekTo", [target, true]);
       if (autoPlay) {
@@ -406,6 +414,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
       setInitialStartSeconds(startSec);
       setInitialAutoPlay(auto);
       currentTimeRef.current = startSec;
+      currentTimeStampRef.current = performance.now();
       setCurrentTimeSeconds(startSec);
       setTrack(nextTrack);
       setIsPlaying(nextTrack.platform === "youtube" && auto);
@@ -605,6 +614,14 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const getPlaybackTime = useCallback(() => {
+    const base = currentTimeRef.current;
+    if (!isPlayingRef.current || !currentTimeStampRef.current) return base;
+    const elapsed = (performance.now() - currentTimeStampRef.current) / 1000;
+    // YouTube reports several times a second; never run far ahead of it
+    return base + Math.min(Math.max(0, elapsed), 1.5);
+  }, []);
+
   return (
     <GlobalPlayerContext.Provider
       value={{
@@ -631,6 +648,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
         addQuickLandmark,
         syncTrackLandmarks,
         closePlayer,
+        getPlaybackTime,
         initialStartSeconds,
         initialAutoPlay,
       }}

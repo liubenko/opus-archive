@@ -36,6 +36,11 @@ import {
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
+import {
+  BarMapControl,
+  BarMapPageOverlay,
+  useScorePdfBarMap,
+} from "@/components/ScorePdfBarMap";
 import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import type {
   Json,
@@ -703,6 +708,25 @@ export function ScorePdfPreviewModal({
   }, [scoreFileLandmarks]);
 
   const canonicalPage = Math.max(1, currentPage + pageOffset);
+
+  const showBarMapToast = useCallback((message: string) => setStatusToast(message), []);
+  const barMap = useScorePdfBarMap({
+    workId,
+    scoreFileId: activeScoreFileId,
+    partName:
+      targetPartContext?.partName ??
+      scoreFiles.find((f) => f.id === activeScoreFileId)?.part_name ??
+      null,
+    isAdmin,
+    userId,
+    pdfDoc,
+    numPages,
+    currentPage,
+    pageOffset,
+    autoFollow: autoFollowScore,
+    setCurrentPage,
+    toast: showBarMapToast,
+  });
 
   // Auto-turn PDF page when the persistent YouTube player crosses a stamped landmark
   useEffect(() => {
@@ -4395,6 +4419,8 @@ export function ScorePdfPreviewModal({
             )}
           </div>
 
+          <BarMapControl state={barMap} />
+
           {/* Stamp Rehearsal Mark Menu */}
           <div className="relative shrink-0">
             <button
@@ -5596,6 +5622,8 @@ export function ScorePdfPreviewModal({
                       })}
                     </div>
                   )}
+
+                  <BarMapPageOverlay state={barMap} canonicalPage={canonicalPage} />
 
                   {/* Click-to-Place Capture Overlay when Stamping a Rehearsal Letter */}
                   {stampingLandmarkId !== null && (
