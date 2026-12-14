@@ -117,8 +117,20 @@ export async function POST(request: Request) {
   }
   if (workId) {
     queries.push(
-      client.from("score_files").select("*").eq("work_id", workId).limit(120)
+      client.from("score_files").select("*").eq("work_id", workId).order("id").limit(120)
     );
+    // Big works have more files than the limit above; always include the ones
+    // that carry page fingerprints so a renamed PDF can still match by its pages
+    if (pageFingerprints.length > 0) {
+      queries.push(
+        client
+          .from("score_files")
+          .select("*")
+          .eq("work_id", workId)
+          .neq("page_fingerprints", "[]")
+          .limit(200)
+      );
+    }
   } else if (pageFingerprints.length > 0) {
     // Global fingerprint fallback: fetch fingerprinted score_files (bounded)
     let fpQuery = client
