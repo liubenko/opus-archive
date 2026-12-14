@@ -765,7 +765,17 @@ export interface MatchCandidateInput {
 }
 
 export function stripImslpFilenamePrefix(name: string): string {
-  return name.trim().replace(/^IMSLP\d+-/i, "").toLowerCase();
+  return normalizeDownloadedFilename(name).replace(/^IMSLP\d+-/i, "").toLowerCase();
+}
+
+/**
+ * Undoes the renaming browsers and operating systems do when a file is saved
+ * twice: "…a (3).pdf", "…a-2.pdf" is left alone (IMSLP uses hyphens), "…a copy.pdf".
+ */
+export function normalizeDownloadedFilename(name: string): string {
+  return name
+    .trim()
+    .replace(/(?:\s\(\d{1,3}\)|\s+copy(?:\s\d{1,3})?)+(?=\.[a-z0-9]{2,5}$)/i, "");
 }
 
 /**

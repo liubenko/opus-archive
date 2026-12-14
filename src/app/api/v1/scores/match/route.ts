@@ -6,6 +6,7 @@ import {
   createUserScopedSupabase,
 } from "@/lib/api";
 import {
+  normalizeDownloadedFilename,
   normalizePageFingerprints,
   rankScoreFileMatches,
   stripImslpFilenamePrefix,
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
       : null;
   const imslpFilename =
     typeof body.imslp_filename === "string" && body.imslp_filename.trim()
-      ? body.imslp_filename.trim()
+      ? normalizeDownloadedFilename(body.imslp_filename)
       : null;
   const fileSha256 =
     typeof body.file_sha256 === "string" && body.file_sha256.trim()
