@@ -474,14 +474,16 @@ body {
 .opus-range:focus-visible { outline: none; }
 .opus-range:focus-visible::-webkit-slider-runnable-track { box-shadow: 0 0 0 3px rgba(212, 175, 106, 0.25); }
 
-/* PDF bar map: the bar sounding in the recording */
-.opus-bar-active {
-  background: rgba(212, 175, 106, 0.16);
-  box-shadow: inset 0 0 0 1.5px rgba(212, 175, 106, 0.85);
-  transition: background-color 120ms ease-out;
+/* PDF bar map: the bar sounding in the recording settles in softly */
+@keyframes opus-bar-mark-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.opus-bar-mark {
+  animation: opus-bar-mark-in 160ms ease-out both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .opus-bar-active {
-    transition: none;
+  .opus-bar-mark {
+    animation: none;
   }
 }

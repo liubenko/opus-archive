@@ -39,6 +39,7 @@ import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import {
   BarMapControl,
   BarMapPageOverlay,
+  BarMapSyncDock,
   useScorePdfBarMap,
 } from "@/components/ScorePdfBarMap";
 import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
@@ -4637,6 +4638,8 @@ export function ScorePdfPreviewModal({
           </button>
         </div>
       )}
+
+      <BarMapSyncDock state={barMap} />
 
       {/* Main Split Workspace */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">

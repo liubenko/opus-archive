@@ -13,6 +13,14 @@ export interface BarMeasure {
   n: string;
   /** Length in quarter notes (written content for pickups and partial bars) */
   beats: number;
+  /** A repeat starts at this bar (‖:) */
+  rs?: boolean;
+  /** A repeat ends after this bar (:‖); the value is how many times the section is played */
+  re?: number;
+  /** Volta bracket: the passes this bar is played on (e.g. [1] for a first ending) */
+  e?: number[];
+  /** Extra beats held here (fermata, general pause, cadenza): only used where no taps exist */
+  hold?: number;
 }
 
 export interface BarBox {
@@ -29,7 +37,14 @@ export interface BarBox {
 export interface BarSyncPoint {
   /** Measure number (BarMeasure.n) whose downbeat was tapped */
   m: string;
+  /** Which time through a repeat (1 = first time; missing means 1) */
+  k?: number;
   sec: number;
+}
+
+export interface RecordingSyncSettings {
+  /** Repeats the performers leave out, by the measure number of their :‖ bar */
+  skipRepeats?: string[];
 }
 
 export interface ScoreBarMapRow {
@@ -46,6 +61,7 @@ export interface RecordingBarSyncRow {
   recording_id: number;
   movement_number: number;
   points: BarSyncPoint[];
+  settings?: RecordingSyncSettings | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,8 +122,38 @@ export function measuresFromMusicXml(
   let divisions = 1;
   const measures: BarMeasure[] = [];
   let ordinal = 0;
+  let openEnding: number[] | null = null;
   for (const m of elementChildren(partEl, "measure")) {
     ordinal++;
+    // Repeat signs and volta brackets live on <barline> elements
+    let rs = false;
+    let re: number | undefined;
+    let ending: number[] | null = openEnding;
+    let closeEnding = false;
+    let held = false;
+    for (const bl of elementChildren(m, "barline")) {
+      const rep = elementChildren(bl, "repeat")[0];
+      if (rep?.getAttribute("direction") === "forward") rs = true;
+      if (rep?.getAttribute("direction") === "backward") {
+        re = Math.max(2, Number(rep.getAttribute("times")) || 2);
+      }
+      const end = elementChildren(bl, "ending")[0];
+      if (end) {
+        const type = end.getAttribute("type");
+        const nums = (end.getAttribute("number") ?? "")
+          .split(/[^0-9]+/)
+          .map(Number)
+          .filter((v) => v > 0);
+        if (type === "start" && nums.length) {
+          ending = nums;
+          openEnding = nums;
+        } else if (type === "stop" || type === "discontinue") {
+          closeEnding = true;
+        }
+      }
+      if (elementChildren(bl, "fermata").length) held = true;
+    }
+    if (!held && m.getElementsByTagName("fermata").length) held = true;
     for (const attrs of elementChildren(m, "attributes")) {
       const d = Number(elementChildren(attrs, "divisions")[0]?.textContent);
       if (d > 0) divisions = d;
@@ -139,10 +185,16 @@ export function measuresFromMusicXml(
       longest = Math.max(longest, cursor);
     }
     const beats = Math.round((longest / divisions) * 1000) / 1000;
-    measures.push({
+    const measure: BarMeasure = {
       n: (m.getAttribute("number") ?? String(ordinal)).trim() || String(ordinal),
       beats: beats > 0 ? beats : 1,
-    });
+    };
+    if (rs) measure.rs = true;
+    if (re) measure.re = re;
+    if (ending) measure.e = ending;
+    if (held) measure.hold = 2;
+    measures.push(measure);
+    if (closeEnding) openEnding = null;
   }
   if (!measures.length) throw new Error("That part has no measures.");
   return {
@@ -443,127 +495,279 @@ function round(v: number) {
 }
 
 // ---------------------------------------------------------------------------
-// Recording time ↔ bar
+// Performed order (repeats and endings)
 
-export interface BarTimeline {
-  /** Anchors in time order: measure index and its start time */
-  anchors: { index: number; sec: number }[];
-  /** Cumulative quarter-note start of each measure, plus the end */
-  beatStarts: number[];
-  synced: boolean;
+export interface PlayStep {
+  /** Index into the measure list */
+  i: number;
+  /** Which time through (1, 2, …) */
+  k: number;
+}
+
+export interface RepeatSection {
+  /** Measure number of the :‖ bar, the key used to skip it */
+  key: string;
+  from: string;
+  to: string;
+  times: number;
+}
+
+/** The repeats of a movement, for listing and skipping per recording. */
+export function repeatSections(measures: BarMeasure[]): RepeatSection[] {
+  const out: RepeatSection[] = [];
+  let start = 0;
+  measures.forEach((m, i) => {
+    if (m.rs) start = i;
+    if (m.re) {
+      out.push({ key: m.n, from: measures[start]?.n ?? m.n, to: m.n, times: m.re });
+      start = i + 1;
+    }
+  });
+  return out;
 }
 
 /**
- * Builds the time map for a movement. Tapped points come first; with none,
- * the movement's start and end in the recording are spread over the bars by
- * their written length (an estimate). A point whose bar is earlier than the
- * previous point's is a repeat: playback jumps back there.
+ * The order bars are played in: repeats taken (unless listed in `skip`),
+ * first and second endings chosen per pass. A skipped repeat plays straight
+ * through to its last ending.
+ */
+export function playOrder(measures: BarMeasure[], skip?: Iterable<string>): PlayStep[] {
+  const skipped = new Set(skip ?? []);
+  const n = measures.length;
+  const order: PlayStep[] = [];
+  let i = 0;
+  let pass = 1;
+  let repeatStart = 0;
+  let jumpedFrom = -1;
+  let endingPass: number | null = null;
+  const nextRepeatEnd = (from: number) => {
+    for (let q = from; q < n; q++) if (measures[q].re) return q;
+    return -1;
+  };
+  let guard = n * 12 + 10;
+  while (i < n && guard-- > 0) {
+    const m = measures[i];
+    if (!m.e) {
+      endingPass = null;
+      if (pass > 1 && i > jumpedFrom) {
+        pass = 1;
+        repeatStart = i;
+      }
+    }
+    if (m.rs && pass === 1) repeatStart = i;
+    if (m.e) {
+      if (endingPass === null && pass === 1) {
+        const r = nextRepeatEnd(i);
+        if (r >= 0 && skipped.has(measures[r].n)) endingPass = measures[r].re ?? 2;
+      }
+      const p = endingPass ?? pass;
+      if (!m.e.includes(p)) {
+        i++;
+        continue;
+      }
+    }
+    order.push({ i, k: pass });
+    if (m.re) {
+      if (!skipped.has(m.n) && pass < m.re) {
+        pass++;
+        jumpedFrom = i;
+        i = repeatStart;
+        continue;
+      }
+      if (!m.e) pass = 1;
+      repeatStart = i + 1;
+    }
+    i++;
+  }
+  return order;
+}
+
+// ---------------------------------------------------------------------------
+// Recording time ↔ bar
+
+export interface BarTimeline {
+  /** Bars in the order they are played */
+  order: PlayStep[];
+  /** Start time of each played bar, plus the end of the last one */
+  starts: number[];
+  /** Fixed points (taps, or the movement's ends for an estimate) by play position */
+  anchors: { pos: number; sec: number }[];
+  synced: boolean;
+}
+
+/** Position in the play order of a measure's k-th time through, or -1. */
+export function positionOf(order: PlayStep[], index: number, k = 1): number {
+  return order.findIndex((s) => s.i === index && s.k === k);
+}
+
+/**
+ * Builds the time map for a movement. Bars between fixed points share the time
+ * by written length (plus any hold). With fewer than two taps, the movement's
+ * start and end in the recording stand in (an estimate). Taps are matched to
+ * the play order by measure number and pass, so repeats sync properly.
  */
 export function buildBarTimeline(
   measures: BarMeasure[],
   points: BarSyncPoint[] | null | undefined,
-  movementSpan: { start: number; end: number } | null
+  movementSpan: { start: number; end: number } | null,
+  skipRepeats?: string[]
 ): BarTimeline | null {
   if (!measures.length) return null;
-  const beatStarts = [0];
-  for (const m of measures) beatStarts.push(beatStarts[beatStarts.length - 1] + m.beats);
-  const indexOf = new Map<string, number>();
-  measures.forEach((m, i) => {
-    if (!indexOf.has(m.n)) indexOf.set(m.n, i);
-  });
+  const order = playOrder(measures, skipRepeats);
+  if (!order.length) return null;
+  const P = order.length;
+  const weight = order.map(({ i }) => Math.max(0.25, measures[i].beats + (measures[i].hold ?? 0)));
+  const cum = [0];
+  for (const w of weight) cum.push(cum[cum.length - 1] + w);
 
-  const anchors = (points ?? [])
-    .map((p) => ({ index: indexOf.get(p.m) ?? -1, sec: p.sec }))
-    .filter((a) => a.index >= 0 && Number.isFinite(a.sec))
+  const posByKey = new Map<string, number>();
+  order.forEach((s, p) => posByKey.set(`${measures[s.i].n}|${s.k}`, p));
+  const tapped = (points ?? [])
+    .map((pt) => ({ pos: posByKey.get(`${pt.m}|${pt.k ?? 1}`) ?? -1, sec: pt.sec }))
+    .filter((a) => a.pos >= 0 && Number.isFinite(a.sec))
     .sort((a, b) => a.sec - b.sec);
+  // Keep only taps that move forward through the music
+  const anchors: { pos: number; sec: number }[] = [];
+  for (const a of tapped) {
+    const prev = anchors[anchors.length - 1];
+    if (!prev || (a.pos > prev.pos && a.sec > prev.sec)) anchors.push(a);
+  }
+  const synced = anchors.length >= 2;
 
-  if (anchors.length >= 2) return { anchors, beatStarts, synced: true };
-
-  if (movementSpan && movementSpan.end > movementSpan.start) {
-    const est = [
-      { index: 0, sec: movementSpan.start },
-      { index: measures.length, sec: movementSpan.end },
-    ];
-    if (anchors.length === 1) {
-      // One tap: keep the estimate's tempo on both sides of it
-      const a = anchors[0];
-      return {
-        anchors: [
-          { index: 0, sec: Math.min(a.sec, movementSpan.start) },
+  let fixed = anchors;
+  const span0 = movementSpan && movementSpan.end > movementSpan.start ? movementSpan : null;
+  if (synced && span0) {
+    // Taps cover part of the movement: its start and end in the recording
+    // still bound the bars outside the tapped stretch
+    fixed = [...anchors];
+    if (fixed[0].pos > 0 && span0.start < fixed[0].sec - 0.5) fixed.unshift({ pos: 0, sec: span0.start });
+    const last = fixed[fixed.length - 1];
+    if (last.pos < P && span0.end > last.sec + 0.5) fixed.push({ pos: P, sec: span0.end });
+  }
+  if (!synced) {
+    const span =
+      movementSpan && movementSpan.end > movementSpan.start ? movementSpan : null;
+    if (span) {
+      fixed = [{ pos: 0, sec: span.start }, { pos: P, sec: span.end }];
+      if (anchors.length === 1) {
+        const a = anchors[0];
+        fixed = [
+          { pos: 0, sec: Math.min(a.sec - 0.01, span.start) },
           a,
-          { index: measures.length, sec: Math.max(a.sec + 1, movementSpan.end) },
-        ],
-        beatStarts,
-        synced: true,
-      };
-    }
-    return { anchors: est, beatStarts, synced: false };
-  }
-  return anchors.length === 1 ? { anchors, beatStarts, synced: true } : null;
-}
-
-/** Index of the bar sounding at `sec`, or null before the first / after the last. */
-export function barAtTime(tl: BarTimeline, sec: number): number | null {
-  const { anchors, beatStarts } = tl;
-  const last = beatStarts.length - 2;
-  if (!anchors.length || sec < anchors[0].sec - 0.05) return null;
-  let i = 0;
-  while (i + 1 < anchors.length && anchors[i + 1].sec <= sec) i++;
-  const a = anchors[i];
-  const b = anchors[i + 1];
-  if (!b) {
-    // After the last tap: continue at the previous segment's pace
-    const prev = anchors[i - 1];
-    if (!prev || prev.index >= a.index) return Math.min(a.index, last);
-    const rate = (beatStarts[a.index] - beatStarts[prev.index]) / Math.max(0.01, a.sec - prev.sec);
-    const beat = beatStarts[Math.min(a.index, last + 1)] + (sec - a.sec) * rate;
-    return beat >= beatStarts[last + 1] ? null : beatIndex(beatStarts, beat);
-  }
-  if (b.index <= a.index) return Math.min(a.index, last); // repeat: hold until the jump
-  const frac = (sec - a.sec) / Math.max(0.01, b.sec - a.sec);
-  const beat = beatStarts[a.index] + frac * (beatStarts[b.index] - beatStarts[a.index]);
-  const idx = beatIndex(beatStarts, beat);
-  return idx > last ? null : idx;
-}
-
-/** Start time of a bar (its first pass through the music). */
-export function timeAtBar(tl: BarTimeline, index: number): number | null {
-  const { anchors, beatStarts } = tl;
-  const target = beatStarts[index];
-  if (target === undefined) return null;
-  for (let i = 0; i < anchors.length; i++) {
-    const a = anchors[i];
-    const b = anchors[i + 1];
-    if (a.index === index) return a.sec;
-    if (b && b.index > a.index && index > a.index && index < b.index) {
-      const frac = (target - beatStarts[a.index]) / (beatStarts[b.index] - beatStarts[a.index]);
-      return a.sec + frac * (b.sec - a.sec);
+          { pos: P, sec: Math.max(a.sec + 1, span.end) },
+        ].filter((f, idx, arr) => idx === 0 || f.pos > arr[idx - 1].pos);
+      }
+    } else if (anchors.length === 1) {
+      // One tap and nothing else: assume a moderate pace of half a second a beat
+      const a = anchors[0];
+      fixed = [a, { pos: P, sec: a.sec + (cum[P] - cum[a.pos]) * 0.5 }];
+      if (a.pos === P) fixed = [a];
+    } else {
+      return null;
     }
   }
-  // Outside the taps: extend from the nearest segment
-  const first = anchors[0];
-  const second = anchors[1];
-  if (first && second && second.index > first.index) {
-    const rate = (second.sec - first.sec) / (beatStarts[second.index] - beatStarts[first.index]);
-    if (index < first.index) return Math.max(0, first.sec - (beatStarts[first.index] - target) * rate);
-    const lastA = anchors[anchors.length - 1];
-    const prevA = anchors[anchors.length - 2];
-    const lastRate =
-      prevA && lastA.index > prevA.index
-        ? (lastA.sec - prevA.sec) / (beatStarts[lastA.index] - beatStarts[prevA.index])
-        : rate;
-    return lastA.sec + (target - beatStarts[lastA.index]) * lastRate;
+
+  const starts = new Array<number>(P + 1);
+  const rate = (a: { pos: number; sec: number }, b: { pos: number; sec: number }) =>
+    (b.sec - a.sec) / Math.max(0.001, cum[b.pos] - cum[a.pos]);
+  const firstRate = fixed.length >= 2 ? rate(fixed[0], fixed[1]) : 0.5;
+  const lastRate =
+    fixed.length >= 2 ? rate(fixed[fixed.length - 2], fixed[fixed.length - 1]) : 0.5;
+  let seg = 0;
+  for (let p = 0; p <= P; p++) {
+    while (seg + 1 < fixed.length && fixed[seg + 1].pos <= p) seg++;
+    const a = fixed[seg];
+    const b = fixed[seg + 1];
+    if (p < fixed[0].pos) {
+      starts[p] = fixed[0].sec - (cum[fixed[0].pos] - cum[p]) * firstRate;
+    } else if (!b) {
+      starts[p] = a.sec + (cum[p] - cum[a.pos]) * lastRate;
+    } else {
+      starts[p] = a.sec + (cum[p] - cum[a.pos]) * rate(a, b);
+    }
   }
-  return first ? first.sec : null;
+  return { order, starts, anchors: fixed, synced };
 }
 
-function beatIndex(beatStarts: number[], beat: number): number {
+/** The bar sounding at `sec`: its play position, measure index and how far through it. */
+export function barAtTime(
+  tl: BarTimeline,
+  sec: number
+): { pos: number; index: number; k: number; frac: number } | null {
+  const { starts, order } = tl;
+  const P = order.length;
+  if (sec < starts[0] - 0.05 || sec >= starts[P]) return null;
   let lo = 0;
-  let hi = beatStarts.length - 1;
+  let hi = P - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (beatStarts[mid] <= beat + 1e-6) lo = mid;
+    if (starts[mid] <= sec) lo = mid;
     else hi = mid - 1;
   }
-  return lo;
+  const len = Math.max(0.001, starts[lo + 1] - starts[lo]);
+  return {
+    pos: lo,
+    index: order[lo].i,
+    k: order[lo].k,
+    frac: Math.min(1, Math.max(0, (sec - starts[lo]) / len)),
+  };
+}
+
+/** Start time of a measure; with repeats, the pass nearest `near` (or the first). */
+export function timeAtBar(tl: BarTimeline, index: number, near?: number): number | null {
+  let best: number | null = null;
+  tl.order.forEach((s, p) => {
+    if (s.i !== index) return;
+    const t = tl.starts[p];
+    if (best === null || (near !== undefined && Math.abs(t - near) < Math.abs(best - near))) best = t;
+  });
+  return best;
+}
+
+/**
+ * Adds or moves the tap for one play position, dropping any other taps that
+ * would now run backwards in time (re-tapping a passage replaces it).
+ */
+export function upsertTap(
+  points: BarSyncPoint[],
+  measures: BarMeasure[],
+  order: PlayStep[],
+  pos: number,
+  sec: number
+): BarSyncPoint[] {
+  const step = order[pos];
+  if (!step) return points;
+  const posByKey = new Map<string, number>();
+  order.forEach((s, p) => posByKey.set(`${measures[s.i].n}|${s.k}`, p));
+  const m = measures[step.i].n;
+  const kept = points.filter((pt) => {
+    const p = posByKey.get(`${pt.m}|${pt.k ?? 1}`);
+    if (p === undefined) return true;
+    if (p === pos) return false;
+    if (p > pos && pt.sec <= sec) return false;
+    if (p < pos && pt.sec >= sec) return false;
+    return true;
+  });
+  const next: BarSyncPoint = { m, sec: Math.round(sec * 1000) / 1000 };
+  if (step.k > 1) next.k = step.k;
+  return [...kept, next].sort((a, b) => a.sec - b.sec);
+}
+
+/** Removes the tap at one play position. */
+export function removeTap(
+  points: BarSyncPoint[],
+  measures: BarMeasure[],
+  order: PlayStep[],
+  pos: number
+): BarSyncPoint[] {
+  const step = order[pos];
+  if (!step) return points;
+  const m = measures[step.i].n;
+  return points.filter((pt) => !(pt.m === m && (pt.k ?? 1) === step.k));
+}
+
+/** Ordinal for a pass: "", "2nd time", "3rd time". */
+export function passLabel(k: number): string {
+  if (k <= 1) return "";
+  return `${k}${k === 2 ? "nd" : k === 3 ? "rd" : "th"} time`;
 }
