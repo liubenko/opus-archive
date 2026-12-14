@@ -19,6 +19,8 @@ import {
   barAtTime,
   barBoxesFromNotation,
   buildBarTimeline,
+  fitToAnchors,
+  makeJoinTest,
   measuresFromCount,
   measuresFromMusicXml,
   mergeBoxes,
@@ -103,7 +105,14 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const [detecting, setDetecting] = useState<{ done: number; total: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [tapping, setTapping] = useState(false);
-  const [tapCursor, setTapCursor] = useState(0);
+  const [tapCursor, setTapCursorState] = useState(0);
+  // Taps can come faster than renders: read and move the cursor through a ref
+  const tapCursorRef = useRef(0);
+  const setTapCursor = useCallback((next: number | ((c: number) => number)) => {
+    const value = typeof next === "function" ? next(tapCursorRef.current) : next;
+    tapCursorRef.current = value;
+    setTapCursorState(value);
+  }, []);
   const [taps, setTaps] = useState<BarSyncPoint[] | null>(null);
   const [activeBar, setActiveBar] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -328,8 +337,14 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         found.push(
-          ...barBoxesFromNotation(analyzePdfPageNotation(canvas), i + pageOffset, canvas.height / canvas.width)
+          ...barBoxesFromNotation(
+            analyzePdfPageNotation(canvas),
+            i + pageOffset,
+            canvas.height / canvas.width,
+            makeJoinTest(pixels, canvas.width, canvas.height)
+          )
         );
         setDetecting({ done: i, total });
         // Let the page breathe between scans
@@ -351,7 +366,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       }
       return { ...d, boxes: found, start, dirty: true };
     });
-    toast(`Found ${found.length} bars on ${total} pages. Click the first bar of the movement, then "Starts here".`);
+    toast(`Found ${found.length} bars on ${total} pages. Click the first box of a line and pin the bar number printed there.`);
   }, [pdfDoc, pageOffset, toast]);
 
   const editBoxes = useCallback((fn: (boxes: BarBox[], start: number) => { boxes: BarBox[]; start: number } | null) => {
@@ -362,10 +377,44 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     });
   }, []);
 
-  const markStart = useCallback(() => {
+  /** Pin the selected box to a bar number (as printed at a line start) and refit. */
+  const pinSelected = useCallback(
+    (label: string) => {
+      if (selected === null || !draft) return;
+      const index = draft.measures.findIndex((m) => m.n === label.trim());
+      if (index < 0) {
+        setError(`Bar ${label.trim()} isn't in this movement's bar list.`);
+        return;
+      }
+      setError(null);
+      const pinned = draft.boxes.map((b, i) => {
+        if (i === selected) return { ...b, a: index };
+        if (b.a === index) return { ...b, a: undefined };
+        return b;
+      });
+      const fitted = fitToAnchors(pinned, draft.start);
+      setDraft({ ...draft, boxes: fitted.boxes, start: fitted.start, dirty: true });
+      // Fitting moves boxes around: keep the pinned one selected
+      setSelected(fitted.boxes.findIndex((b) => b.a === index));
+    },
+    [selected, draft]
+  );
+
+  const unpinSelected = useCallback(() => {
     if (selected === null) return;
-    editBoxes((boxes) => ({ boxes, start: selected }));
+    editBoxes((boxes, start) => {
+      boxes[selected] = { ...boxes[selected], a: undefined };
+      return fitToAnchors(boxes, start);
+    });
   }, [selected, editBoxes]);
+
+  const markStart = useCallback(() => {
+    if (!draft?.measures.length) {
+      if (selected !== null) editBoxes((boxes) => ({ boxes, start: selected }));
+      return;
+    }
+    pinSelected(draft.measures[0].n);
+  }, [draft, selected, editBoxes, pinSelected]);
 
   const mergeSelected = useCallback(() => {
     if (selected === null) return;
@@ -465,11 +514,11 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       setTapping(true);
       setFollowBars(true);
     },
-    [recordingId, syncs, shownMovement, toast]
+    [recordingId, syncs, shownMovement, toast, setTapCursor]
   );
 
   const tap = useCallback(() => {
-    const m = liveMeasures[tapCursor];
+    const m = liveMeasures[tapCursorRef.current];
     if (!m) return;
     const sec = Math.round(getTime() * 100) / 100;
     setTaps((prev) => {
@@ -477,12 +526,12 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       return [...kept, { m: m.n, sec }].sort((a, b) => a.sec - b.sec);
     });
     setTapCursor((c) => c + 1);
-  }, [liveMeasures, tapCursor, getTime]);
+  }, [liveMeasures, getTime, setTapCursor]);
 
   const undoTap = useCallback(() => {
     setTaps((prev) => (prev && prev.length ? prev.slice(0, -1) : prev));
     setTapCursor((c) => Math.max(0, c - 1));
-  }, []);
+  }, [setTapCursor]);
 
   const stopTapping = useCallback(() => {
     setTapping(false);
@@ -565,6 +614,8 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setSplitArmed,
     splitAt,
     markStart,
+    pinSelected,
+    unpinSelected,
     mergeSelected,
     removeSelected,
     addBoxOnPage,
@@ -693,7 +744,7 @@ export function BarMapPageOverlay({
                 state.setSelected(index);
                 state.setSplitArmed(false);
               }}
-              title={label ? `Bar ${label}` : "Not part of this movement"}
+              title={label ? `Bar ${label}${typeof box.a === "number" ? " (pinned)" : ""}` : "Not part of this movement"}
               className={`absolute rounded-[3px] border transition-colors ${
                 isSelected
                   ? "border-[#d4af6a] bg-[#d4af6a]/20"
@@ -703,7 +754,13 @@ export function BarMapPageOverlay({
               } ${state.splitArmed && isSelected ? "cursor-col-resize" : "cursor-pointer"}`}
             >
               {label && (
-                <span className="pointer-events-none absolute -top-[15px] left-0 rounded-sm bg-[#1a1714]/85 px-1 font-mono text-[9px] leading-[13px] text-[#e3c27d]">
+                <span
+                  className={`pointer-events-none absolute -top-[15px] left-0 rounded-sm px-1 font-mono text-[9px] leading-[13px] ${
+                    typeof box.a === "number"
+                      ? "bg-[#d4af6a] text-[#1a1714]"
+                      : "bg-[#1a1714]/85 text-[#e3c27d]"
+                  }`}
+                >
                   {label}
                 </span>
               )}
@@ -968,7 +1025,7 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                     <p className="text-[11px] font-medium text-stone-300">2. Find and fix bars on the PDF</p>
                     <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
                       {draft.boxes.length
-                        ? `${draftPlaced} of ${draft.measures.length || "?"} bars placed. Gold boxes belong to this movement. Click a box to fix it; drag on empty paper to add one.`
+                        ? `${draftPlaced} of ${draft.measures.length || "?"} bars placed. Click the first box of a line and pin the bar number printed there: the line is then fitted to the right number of bars. Drag on empty paper to add a box.`
                         : "Reads the barlines on every page."}
                     </p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -994,6 +1051,18 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                             ? `· bar ${draft.measures[s.selected - draft.start]?.n}`
                             : "· outside the movement"}
                         </span>
+                        <PinInput
+                          key={s.selected}
+                          initial={
+                            typeof draft.boxes[s.selected].a === "number"
+                              ? (draft.measures[draft.boxes[s.selected].a as number]?.n ?? "")
+                              : ""
+                          }
+                          onPin={s.pinSelected}
+                          onUnpin={
+                            typeof draft.boxes[s.selected].a === "number" ? s.unpinSelected : undefined
+                          }
+                        />
                         <ActionButton onClick={s.markStart}>Movement starts here</ActionButton>
                         <ActionButton onClick={() => s.setSplitArmed(!s.splitArmed)} active={s.splitArmed}>
                           {s.splitArmed ? "Click where to split" : "Split"}
@@ -1030,6 +1099,53 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
         </div>
       )}
     </div>
+  );
+}
+
+function PinInput({
+  initial,
+  onPin,
+  onUnpin,
+}: {
+  initial: string;
+  onPin: (label: string) => void;
+  onUnpin?: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  return (
+    <form
+      className="flex w-full items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim()) onPin(value);
+      }}
+    >
+      <label className="text-[10.5px] text-stone-400" htmlFor="bar-pin-input">
+        Printed bar number
+      </label>
+      <input
+        id="bar-pin-input"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        inputMode="numeric"
+        className="w-14 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
+      />
+      <button
+        type="submit"
+        className="rounded-md border border-[#d4af6a]/60 bg-[#d4af6a]/10 px-2 py-0.5 text-[10.5px] text-[#e3c27d] hover:bg-[#d4af6a]/20 cursor-pointer"
+      >
+        Pin
+      </button>
+      {onUnpin && (
+        <button
+          type="button"
+          onClick={onUnpin}
+          className="text-[10.5px] text-stone-500 hover:text-stone-300 cursor-pointer"
+        >
+          Unpin
+        </button>
+      )}
+    </form>
   );
 }
 

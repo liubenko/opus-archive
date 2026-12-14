@@ -22,6 +22,8 @@ export interface BarBox {
   x1: number;
   y0: number;
   y1: number;
+  /** Measure index this box was pinned to by hand (printed bar number at a line start) */
+  a?: number;
 }
 
 export interface BarSyncPoint {
@@ -224,11 +226,51 @@ export function barBoxesFromNotation(
   map: PageNotationMap,
   page: number,
   /** Page height ÷ width. Staff spacing is measured against height, x against width. */
-  aspect: number
+  aspect: number,
+  /** Whether a printed line joins two staves at the left edge (one system) */
+  joined?: (upper: DetectedPdfStaff, lower: DetectedPdfStaff) => boolean
 ): BarBox[] {
   const boxes: BarBox[] = [];
-  for (const system of groupSystems(map.staves, aspect)) boxes.push(...boxesForSystem(system, page, aspect));
+  for (const system of groupSystems(map.staves, aspect, joined)) {
+    boxes.push(...boxesForSystem(system, page, aspect));
+  }
   return boxes;
+}
+
+/**
+ * Builds a `joined` test from the rendered page: staves of one system are tied
+ * together by a vertical line (system barline or brace) at their left edge,
+ * while separate lines of music have white paper between them there.
+ */
+export function makeJoinTest(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number
+): (upper: DetectedPdfStaff, lower: DetectedPdfStaff) => boolean {
+  const dark = (x: number, y: number) => {
+    const i = (y * width + x) * 4;
+    return pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114 < 160;
+  };
+  return (upper, lower) => {
+    const sp = Math.max(upper.staffSpace, lower.staffSpace) * height;
+    const yA = Math.round(upper.bottomY * height + sp * 0.6);
+    const yB = Math.round(lower.topY * height - sp * 0.6);
+    if (yB - yA < 2) return true;
+    // Look for the straight system line: one column (±1 px for slight skew)
+    // that stays inked across the whole gap. Notes, text and slurs don't.
+    const left = Math.min(upper.xStart, lower.xStart) * width;
+    const x0 = Math.max(1, Math.round(left - sp * 4));
+    const x1 = Math.min(width - 2, Math.round(left + sp * 1));
+    const span = yB - yA + 1;
+    for (let x = x0; x <= x1; x++) {
+      let ink = 0;
+      for (let y = yA; y <= yB; y++) {
+        if (dark(x, y) || dark(x - 1, y) || dark(x + 1, y)) ink++;
+      }
+      if (ink / span >= 0.95) return true;
+    }
+    return false;
+  };
 }
 
 /**
@@ -236,13 +278,19 @@ export function barBoxesFromNotation(
  * (a "Violoncello e Basso" part prints two staves per line). Each system gives
  * one row of bars, not one row per staff.
  */
-export function groupSystems(staves: DetectedPdfStaff[], aspect: number): DetectedPdfStaff[][] {
+export function groupSystems(
+  staves: DetectedPdfStaff[],
+  aspect: number,
+  joined?: (upper: DetectedPdfStaff, lower: DetectedPdfStaff) => boolean
+): DetectedPdfStaff[][] {
   const sorted = [...staves].sort((a, b) => a.topY - b.topY);
   const systems: DetectedPdfStaff[][] = [];
   for (const st of sorted) {
     const current = systems[systems.length - 1];
     const prev = current?.[current.length - 1];
-    if (prev && sharesBarlines(prev, st, aspect)) current.push(st);
+    // With page pixels, trust the printed system line; without, fall back to shared barlines
+    const together = prev && (joined ? joined(prev, st) : sharesBarlines(prev, st, aspect));
+    if (together) current.push(st);
     else systems.push([st]);
   }
   return systems;
@@ -314,6 +362,80 @@ export function splitBox(box: BarBox, x: number): [BarBox, BarBox] | null {
 export function mergeBoxes(a: BarBox, b: BarBox): BarBox | null {
   if (a.p !== b.p || Math.abs(a.y0 - b.y0) > 0.02) return null;
   return { ...a, x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1) };
+}
+
+/**
+ * Makes the boxes agree with the pinned bar numbers. Between two pinned boxes
+ * there must be exactly as many boxes as bars: extra boxes are merged with a
+ * neighbour (narrowest pair on a line first, the usual false barline), missing
+ * ones are made by halving the widest box. Returns the fitted list and where
+ * the movement's first bar is.
+ */
+export function fitToAnchors(boxes: BarBox[], start: number): { boxes: BarBox[]; start: number } {
+  const out = boxes.map((b) => ({ ...b }));
+  const pinned = () =>
+    out
+      .map((b, i) => ({ i, a: b.a }))
+      .filter((p): p is { i: number; a: number } => typeof p.a === "number")
+      .sort((x, y) => x.a - y.a);
+  let anchors = pinned();
+  for (let k = 0; k + 1 < anchors.length; k++) {
+    let { i } = anchors[k];
+    let j = anchors[k + 1].i;
+    const want = anchors[k + 1].a - anchors[k].a;
+    if (j <= i || want <= 0) continue;
+    let guard = 500;
+    while (j - i > want && guard-- > 0) {
+      let best = -1;
+      let bestW = Infinity;
+      for (let q = i; q < j - 1; q++) {
+        if (!mergeBoxes(out[q], out[q + 1])) continue;
+        const w = out[q + 1].x1 - out[q].x0;
+        if (w < bestW) {
+          bestW = w;
+          best = q;
+        }
+      }
+      if (best < 0) break;
+      const merged = mergeBoxes(out[best], out[best + 1])!;
+      merged.a = out[best].a;
+      out.splice(best, 2, merged);
+      j--;
+    }
+    if (j - i < want) {
+      // Missing barlines: share the missing bars out over the widest boxes and
+      // cut each of those into equal parts (a whole line with no barlines found
+      // becomes evenly spaced bars, which is close enough to fix by eye).
+      const pieces = out.slice(i, j).map(() => 1);
+      for (let d = want - (j - i); d > 0; d--) {
+        let best = 0;
+        for (let q = 1; q < pieces.length; q++) {
+          const wq = (out[i + q].x1 - out[i + q].x0) / pieces[q];
+          const wb = (out[i + best].x1 - out[i + best].x0) / pieces[best];
+          if (wq > wb) best = q;
+        }
+        pieces[best]++;
+      }
+      const rebuilt: BarBox[] = [];
+      out.slice(i, j).forEach((box, q) => {
+        const step = (box.x1 - box.x0) / pieces[q];
+        for (let r = 0; r < pieces[q]; r++) {
+          rebuilt.push({
+            ...box,
+            x0: round(box.x0 + step * r),
+            x1: round(r === pieces[q] - 1 ? box.x1 : box.x0 + step * (r + 1)),
+            a: r === 0 ? box.a : undefined,
+          });
+        }
+      });
+      out.splice(i, j - i, ...rebuilt);
+      j = i + rebuilt.length;
+    }
+    anchors = pinned();
+    i = anchors[k].i;
+  }
+  const first = pinned()[0];
+  return { boxes: out, start: first ? Math.max(0, first.i - first.a) : start };
 }
 
 function round(v: number) {
