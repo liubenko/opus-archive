@@ -1,0 +1,2467 @@
+"use client";
+
+/**
+ * Bar map for the PDF score viewer: where each bar of a movement sits on the
+ * PDF, kept in step with a MusicXML measure list (repeats, endings and holds
+ * included), plus bar timings for the playing recording. Gives the viewer a
+ * bar-by-bar playhead, click-a-bar seeking and page turns that follow the music.
+ *
+ * Admins build the map (find barlines, fix boxes, pin printed numbers, mark
+ * repeats and pauses) and sync it to a recording (tap downbeats, slow the
+ * recording down, drag bar edges on a timing strip); everyone else sees the result.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ListMusic, Loader2, Minus, Plus, Redo2, Undo2, X } from "lucide-react";
+import { supabase } from "@/lib/supabase";
+import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
+import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
+import {
+  barAtTime,
+  barBoxesFromNotation,
+  buildBarTimeline,
+  fitToAnchors,
+  makeJoinTest,
+  measuresFromCount,
+  measuresFromMusicXml,
+  mergeBoxes,
+  passLabel,
+  positionOf,
+  readMusicXmlFile,
+  removeTap,
+  repeatSections,
+  splitBox,
+  timeAtBar,
+  upsertTap,
+  type BarBox,
+  type BarMeasure,
+  type BarSyncPoint,
+  type BarTimeline,
+  type RecordingBarSyncRow,
+  type ScoreBarMapRow,
+} from "@/lib/score-bar-map";
+
+interface BarMapPdfPage {
+  getViewport: (opts: { scale: number }) => { width: number; height: number };
+  render: (opts: {
+    canvas: HTMLCanvasElement;
+    canvasContext?: CanvasRenderingContext2D;
+    viewport: { width: number; height: number };
+  }) => { promise: Promise<void> };
+}
+interface BarMapPdfDoc {
+  numPages: number;
+  getPage: (n: number) => Promise<BarMapPdfPage>;
+}
+
+interface Draft {
+  movement: number;
+  measures: BarMeasure[];
+  source: string | null;
+  /** Every candidate bar box in reading order across the PDF */
+  boxes: BarBox[];
+  /** Index in `boxes` where the movement's first measure starts */
+  start: number;
+  dirty: boolean;
+}
+
+interface SyncSession {
+  taps: BarSyncPoint[];
+  /** Repeats this recording leaves out (keys from repeatSections) */
+  skip: string[];
+  /** Play positions tapped in this session, newest last (for undo) */
+  history: number[];
+  dirty: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Highlight settings (per person, kept in this browser)
+
+export type HighlightStyle = "line" | "underline" | "wash" | "line-wash" | "box";
+export interface HighlightSettings {
+  style: HighlightStyle;
+  tone: "gold" | "ink";
+  /** 0.2 – 1 */
+  strength: number;
+  /** Line thickness in px, 1 – 4 */
+  thickness: number;
+  /** The line glides through the bar with the music */
+  glide: boolean;
+  showNumber: boolean;
+}
+const DEFAULT_HIGHLIGHT: HighlightSettings = {
+  style: "line",
+  tone: "gold",
+  strength: 0.6,
+  thickness: 2,
+  glide: true,
+  showNumber: true,
+};
+const HIGHLIGHT_KEY = "opus_bar_highlight_v1";
+/** Brand gold and stone-700 ink, as rgb triplets for alpha mixing */
+const TONE_RGB: Record<HighlightSettings["tone"], string> = {
+  gold: "212,175,106",
+  ink: "68,64,60",
+};
+
+function useHighlightSettings() {
+  const [settings, setSettings] = useState<HighlightSettings>(DEFAULT_HIGHLIGHT);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(HIGHLIGHT_KEY);
+      if (raw) setSettings({ ...DEFAULT_HIGHLIGHT, ...(JSON.parse(raw) as Partial<HighlightSettings>) });
+    } catch {
+      // ignore
+    }
+  }, []);
+  const update = useCallback((patch: Partial<HighlightSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(HIGHLIGHT_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  return [settings, update] as const;
+}
+
+function sameLine(a: BarBox, b: BarBox) {
+  if (a.p !== b.p) return false;
+  const overlap = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  return overlap > 0.5 * Math.min(a.y1 - a.y0, b.y1 - b.y0);
+}
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
+
+export interface UseScorePdfBarMapOptions {
+  workId: number;
+  scoreFileId: number | null;
+  partName: string | null;
+  isAdmin: boolean;
+  userId: string | null;
+  pdfDoc: BarMapPdfDoc | null;
+  numPages: number;
+  currentPage: number;
+  pageOffset: number;
+  autoFollow: boolean;
+  setCurrentPage: (page: number) => void;
+  toast: (message: string) => void;
+}
+
+export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
+  const {
+    workId,
+    scoreFileId,
+    partName,
+    isAdmin,
+    userId,
+    pdfDoc,
+    numPages,
+    currentPage,
+    pageOffset,
+    autoFollow,
+    setCurrentPage,
+    toast,
+  } = opts;
+  const player = useGlobalPlayer();
+  const playingThisWork = player.track?.workId === workId;
+  const recordingId = playingThisWork ? (player.track?.recordingId ?? null) : null;
+
+  const [highlight, setHighlight] = useHighlightSettings();
+  const [maps, setMaps] = useState<Record<number, ScoreBarMapRow>>({});
+  const [syncs, setSyncs] = useState<Record<number, RecordingBarSyncRow>>({});
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [followBars, setFollowBars] = useState(false);
+  const [movement, setMovement] = useState(1);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [splitArmed, setSplitArmed] = useState(false);
+  const [detecting, setDetecting] = useState<{ done: number; total: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [sync, setSync] = useState<SyncSession | null>(null);
+  const [cursor, setCursorState] = useState(0);
+  // Taps can come faster than renders: read and move the cursor through a ref
+  const cursorRef = useRef(0);
+  const setCursor = useCallback((next: number | ((c: number) => number)) => {
+    const value = typeof next === "function" ? next(cursorRef.current) : next;
+    cursorRef.current = value;
+    setCursorState(value);
+  }, []);
+  const [active, setActive] = useState<{ pos: number; index: number; k: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [workMovements, setWorkMovements] = useState<{ number: number; label: string }[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase
+        .from("work_movements")
+        .select("movement_number, title")
+        .eq("work_id", workId)
+        .order("movement_number");
+      if (cancelled || !data) return;
+      setWorkMovements(
+        data.map((m) => ({ number: m.movement_number, label: `${m.movement_number}. ${m.title}` }))
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workId]);
+
+  // ---- Load saved maps for this PDF and syncs for the playing recording ----
+  useEffect(() => {
+    let cancelled = false;
+    setMaps({});
+    setDraft(null);
+    setEditing(false);
+    if (!scoreFileId) return;
+    (async () => {
+      const { data, error: err } = await supabase
+        .from("score_file_bar_maps" as never)
+        .select("id, score_file_id, movement_number, measures, bars, musicxml_source")
+        .eq("score_file_id", scoreFileId);
+      if (cancelled) return;
+      if (err) {
+        setUnavailable(
+          /relation|does not exist|schema cache/i.test(err.message)
+            ? "Bar maps aren't set up in the database yet."
+            : err.message
+        );
+        return;
+      }
+      setUnavailable(null);
+      const next: Record<number, ScoreBarMapRow> = {};
+      for (const row of (data ?? []) as unknown as ScoreBarMapRow[]) next[row.movement_number] = row;
+      setMaps(next);
+      const first = Object.keys(next).map(Number).sort((a, b) => a - b)[0];
+      if (first) setMovement(first);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scoreFileId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSyncs({});
+    setSync(null);
+    if (!recordingId) return;
+    (async () => {
+      // "*" so this keeps working before the settings column exists
+      const { data, error: err } = await supabase
+        .from("recording_bar_syncs" as never)
+        .select("*")
+        .eq("recording_id", recordingId);
+      if (cancelled || err) return;
+      const next: Record<number, RecordingBarSyncRow> = {};
+      for (const row of (data ?? []) as unknown as RecordingBarSyncRow[]) next[row.movement_number] = row;
+      setSyncs(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [recordingId]);
+
+  // ---- The movement in view: the playing chapter when following, else the picker ----
+  const playingMovement =
+    playingThisWork && player.activeChapter ? player.activeChapter.movementNumber : null;
+  const shownMovement =
+    !editing && !sync && playingMovement !== null && maps[playingMovement] ? playingMovement : movement;
+
+  const savedMap = maps[shownMovement] ?? null;
+  const liveMeasures = useMemo(
+    () => (editing && draft ? draft.measures : (savedMap?.measures ?? [])),
+    [editing, draft, savedMap]
+  );
+  const liveBars = useMemo<BarBox[]>(() => {
+    if (editing && draft) return draft.boxes.slice(draft.start, draft.start + draft.measures.length);
+    return savedMap?.bars ?? [];
+  }, [editing, draft, savedMap]);
+
+  const movementSpan = useMemo(() => {
+    if (!playingThisWork) return null;
+    const chapters = player.chapters;
+    const i = chapters.findIndex((c) => c.movementNumber === shownMovement);
+    if (i < 0) return null;
+    const end = chapters[i + 1]?.startSeconds ?? player.durationSeconds;
+    return end > chapters[i].startSeconds ? { start: chapters[i].startSeconds, end } : null;
+  }, [playingThisWork, player.chapters, player.durationSeconds, shownMovement]);
+
+  const savedSync = syncs[shownMovement] ?? null;
+  const syncPoints = sync?.taps ?? savedSync?.points ?? null;
+  const skipRepeats = useMemo(
+    () => sync?.skip ?? savedSync?.settings?.skipRepeats ?? [],
+    [sync, savedSync]
+  );
+  const timeline = useMemo(
+    () => buildBarTimeline(liveMeasures, syncPoints, movementSpan, skipRepeats),
+    [liveMeasures, syncPoints, movementSpan, skipRepeats]
+  );
+  const repeats = useMemo(() => repeatSections(liveMeasures), [liveMeasures]);
+
+  // ---- Bar-by-bar playhead ----
+  const getTime = player.getPlaybackTime;
+  useEffect(() => {
+    if (!timeline || !playingThisWork) {
+      setActive(null);
+      return;
+    }
+    const update = () => {
+      const hit = barAtTime(timeline, getTime());
+      setActive((prev) =>
+        prev?.pos === hit?.pos ? prev : hit ? { pos: hit.pos, index: hit.index, k: hit.k } : null
+      );
+    };
+    update();
+    if (!player.isPlaying) return;
+    const id = window.setInterval(update, 80);
+    return () => window.clearInterval(id);
+  }, [timeline, playingThisWork, player.isPlaying, player.currentTimeSeconds, getTime]);
+  const activeBar = active?.index ?? null;
+
+  // Turn the page when the sounding bar is on another one
+  const lastTurnRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!autoFollow || !player.isPlaying || activeBar === null || editing) return;
+    const box = liveBars[activeBar];
+    if (!box) return;
+    const target = box.p - pageOffset;
+    if (target === currentPage || target < 1 || (numPages && target > numPages)) return;
+    if (lastTurnRef.current === active?.pos) return;
+    lastTurnRef.current = active?.pos ?? null;
+    setCurrentPage(target);
+  }, [autoFollow, player.isPlaying, activeBar, active, liveBars, pageOffset, currentPage, numPages, editing, setCurrentPage]);
+
+  const goToBarPage = useCallback(
+    (index: number) => {
+      const box = liveBars[index];
+      if (!box) return;
+      const target = box.p - pageOffset;
+      if (target >= 1 && (!numPages || target <= numPages) && target !== currentPage) setCurrentPage(target);
+    },
+    [liveBars, pageOffset, numPages, currentPage, setCurrentPage]
+  );
+
+  const seekToBar = useCallback(
+    (index: number) => {
+      const label = liveMeasures[index]?.n ?? String(index + 1);
+      if (!playingThisWork) {
+        toast(`Play a recording of this work to jump to bar ${label}.`);
+        return;
+      }
+      const t = timeline ? timeAtBar(timeline, index, getTime()) : null;
+      if (t === null) {
+        toast("This recording has no timing for that bar yet.");
+        return;
+      }
+      player.seekTo(Math.max(0, t), true);
+    },
+    [liveMeasures, playingThisWork, timeline, player, toast, getTime]
+  );
+
+  // ---- Admin: building the map ----
+  const beginEdit = useCallback(() => {
+    const saved = maps[movement];
+    setDraft({
+      movement,
+      measures: saved?.measures ? saved.measures.map((m) => ({ ...m })) : [],
+      source: saved?.musicxml_source ?? null,
+      boxes: saved?.bars ? saved.bars.map((b) => ({ ...b })) : [],
+      start: 0,
+      dirty: false,
+    });
+    setEditing(true);
+    setSelected(null);
+    setError(null);
+  }, [maps, movement]);
+
+  const cancelEdit = useCallback(() => {
+    setEditing(false);
+    setDraft(null);
+    setSelected(null);
+    setSplitArmed(false);
+  }, []);
+
+  const loadMusicXml = useCallback(
+    async (file: File) => {
+      setError(null);
+      try {
+        const xml = await readMusicXmlFile(file);
+        const { measures, partName: used } = measuresFromMusicXml(xml, partName);
+        setDraft((d) =>
+          d
+            ? {
+                ...d,
+                measures,
+                source: `${file.name}${used ? ` (${used})` : ""}`,
+                dirty: true,
+              }
+            : d
+        );
+        const reps = repeatSections(measures).length;
+        toast(
+          `Loaded ${measures.length} bars from ${file.name}${used ? ` · ${used}` : ""}${
+            reps ? ` · ${reps} repeat${reps > 1 ? "s" : ""}` : ""
+          }.`
+        );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not read that file.");
+      }
+    },
+    [partName, toast]
+  );
+
+  const setBarCount = useCallback((count: number) => {
+    if (!Number.isFinite(count) || count < 1) return;
+    setDraft((d) =>
+      d ? { ...d, measures: measuresFromCount(count), source: "Bar count", dirty: true } : d
+    );
+  }, []);
+
+  const detectBars = useCallback(async () => {
+    if (!pdfDoc) return;
+    setError(null);
+    const total = pdfDoc.numPages;
+    const found: BarBox[] = [];
+    setDetecting({ done: 0, total });
+    try {
+      for (let i = 1; i <= total; i++) {
+        const page = await pdfDoc.getPage(i);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: 1600 / Math.max(1, base.width) });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        found.push(
+          ...barBoxesFromNotation(
+            analyzePdfPageNotation(canvas),
+            i + pageOffset,
+            canvas.height / canvas.width,
+            makeJoinTest(pixels, canvas.width, canvas.height)
+          )
+        );
+        setDetecting({ done: i, total });
+        // Let the page breathe between scans
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    } finally {
+      setDetecting(null);
+    }
+    // Keep the start on the same page and line if one was chosen
+    setDraft((d) => {
+      if (!d) return d;
+      const old = d.boxes[d.start];
+      let start = 0;
+      if (old) {
+        const near = found.findIndex(
+          (b) => b.p === old.p && Math.abs(b.y0 - old.y0) < 0.02 && b.x1 > old.x0 + 0.005
+        );
+        if (near >= 0) start = near;
+      }
+      return { ...d, boxes: found, start, dirty: true };
+    });
+    setSelected(null);
+    toast(`Found ${found.length} bars on ${total} pages. Click the first box of a line and pin the bar number printed there.`);
+  }, [pdfDoc, pageOffset, toast]);
+
+  const editBoxes = useCallback((fn: (boxes: BarBox[], start: number) => { boxes: BarBox[]; start: number } | null) => {
+    setDraft((d) => {
+      if (!d) return d;
+      const r = fn([...d.boxes], d.start);
+      return r ? { ...d, boxes: r.boxes, start: r.start, dirty: true } : d;
+    });
+  }, []);
+
+  /** Pin the selected box to a bar number (as printed at a line start) and refit. */
+  const pinSelected = useCallback(
+    (label: string) => {
+      if (selected === null || !draft) return;
+      const index = draft.measures.findIndex((m) => m.n === label.trim());
+      if (index < 0) {
+        setError(`Bar ${label.trim()} isn't in this movement's bar list.`);
+        return;
+      }
+      setError(null);
+      const pinned = draft.boxes.map((b, i) => {
+        if (i === selected) return { ...b, a: index };
+        if (b.a === index) return { ...b, a: undefined };
+        return b;
+      });
+      const fitted = fitToAnchors(pinned, draft.start);
+      setDraft({ ...draft, boxes: fitted.boxes, start: fitted.start, dirty: true });
+      // Fitting moves boxes around: keep the pinned one selected
+      setSelected(fitted.boxes.findIndex((b) => b.a === index));
+    },
+    [selected, draft]
+  );
+
+  const unpinSelected = useCallback(() => {
+    if (selected === null) return;
+    editBoxes((boxes, start) => {
+      boxes[selected] = { ...boxes[selected], a: undefined };
+      return fitToAnchors(boxes, start);
+    });
+  }, [selected, editBoxes]);
+
+  const markStart = useCallback(() => {
+    if (!draft?.measures.length) {
+      if (selected !== null) editBoxes((boxes) => ({ boxes, start: selected }));
+      return;
+    }
+    pinSelected(draft.measures[0].n);
+  }, [draft, selected, editBoxes, pinSelected]);
+
+  const mergeSelected = useCallback(() => {
+    if (selected === null) return;
+    editBoxes((boxes, start) => {
+      const merged = boxes[selected + 1] ? mergeBoxes(boxes[selected], boxes[selected + 1]) : null;
+      if (!merged) return null;
+      boxes.splice(selected, 2, merged);
+      return { boxes, start: selected < start ? start - 1 : start };
+    });
+  }, [selected, editBoxes]);
+
+  const removeSelected = useCallback(() => {
+    if (selected === null) return;
+    editBoxes((boxes, start) => {
+      boxes.splice(selected, 1);
+      return { boxes, start: selected < start ? start - 1 : Math.min(start, Math.max(0, boxes.length - 1)) };
+    });
+    setSelected((s) => (s === null ? s : Math.max(0, s - 1)));
+  }, [selected, editBoxes]);
+
+  const splitAt = useCallback(
+    (index: number, x: number) => {
+      editBoxes((boxes, start) => {
+        const parts = boxes[index] ? splitBox(boxes[index], x) : null;
+        if (!parts) return null;
+        parts[1].a = undefined;
+        boxes.splice(index, 1, parts[0], parts[1]);
+        return { boxes, start: index < start ? start + 1 : start };
+      });
+      setSplitArmed(false);
+    },
+    [editBoxes]
+  );
+
+  /** A missing bar: halve the selected box and keep the new right half selected. */
+  const insertAfterSelected = useCallback(() => {
+    if (selected === null || !draft?.boxes[selected]) return;
+    const b = draft.boxes[selected];
+    splitAt(selected, (b.x0 + b.x1) / 2);
+    setSelected(selected + 1);
+  }, [selected, draft, splitAt]);
+
+  const addBoxOnPage = useCallback(
+    (box: BarBox) => {
+      // Reading order: page, then line (top edge), then left to right
+      const before = (a: BarBox, b: BarBox) =>
+        a.p !== b.p ? a.p < b.p : Math.abs(a.y0 - b.y0) > 0.02 ? a.y0 < b.y0 : a.x0 < b.x0;
+      const boxes = draft?.boxes ?? [];
+      const at = boxes.findIndex((b) => before(box, b));
+      const index = at < 0 ? boxes.length : at;
+      editBoxes((list, start) => {
+        list.splice(index, 0, box);
+        return { boxes: list, start: index <= start && list.length > 1 ? start + 1 : start };
+      });
+      setSelected(index);
+    },
+    [draft, editBoxes]
+  );
+
+  /**
+   * Moves one edge of a box. A barline shared with the neighbouring bar moves
+   * both bars; the top or bottom edge moves the whole line.
+   */
+  const moveEdge = useCallback(
+    (index: number, edge: "left" | "right" | "top" | "bottom", value: number) => {
+      editBoxes((boxes, start) => {
+        const b = boxes[index];
+        if (!b) return null;
+        const minW = 0.006;
+        if (edge === "right") {
+          const next = boxes[index + 1];
+          const shared = next && sameLine(b, next) && Math.abs(next.x0 - b.x1) < 0.004;
+          const v = clamp(value, b.x0 + minW, shared ? next.x1 - minW : 0.999);
+          boxes[index] = { ...b, x1: r4(v) };
+          if (shared) boxes[index + 1] = { ...next, x0: r4(v) };
+        } else if (edge === "left") {
+          const prev = boxes[index - 1];
+          const shared = prev && sameLine(prev, b) && Math.abs(prev.x1 - b.x0) < 0.004;
+          const v = clamp(value, shared ? prev.x0 + minW : 0.001, b.x1 - minW);
+          boxes[index] = { ...b, x0: r4(v) };
+          if (shared) boxes[index - 1] = { ...prev, x1: r4(v) };
+        } else {
+          const lineIdx = boxes.map((x, i) => (sameLine(x, b) ? i : -1)).filter((i) => i >= 0);
+          for (const i of lineIdx) {
+            const x = boxes[i];
+            boxes[i] =
+              edge === "top"
+                ? { ...x, y0: r4(clamp(value, 0, x.y1 - 0.01)) }
+                : { ...x, y1: r4(clamp(value, x.y0 + 0.01, 1)) };
+          }
+        }
+        return { boxes, start };
+      });
+    },
+    [editBoxes]
+  );
+
+  const selectStep = useCallback(
+    (delta: number) => {
+      if (!draft?.boxes.length) return;
+      const next = clamp((selected ?? (delta > 0 ? -1 : draft.boxes.length)) + delta, 0, draft.boxes.length - 1);
+      setSelected(next);
+      setSplitArmed(false);
+      const b = draft.boxes[next];
+      const target = b.p - pageOffset;
+      if (target !== currentPage && target >= 1 && (!numPages || target <= numPages)) setCurrentPage(target);
+    },
+    [draft, selected, pageOffset, currentPage, numPages, setCurrentPage]
+  );
+
+  /** Edits the measure under a box: its label, repeat signs, ending and hold. */
+  const updateMeasure = useCallback(
+    (barIndex: number, patch: Partial<BarMeasure>) => {
+      setDraft((d) => {
+        if (!d || !d.measures[barIndex]) return d;
+        if (patch.n !== undefined) {
+          const n = patch.n.trim();
+          if (!n) return d;
+          if (d.measures.some((m, i) => i !== barIndex && m.n === n)) {
+            setError(`Another bar is already numbered ${n}.`);
+            return d;
+          }
+          patch = { ...patch, n };
+        }
+        setError(null);
+        const measures = [...d.measures];
+        const next: BarMeasure = { ...measures[barIndex], ...patch };
+        for (const key of ["rs", "re", "e", "hold"] as const) {
+          const v = next[key];
+          if (v === undefined || v === false || v === 0 || (Array.isArray(v) && !v.length)) delete next[key];
+        }
+        measures[barIndex] = next;
+        return { ...d, measures, dirty: true };
+      });
+    },
+    []
+  );
+
+  const saveMap = useCallback(async () => {
+    if (!draft || !scoreFileId) return;
+    const bars = draft.boxes.slice(draft.start, draft.start + draft.measures.length).map((b) => {
+      const { a: _pin, ...rest } = b;
+      void _pin;
+      return rest;
+    });
+    if (!draft.measures.length) {
+      setError("Load the movement's MusicXML or enter its bar count first.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    const row = {
+      score_file_id: scoreFileId,
+      movement_number: draft.movement,
+      measures: draft.measures,
+      bars,
+      musicxml_source: draft.source,
+      updated_by: userId,
+      updated_at: new Date().toISOString(),
+    };
+    const { data, error: err } = await supabase
+      .from("score_file_bar_maps" as never)
+      .upsert(row as never, { onConflict: "score_file_id,movement_number" })
+      .select("id, score_file_id, movement_number, measures, bars, musicxml_source")
+      .single();
+    setSaving(false);
+    if (err || !data) {
+      setError(
+        /permission|row-level/i.test(err?.message ?? "")
+          ? "Saving needs an admin sign-in."
+          : (err?.message ?? "Could not save the bar map.")
+      );
+      return;
+    }
+    setMaps((m) => ({ ...m, [draft.movement]: data as unknown as ScoreBarMapRow }));
+    setDraft((d) => (d ? { ...d, dirty: false } : d));
+    toast(
+      bars.length < draft.measures.length
+        ? `Saved ${bars.length} of ${draft.measures.length} bars. The rest still need placing.`
+        : `Saved all ${bars.length} bars of movement ${draft.movement}.`
+    );
+  }, [draft, scoreFileId, userId, toast]);
+
+  // ---- Admin: syncing bars to the recording ----
+  const order = timeline?.order ?? null;
+
+  const startSync = useCallback(() => {
+    if (!recordingId) {
+      toast("Play one of this work's recordings in the player first.");
+      return;
+    }
+    setSync({
+      taps: savedSync?.points ? [...savedSync.points] : [],
+      skip: [...(savedSync?.settings?.skipRepeats ?? [])],
+      history: [],
+      dirty: false,
+    });
+    setCursor(active?.pos ?? 0);
+    setFollowBars(true);
+    setPanelOpen(false);
+  }, [recordingId, savedSync, active, setCursor, toast]);
+
+  const tapNow = useCallback(() => {
+    if (!sync || !order) return;
+    if (!player.isPlaying) {
+      player.togglePlay();
+      return;
+    }
+    const pos = cursorRef.current;
+    if (pos >= order.length) return;
+    const sec = getTime();
+    setSync((s) =>
+      s
+        ? {
+            ...s,
+            taps: upsertTap(s.taps, liveMeasures, order, pos, sec),
+            history: [...s.history, pos],
+            dirty: true,
+          }
+        : s
+    );
+    setCursor(pos + 1);
+  }, [sync, order, player, getTime, liveMeasures, setCursor]);
+
+  const undoTap = useCallback(() => {
+    if (!sync || !order || !sync.history.length) return;
+    const pos = sync.history[sync.history.length - 1];
+    setSync((s) =>
+      s
+        ? {
+            ...s,
+            taps: removeTap(s.taps, liveMeasures, order, pos),
+            history: s.history.slice(0, -1),
+            dirty: true,
+          }
+        : s
+    );
+    setCursor(pos);
+  }, [sync, order, liveMeasures, setCursor]);
+
+  /** Re-tap from a bar: move the cursor there and play from a little before it. */
+  const redoFrom = useCallback(
+    (pos: number) => {
+      if (!order || !timeline || pos < 0 || pos >= order.length) return;
+      setCursor(pos);
+      goToBarPage(order[pos].i);
+      player.seekTo(Math.max(0, timeline.starts[pos] - 3), true);
+    },
+    [order, timeline, setCursor, goToBarPage, player]
+  );
+
+  const setAnchor = useCallback(
+    (pos: number, sec: number) => {
+      if (!order) return;
+      setSync((s) => (s ? { ...s, taps: upsertTap(s.taps, liveMeasures, order, pos, sec), dirty: true } : s));
+    },
+    [order, liveMeasures]
+  );
+
+  const removeAnchor = useCallback(
+    (pos: number) => {
+      if (!order) return;
+      setSync((s) => (s ? { ...s, taps: removeTap(s.taps, liveMeasures, order, pos), dirty: true } : s));
+    },
+    [order, liveMeasures]
+  );
+
+  const shiftAll = useCallback((delta: number) => {
+    setSync((s) =>
+      s
+        ? {
+            ...s,
+            taps: s.taps.map((t) => ({ ...t, sec: Math.max(0, Math.round((t.sec + delta) * 1000) / 1000) })),
+            dirty: true,
+          }
+        : s
+    );
+  }, []);
+
+  const toggleSkip = useCallback((key: string) => {
+    setSync((s) =>
+      s
+        ? {
+            ...s,
+            skip: s.skip.includes(key) ? s.skip.filter((k) => k !== key) : [...s.skip, key],
+            dirty: true,
+          }
+        : s
+    );
+  }, []);
+
+  const cancelSync = useCallback(() => {
+    setSync(null);
+    if (player.playbackRate !== 1) player.setPlaybackRate(1);
+  }, [player]);
+
+  const saveSync = useCallback(async () => {
+    if (!recordingId || !sync) return;
+    setSaving(true);
+    const { data, error: err } = await supabase
+      .from("recording_bar_syncs" as never)
+      .upsert(
+        {
+          recording_id: recordingId,
+          movement_number: shownMovement,
+          points: sync.taps,
+          settings: { skipRepeats: sync.skip },
+          updated_by: userId,
+          updated_at: new Date().toISOString(),
+        } as never,
+        { onConflict: "recording_id,movement_number" }
+      )
+      .select("*")
+      .single();
+    setSaving(false);
+    if (err || !data) {
+      toast(
+        /permission|row-level/i.test(err?.message ?? "")
+          ? "Saving timings needs an admin sign-in."
+          : /settings/i.test(err?.message ?? "")
+            ? "The database needs the new settings column before timings can be saved."
+            : (err?.message ?? "Could not save the bar timings.")
+      );
+      return;
+    }
+    setSyncs((s) => ({ ...s, [shownMovement]: data as unknown as RecordingBarSyncRow }));
+    setSync(null);
+    if (player.playbackRate !== 1) player.setPlaybackRate(1);
+    toast(`Saved ${sync.taps.length} bar timings for this recording.`);
+  }, [recordingId, sync, shownMovement, userId, toast, player]);
+
+  // Keys while syncing: Space/B taps, Backspace undoes. Captured before the viewer's own shortcuts.
+  useEffect(() => {
+    if (!sync) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (e.code === "Space" || e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) tapNow();
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        e.stopPropagation();
+        undoTap();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        toast("Save or cancel the bar timings first.");
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [sync, tapNow, undoTap, toast]);
+
+  // Keys while editing boxes: arrows move edges, Tab walks boxes, Delete removes
+  useEffect(() => {
+    if (!editing || !draft) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        selectStep(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (selected === null || !draft.boxes[selected]) return;
+      const b = draft.boxes[selected];
+      const step = e.shiftKey ? 0.01 : 0.002;
+      let handled = true;
+      if (e.key === "ArrowRight") moveEdge(selected, e.altKey ? "left" : "right", (e.altKey ? b.x0 : b.x1) + step);
+      else if (e.key === "ArrowLeft") moveEdge(selected, e.altKey ? "left" : "right", (e.altKey ? b.x0 : b.x1) - step);
+      else if (e.key === "ArrowUp") moveEdge(selected, e.altKey ? "bottom" : "top", (e.altKey ? b.y1 : b.y0) - step);
+      else if (e.key === "ArrowDown") moveEdge(selected, e.altKey ? "bottom" : "top", (e.altKey ? b.y1 : b.y0) + step);
+      else if (e.key === "Delete" || e.key === "Backspace") removeSelected();
+      else if (e.key === "Escape") setSelected(null);
+      else handled = false;
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editing, draft, selected, selectStep, moveEdge, removeSelected]);
+
+  const cursorStep = order?.[cursor] ?? null;
+
+  return {
+    available: Boolean(scoreFileId),
+    unavailable,
+    isAdmin,
+    panelOpen,
+    setPanelOpen,
+    followBars,
+    setFollowBars,
+    highlight,
+    setHighlight,
+    movement,
+    setMovement,
+    shownMovement,
+    maps,
+    hasMap: Boolean(savedMap && savedMap.bars.length),
+    measures: liveMeasures,
+    bars: liveBars,
+    repeats,
+    draft,
+    editing,
+    beginEdit,
+    cancelEdit,
+    loadMusicXml,
+    setBarCount,
+    detectBars,
+    detecting,
+    selected,
+    setSelected,
+    splitArmed,
+    setSplitArmed,
+    splitAt,
+    markStart,
+    pinSelected,
+    unpinSelected,
+    mergeSelected,
+    removeSelected,
+    insertAfterSelected,
+    addBoxOnPage,
+    moveEdge,
+    updateMeasure,
+    saveMap,
+    saving,
+    error,
+    timeline,
+    getTime,
+    synced: Boolean(timeline?.synced),
+    hasRecording: Boolean(recordingId),
+    playingThisWork,
+    isPlaying: player.isPlaying,
+    playbackRate: player.playbackRate,
+    setPlaybackRate: player.setPlaybackRate,
+    seekTime: player.seekTo,
+    active,
+    activeBar,
+    seekToBar,
+    sync,
+    cursor,
+    cursorStep,
+    startSync,
+    tapNow,
+    undoTap,
+    redoFrom,
+    setAnchor,
+    removeAnchor,
+    shiftAll,
+    toggleSkip,
+    skipRepeats,
+    cancelSync,
+    saveSync,
+    pageOffset,
+    movementOptions: workMovements,
+  };
+}
+
+export type ScorePdfBarMapState = ReturnType<typeof useScorePdfBarMap>;
+
+// ---------------------------------------------------------------------------
+// The playing bar, drawn in the reader's chosen style
+
+const rgba = (rgb: string, a: number) => `rgba(${rgb},${clamp(a, 0, 1).toFixed(3)})`;
+
+function PlayheadMark({
+  box,
+  label,
+  pass,
+  settings,
+  getFrac,
+}: {
+  box: { x0: number; x1: number; y0: number; y1: number };
+  label: string | null;
+  pass?: string;
+  settings: HighlightSettings;
+  getFrac: () => number;
+}) {
+  const lineRef = useRef<HTMLDivElement | null>(null);
+  const { style, strength: a, thickness } = settings;
+  const rgb = TONE_RGB[settings.tone];
+  const hasLine = style === "line" || style === "line-wash";
+  const hasWash = style === "wash" || style === "line-wash";
+
+  useEffect(() => {
+    const el = lineRef.current;
+    if (!el || !hasLine) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (!settings.glide || reduce) {
+      el.style.left = "0%";
+      return;
+    }
+    let raf = 0;
+    const loop = () => {
+      el.style.left = `${(getFrac() * 100).toFixed(2)}%`;
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [hasLine, settings.glide, getFrac]);
+
+  return (
+    <div
+      className="opus-bar-mark pointer-events-none absolute"
+      style={{
+        left: `${box.x0 * 100}%`,
+        top: `${box.y0 * 100}%`,
+        width: `${(box.x1 - box.x0) * 100}%`,
+        height: `${(box.y1 - box.y0) * 100}%`,
+      }}
+    >
+      {hasWash && (
+        <div className="absolute inset-0 rounded-[3px]" style={{ background: rgba(rgb, a * 0.2) }} />
+      )}
+      {style === "box" && (
+        <div
+          className="absolute inset-0 rounded-[3px]"
+          style={{ background: rgba(rgb, a * 0.07), boxShadow: `inset 0 0 0 1px ${rgba(rgb, a * 0.75)}` }}
+        />
+      )}
+      {style === "underline" && (
+        <div
+          className="absolute left-[2%] right-[2%] rounded-full"
+          style={{ bottom: 2, height: thickness, background: rgba(rgb, a * 0.95) }}
+        />
+      )}
+      {hasLine && (
+        <div
+          ref={lineRef}
+          className="absolute rounded-full"
+          style={{
+            top: "8%",
+            bottom: "8%",
+            left: "0%",
+            width: thickness,
+            transform: "translateX(-50%)",
+            background: rgba(rgb, a),
+            boxShadow: `0 0 ${3 + thickness * 2}px ${rgba(rgb, a * 0.45)}`,
+          }}
+        />
+      )}
+      {settings.showNumber && label && (
+        <span
+          className="absolute -top-[13px] left-0 font-mono text-[9px] leading-[12px] tracking-tight"
+          style={{ color: rgba(rgb, Math.min(1, a + 0.3)) }}
+        >
+          {label}
+          {pass && <span className="ml-1 opacity-70">{pass}</span>}
+        </span>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page overlay
+
+export function BarMapPageOverlay({
+  state,
+  canonicalPage,
+}: {
+  state: ScorePdfBarMapState;
+  canonicalPage: number;
+}) {
+  const { editing, draft, bars, measures, active, followBars, sync, cursorStep, timeline, getTime } = state;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const [dragBox, setDragBox] = useState<BarBox | null>(null);
+  const edgeDragRef = useRef<{ index: number; edge: "left" | "right" | "top" | "bottom" } | null>(null);
+
+  const interactive = editing || followBars || Boolean(sync);
+
+  // In edit mode show every candidate; otherwise only the movement's bars
+  const shown = useMemo(() => {
+    if (editing && draft) {
+      const out: { box: BarBox; index: number; bar: number | null }[] = [];
+      draft.boxes.forEach((box, index) => {
+        if (box.p !== canonicalPage) return;
+        const bar = index - draft.start;
+        out.push({ box, index, bar: bar >= 0 && bar < draft.measures.length ? bar : null });
+      });
+      return out;
+    }
+    return bars
+      .map((box, bar) => ({ box, index: bar, bar: bar as number | null }))
+      .filter((b) => b.box.p === canonicalPage);
+  }, [editing, draft, bars, canonicalPage]);
+
+  const activePos = active?.pos ?? null;
+  const getFrac = useCallback(() => {
+    if (!timeline || activePos === null) return 0;
+    const hit = barAtTime(timeline, getTime());
+    if (!hit) return 0;
+    return hit.pos === activePos ? hit.frac : hit.pos > activePos ? 1 : 0;
+  }, [timeline, activePos, getTime]);
+
+  if (!shown.length && !editing) return null;
+
+  const pointFrom = (e: { clientX: number; clientY: number }) => {
+    const r = rootRef.current?.getBoundingClientRect();
+    if (!r || !r.width || !r.height) return { x: 0, y: 0 };
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  };
+
+  const markers = (m: BarMeasure | undefined) => {
+    if (!m) return "";
+    return `${m.rs ? "‖: " : ""}${m.n}${m.re ? " :‖" : ""}${m.e ? ` ${m.e.join(",")}.` : ""}${m.hold ? " 𝄐" : ""}`;
+  };
+
+  const selectedBox =
+    editing && draft && state.selected !== null ? draft.boxes[state.selected] : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className={`absolute inset-0 z-[25] ${interactive ? "" : "pointer-events-none"} ${
+        editing ? "cursor-crosshair" : ""
+      }`}
+      onPointerDown={(e) => {
+        if (!editing || e.target !== e.currentTarget) return;
+        dragRef.current = pointFrom(e);
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) return;
+        const p = pointFrom(e);
+        const s0 = dragRef.current;
+        setDragBox({
+          p: canonicalPage,
+          x0: Math.min(s0.x, p.x),
+          x1: Math.max(s0.x, p.x),
+          y0: Math.min(s0.y, p.y),
+          y1: Math.max(s0.y, p.y),
+        });
+      }}
+      onPointerUp={() => {
+        const box = dragBox;
+        dragRef.current = null;
+        setDragBox(null);
+        if (box && box.x1 - box.x0 > 0.02 && box.y1 - box.y0 > 0.01) {
+          state.addBoxOnPage({ p: box.p, x0: r4(box.x0), x1: r4(box.x1), y0: r4(box.y0), y1: r4(box.y1) });
+        }
+      }}
+    >
+      {shown.map(({ box, index, bar }) => {
+        const style: React.CSSProperties = {
+          left: `${box.x0 * 100}%`,
+          top: `${box.y0 * 100}%`,
+          width: `${(box.x1 - box.x0) * 100}%`,
+          height: `${(box.y1 - box.y0) * 100}%`,
+        };
+        if (editing) {
+          const isSelected = state.selected === index;
+          const inMovement = bar !== null;
+          const m = bar !== null ? measures[bar] : undefined;
+          const label = bar !== null ? markers(m) || String(bar + 1) : null;
+          return (
+            <button
+              key={`e-${index}`}
+              type="button"
+              style={style}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (state.splitArmed && state.selected === index) {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const frac = (e.clientX - r.left) / r.width;
+                  state.splitAt(index, box.x0 + frac * (box.x1 - box.x0));
+                  return;
+                }
+                state.setSelected(index);
+                state.setSplitArmed(false);
+              }}
+              title={label ? `Bar ${m?.n ?? ""}${typeof box.a === "number" ? " (pinned)" : ""}` : "Not part of this movement"}
+              className={`absolute rounded-[3px] border transition-colors ${
+                isSelected
+                  ? "border-[#d4af6a] bg-[#d4af6a]/15"
+                  : inMovement
+                    ? "border-[#d4af6a]/55 bg-[#d4af6a]/[0.04] hover:bg-[#d4af6a]/12"
+                    : "border-dashed border-stone-400/70 bg-stone-500/[0.04] hover:bg-stone-500/10"
+              } ${state.splitArmed && isSelected ? "cursor-col-resize" : "cursor-pointer"}`}
+            >
+              {label && (
+                <span
+                  className={`pointer-events-none absolute -top-[15px] left-0 whitespace-nowrap rounded-sm px-1 font-mono text-[9px] leading-[13px] ${
+                    typeof box.a === "number"
+                      ? "bg-[#d4af6a] text-[#1a1714]"
+                      : "bg-[#1a1714]/85 text-[#e3c27d]"
+                  }`}
+                >
+                  {label}
+                </span>
+              )}
+            </button>
+          );
+        }
+        const label = bar !== null ? (measures[bar]?.n ?? String(bar + 1)) : null;
+        const isCursor = Boolean(sync) && bar !== null && cursorStep?.i === bar;
+        const clickable = (followBars || Boolean(sync)) && bar !== null;
+        return (
+          <div
+            key={`b-${index}`}
+            style={style}
+            onClick={
+              clickable
+                ? (e) => {
+                    e.stopPropagation();
+                    if (sync && timeline) {
+                      const now = getTime();
+                      let best = -1;
+                      timeline.order.forEach((st, p) => {
+                        if (st.i !== bar) return;
+                        if (best < 0 || Math.abs(timeline.starts[p] - now) < Math.abs(timeline.starts[best] - now)) best = p;
+                      });
+                      if (best >= 0) state.redoFrom(best);
+                    } else if (bar !== null) {
+                      state.seekToBar(bar);
+                    }
+                  }
+                : undefined
+            }
+            title={
+              clickable && label
+                ? sync
+                  ? `Re-tap from bar ${label}`
+                  : `Play from bar ${label}`
+                : undefined
+            }
+            className={`absolute rounded-[3px] ${
+              clickable ? "cursor-pointer hover:bg-[#d4af6a]/[0.07]" : ""
+            } ${isCursor ? "outline-1 outline-dashed outline-[#d4af6a]/70 outline-offset-0" : ""}`}
+          />
+        );
+      })}
+
+      {!editing && active && bars[active.index]?.p === canonicalPage && (
+        <PlayheadMark
+          key={active.pos}
+          box={bars[active.index]}
+          label={measures[active.index]?.n ?? null}
+          pass={passLabel(active.k)}
+          settings={state.highlight}
+          getFrac={getFrac}
+        />
+      )}
+
+      {selectedBox && selectedBox.p === canonicalPage && state.selected !== null && (
+        <EdgeHandles
+          box={selectedBox}
+          onStart={(edge) => {
+            edgeDragRef.current = { index: state.selected as number, edge };
+          }}
+          onMove={(e) => {
+            const d = edgeDragRef.current;
+            if (!d) return;
+            const p = pointFrom(e);
+            state.moveEdge(d.index, d.edge, d.edge === "left" || d.edge === "right" ? p.x : p.y);
+          }}
+          onEnd={() => {
+            edgeDragRef.current = null;
+          }}
+        />
+      )}
+
+      {dragBox && (
+        <div
+          className="pointer-events-none absolute rounded-[3px] border border-dashed border-[#d4af6a]"
+          style={{
+            left: `${dragBox.x0 * 100}%`,
+            top: `${dragBox.y0 * 100}%`,
+            width: `${(dragBox.x1 - dragBox.x0) * 100}%`,
+            height: `${(dragBox.y1 - dragBox.y0) * 100}%`,
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function EdgeHandles({
+  box,
+  onStart,
+  onMove,
+  onEnd,
+}: {
+  box: BarBox;
+  onStart: (edge: "left" | "right" | "top" | "bottom") => void;
+  onMove: (e: React.PointerEvent) => void;
+  onEnd: () => void;
+}) {
+  const handle = (edge: "left" | "right" | "top" | "bottom") => {
+    const vertical = edge === "left" || edge === "right";
+    const pos: React.CSSProperties = vertical
+      ? {
+          left: `${(edge === "left" ? box.x0 : box.x1) * 100}%`,
+          top: `${box.y0 * 100}%`,
+          height: `${(box.y1 - box.y0) * 100}%`,
+          width: 12,
+          transform: "translateX(-50%)",
+        }
+      : {
+          top: `${(edge === "top" ? box.y0 : box.y1) * 100}%`,
+          left: `${box.x0 * 100}%`,
+          width: `${(box.x1 - box.x0) * 100}%`,
+          height: 12,
+          transform: "translateY(-50%)",
+        };
+    return (
+      <div
+        key={edge}
+        role="slider"
+        aria-label={`Move the ${edge} edge`}
+        aria-valuenow={Math.round((edge === "left" ? box.x0 : edge === "right" ? box.x1 : edge === "top" ? box.y0 : box.y1) * 1000)}
+        className={`group absolute z-[2] flex items-center justify-center ${vertical ? "cursor-ew-resize" : "cursor-ns-resize"}`}
+        style={pos}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          onStart(edge);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) onMove(e);
+        }}
+        onPointerUp={(e) => {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+          onEnd();
+        }}
+      >
+        <span
+          className={`rounded-full bg-[#d4af6a] shadow-[0_0_0_2px_rgba(18,17,15,0.5)] transition-transform group-hover:scale-125 ${
+            vertical ? "h-5 w-[3px]" : "h-[3px] w-5"
+          }`}
+        />
+      </div>
+    );
+  };
+  return <>{(["left", "right", "top", "bottom"] as const).map(handle)}</>;
+}
+
+// ---------------------------------------------------------------------------
+// Highlight settings with a live preview
+
+const STYLE_OPTIONS: { id: HighlightStyle; label: string }[] = [
+  { id: "line", label: "Line" },
+  { id: "underline", label: "Underline" },
+  { id: "wash", label: "Tint" },
+  { id: "line-wash", label: "Line + tint" },
+  { id: "box", label: "Frame" },
+];
+
+function StyleGlyph({ id }: { id: HighlightStyle }) {
+  const gold = "#d4af6a";
+  return (
+    <svg viewBox="0 0 36 18" className="h-[18px] w-9" aria-hidden>
+      {[3, 6, 9, 12, 15].map((y) => (
+        <line key={y} x1="1" x2="35" y1={y} y2={y} stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.6" />
+      ))}
+      <line x1="12" x2="12" y1="3" y2="15" stroke="currentColor" strokeOpacity="0.45" strokeWidth="0.7" />
+      <line x1="24" x2="24" y1="3" y2="15" stroke="currentColor" strokeOpacity="0.45" strokeWidth="0.7" />
+      {(id === "wash" || id === "line-wash") && <rect x="12" y="1" width="12" height="16" rx="1.5" fill={gold} fillOpacity="0.22" />}
+      {id === "box" && <rect x="12.5" y="1.5" width="11" height="15" rx="1.5" fill="none" stroke={gold} strokeWidth="0.9" />}
+      {id === "underline" && <line x1="13" x2="23" y1="17" y2="17" stroke={gold} strokeWidth="1.6" strokeLinecap="round" />}
+      {(id === "line" || id === "line-wash") && <line x1="17" x2="17" y1="2" y2="16" stroke={gold} strokeWidth="1.6" strokeLinecap="round" />}
+    </svg>
+  );
+}
+
+function HighlightPreview({ settings }: { settings: HighlightSettings }) {
+  const [bar, setBar] = useState(0);
+  const startRef = useRef(0);
+  const SECONDS = 1.4;
+  useEffect(() => {
+    startRef.current = performance.now();
+    const id = window.setInterval(() => {
+      const t = (performance.now() - startRef.current) / 1000;
+      setBar(Math.floor(t / SECONDS) % 3);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, []);
+  const getFrac = useCallback(() => {
+    const t = (performance.now() - startRef.current) / 1000;
+    return (t % SECONDS) / SECONDS;
+  }, []);
+  const edges = [0.04, 0.36, 0.68, 0.96];
+  return (
+    <div className="relative h-[58px] overflow-hidden rounded-md bg-[#f3efe6] px-2 pt-4">
+      <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="absolute inset-x-0 top-[16px] h-[30px] w-full" aria-hidden>
+        {[4, 9.5, 15, 20.5, 26].map((y) => (
+          <line key={y} x1="4" x2="96" y1={y} y2={y} stroke="#44403c" strokeOpacity="0.55" strokeWidth="0.35" vectorEffect="non-scaling-stroke" />
+        ))}
+        {edges.map((x) => (
+          <line key={x} x1={x * 100} x2={x * 100} y1="4" y2="26" stroke="#44403c" strokeOpacity="0.7" strokeWidth="0.8" vectorEffect="non-scaling-stroke" />
+        ))}
+        {[0.12, 0.22, 0.3, 0.44, 0.54, 0.62, 0.76, 0.86].map((x, i) => (
+          <ellipse key={x} cx={x * 100} cy={i % 2 ? 12 : 17} rx="1.6" ry="2.2" fill="#292524" />
+        ))}
+      </svg>
+      <PlayheadMark
+        key={bar}
+        box={{ x0: edges[bar], x1: edges[bar + 1], y0: 0.22, y1: 0.86 }}
+        label={String(23 + bar)}
+        settings={settings}
+        getFrac={getFrac}
+      />
+    </div>
+  );
+}
+
+function HighlightSettingsPanel({
+  settings,
+  onChange,
+}: {
+  settings: HighlightSettings;
+  onChange: (patch: Partial<HighlightSettings>) => void;
+}) {
+  const hasLine = settings.style === "line" || settings.style === "line-wash" || settings.style === "underline";
+  return (
+    <div className="space-y-2.5">
+      <HighlightPreview settings={settings} />
+      <div className="grid grid-cols-5 gap-1" role="radiogroup" aria-label="Highlight style">
+        {STYLE_OPTIONS.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={settings.style === o.id}
+            onClick={() => onChange({ style: o.id })}
+            className={`flex flex-col items-center gap-0.5 rounded-md border px-0.5 py-1 text-[9.5px] leading-tight transition cursor-pointer ${
+              settings.style === o.id
+                ? "border-[#d4af6a]/80 bg-[#d4af6a]/10 text-[#e3c27d]"
+                : "border-stone-800 text-stone-400 hover:border-stone-600 hover:text-stone-200"
+            }`}
+          >
+            <StyleGlyph id={o.id} />
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-[11px] text-stone-400">
+        <span>Colour</span>
+        <Segmented
+          value={settings.tone}
+          options={[
+            { value: "gold", label: "Gold" },
+            { value: "ink", label: "Ink" },
+          ]}
+          onChange={(v) => onChange({ tone: v as HighlightSettings["tone"] })}
+        />
+      </div>
+      <Slider
+        label="Strength"
+        min={0.2}
+        max={1}
+        step={0.05}
+        value={settings.strength}
+        display={`${Math.round(settings.strength * 100)}%`}
+        onChange={(v) => onChange({ strength: v })}
+      />
+      {hasLine && (
+        <Slider
+          label="Thickness"
+          min={1}
+          max={4}
+          step={0.5}
+          value={settings.thickness}
+          display={`${settings.thickness}px`}
+          onChange={(v) => onChange({ thickness: v })}
+        />
+      )}
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-stone-300">
+        {(settings.style === "line" || settings.style === "line-wash") && (
+          <Toggle label="Glide with the music" checked={settings.glide} onChange={(v) => onChange({ glide: v })} />
+        )}
+        <Toggle label="Bar number" checked={settings.showNumber} onChange={(v) => onChange({ showNumber: v })} />
+      </div>
+    </div>
+  );
+}
+
+function Segmented({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="inline-flex rounded-md border border-stone-700 p-0.5" role="radiogroup">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded px-2 py-0.5 text-[10.5px] transition cursor-pointer ${
+            value === o.value ? "bg-[#d4af6a] text-stone-950" : "text-stone-400 hover:text-stone-200"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Slider({
+  label,
+  min,
+  max,
+  step,
+  value,
+  display,
+  onChange,
+}: {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  display: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-[11px] text-stone-400">
+      <span className="w-16 shrink-0">{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1 flex-1 cursor-pointer accent-[#d4af6a]"
+      />
+      <span className="w-9 text-right font-mono text-[10px] text-stone-300">{display}</span>
+    </label>
+  );
+}
+
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="inline-flex cursor-pointer items-center gap-1.5">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-3 w-3 cursor-pointer accent-[#d4af6a]"
+      />
+      {label}
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar button + panel
+
+export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [countInput, setCountInput] = useState("");
+  const [showLook, setShowLook] = useState(false);
+  const s = state;
+  if (!s.isAdmin && (!s.available || s.unavailable || !s.hasMap)) return null;
+
+  const placed = s.bars.length;
+  const total = s.measures.length;
+  const draft = s.draft;
+  const draftPlaced = draft
+    ? Math.max(0, Math.min(draft.measures.length, draft.boxes.length - draft.start))
+    : 0;
+  const options = s.movementOptions.length
+    ? s.movementOptions
+    : [1, 2, 3, 4].map((n) => ({ number: n, label: `Movement ${n}` }));
+  const selBar =
+    draft && s.selected !== null && s.selected - draft.start >= 0 && s.selected - draft.start < draft.measures.length
+      ? s.selected - draft.start
+      : null;
+
+  return (
+    <div className="relative shrink-0">
+      <div className="inline-flex items-stretch rounded-md border border-stone-700 bg-stone-900 text-[11px]">
+        <button
+          type="button"
+          onClick={() => s.setPanelOpen(!s.panelOpen)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 font-medium transition cursor-pointer ${
+            s.panelOpen ? "text-[#e3c27d]" : "text-stone-300 hover:text-[#e3c27d]"
+          }`}
+          aria-expanded={s.panelOpen}
+        >
+          <ListMusic className="w-3 h-3" />
+          <span>Bars</span>
+          {s.hasMap && s.active && (
+            <span className="font-mono text-[10px] text-[#e3c27d]">{s.measures[s.active.index]?.n}</span>
+          )}
+        </button>
+        {s.hasMap && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.followBars}
+            onClick={() => s.setFollowBars(!s.followBars)}
+            title="Click a bar to play from there"
+            className={`border-l border-stone-700 px-2 py-1 transition cursor-pointer ${
+              s.followBars ? "bg-[#d4af6a] text-stone-950" : "text-stone-400 hover:text-stone-200"
+            }`}
+          >
+            Click to play
+          </button>
+        )}
+      </div>
+
+      {s.panelOpen && (
+        <div className="absolute right-0 top-full z-50 mt-1.5 max-h-[min(74vh,680px)] w-[22rem] overflow-y-auto rounded-xl border border-stone-700/90 bg-stone-950 p-3 text-left shadow-2xl">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#d4af6a]">Bar map</span>
+            <button
+              type="button"
+              onClick={() => s.setPanelOpen(false)}
+              className="rounded p-0.5 text-stone-500 hover:text-stone-200 cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {s.unavailable && (
+            <p className="mb-2 rounded-md border border-amber-700/50 bg-amber-950/30 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200/90">
+              {s.unavailable} You can map bars, but saving will fail until the tables exist.
+            </p>
+          )}
+          {!s.available ? (
+            <p className="text-[11.5px] leading-relaxed text-stone-400">
+              Bar maps attach to a registered edition. Match this PDF to the Opus registry first.
+            </p>
+          ) : (
+            <>
+              <label className="mb-2 flex items-center justify-between gap-2 text-[11.5px] text-stone-300">
+                <span>Movement</span>
+                <select
+                  value={s.editing ? (draft?.movement ?? s.movement) : s.shownMovement}
+                  disabled={s.editing || Boolean(s.sync)}
+                  onChange={(e) => s.setMovement(Number(e.target.value))}
+                  className="max-w-[200px] rounded-md border border-stone-700 bg-stone-900 px-1.5 py-1 text-[11.5px] text-stone-200"
+                >
+                  {options.map((o) => (
+                    <option key={o.number} value={o.number}>
+                      {o.label}
+                      {s.maps[o.number] ? " ✓" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {!s.editing && (
+                <p className="text-[11.5px] leading-relaxed text-stone-400">
+                  {s.hasMap ? (
+                    <>
+                      {placed} of {total} bars placed
+                      {s.repeats.length ? ` · ${s.repeats.length} repeat${s.repeats.length > 1 ? "s" : ""}` : ""}.{" "}
+                      {!s.playingThisWork
+                        ? "Play a recording of this work to follow along."
+                        : s.synced
+                          ? "Following bar timings tapped for this recording."
+                          : "Following an estimate from the movement's length. Sync it to the recording for bar accuracy."}
+                    </>
+                  ) : (
+                    "This movement isn't mapped on this edition yet."
+                  )}
+                </p>
+              )}
+
+              {s.hasMap && !s.editing && (
+                <div className="mt-3 rounded-lg border border-stone-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowLook((v) => !v)}
+                    aria-expanded={showLook}
+                    className="flex w-full items-center justify-between px-2.5 py-2 text-[11px] font-medium text-stone-300 hover:text-stone-100 cursor-pointer"
+                  >
+                    Highlight while playing
+                    <span className="text-[10px] font-normal text-stone-500">
+                      {STYLE_OPTIONS.find((o) => o.id === s.highlight.style)?.label} · {showLook ? "Hide" : "Adjust"}
+                    </span>
+                  </button>
+                  {showLook && (
+                    <div className="border-t border-stone-800 p-2.5">
+                      <HighlightSettingsPanel settings={s.highlight} onChange={s.setHighlight} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {s.isAdmin && !s.editing && !s.sync && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <PanelButton onClick={s.beginEdit}>{s.hasMap ? "Edit bars" : "Map bars"}</PanelButton>
+                  {s.hasMap && (
+                    <PanelButton
+                      onClick={s.startSync}
+                      disabled={!s.hasRecording}
+                      title={s.hasRecording ? undefined : "Play one of this work's recordings first"}
+                    >
+                      Sync to recording
+                    </PanelButton>
+                  )}
+                </div>
+              )}
+
+              {s.sync && (
+                <p className="mt-2 rounded-md border border-[#d4af6a]/30 bg-[#d4af6a]/[0.06] px-2 py-1.5 text-[11px] leading-relaxed text-stone-300">
+                  Syncing to the recording. The tap button and the timing strip are at the bottom of the viewer.
+                </p>
+              )}
+
+              {s.editing && draft && (
+                <div className="space-y-2.5">
+                  <div className="rounded-lg border border-stone-800 p-2.5">
+                    <p className="text-[11px] font-medium text-stone-300">1. Bars in this movement</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
+                      {draft.measures.length
+                        ? `${draft.measures.length} bars · ${draft.source ?? ""}`
+                        : "Load its MusicXML (.musicxml or .mxl) or type the bar count."}
+                    </p>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <PanelButton onClick={() => fileRef.current?.click()}>Load MusicXML</PanelButton>
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        accept=".musicxml,.xml,.mxl"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void s.loadMusicXml(f);
+                          e.target.value = "";
+                        }}
+                      />
+                      <span className="text-[11px] text-stone-600">or</span>
+                      <input
+                        inputMode="numeric"
+                        value={countInput}
+                        onChange={(e) => setCountInput(e.target.value.replace(/\D/g, ""))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") s.setBarCount(Number(countInput));
+                        }}
+                        onBlur={() => countInput && s.setBarCount(Number(countInput))}
+                        placeholder="Bars"
+                        aria-label="Bar count"
+                        className="w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-1 text-[11px] text-stone-200"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-stone-800 p-2.5">
+                    <p className="text-[11px] font-medium text-stone-300">2. Find and fix bars on the PDF</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
+                      {draft.boxes.length
+                        ? `${draftPlaced} of ${draft.measures.length || "?"} bars placed. Click the first box of a line and pin the number printed there; the line is fitted to the right bar count.`
+                        : "Reads the barlines on every page."}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <PanelButton onClick={() => void s.detectBars()} disabled={Boolean(s.detecting)}>
+                        {s.detecting && <Loader2 className="w-3 h-3 animate-spin" />}
+                        {s.detecting
+                          ? `Reading page ${s.detecting.done} of ${s.detecting.total}`
+                          : draft.boxes.length
+                            ? "Find bars again"
+                            : "Find bars on all pages"}
+                      </PanelButton>
+                    </div>
+                    {draft.boxes.length > 0 && (
+                      <p className="mt-2 text-[10.5px] leading-relaxed text-stone-500">
+                        Drag a box&apos;s gold handles to move its edges (a shared barline moves both bars). Keys:{" "}
+                        <Kbd>←</Kbd>
+                        <Kbd>→</Kbd> right edge, <Kbd>⌥</Kbd> + arrows left/bottom edge, <Kbd>↑</Kbd>
+                        <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar, <Kbd>⌫</Kbd> remove.
+                        Drag on empty paper to add a bar.
+                      </p>
+                    )}
+                    {s.selected !== null && draft.boxes[s.selected] && (
+                      <div className="mt-2 space-y-2 border-t border-stone-800 pt-2">
+                        <span className="block text-[10.5px] text-stone-500">
+                          Selected box{" "}
+                          {selBar !== null ? `· bar ${draft.measures[selBar]?.n}` : "· outside the movement"}
+                        </span>
+                        <PinInput
+                          key={`pin-${s.selected}`}
+                          initial={
+                            typeof draft.boxes[s.selected].a === "number"
+                              ? (draft.measures[draft.boxes[s.selected].a as number]?.n ?? "")
+                              : ""
+                          }
+                          onPin={s.pinSelected}
+                          onUnpin={typeof draft.boxes[s.selected].a === "number" ? s.unpinSelected : undefined}
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          <ActionButton onClick={s.markStart}>Movement starts here</ActionButton>
+                          <ActionButton onClick={() => s.setSplitArmed(!s.splitArmed)} active={s.splitArmed}>
+                            {s.splitArmed ? "Click where to split" : "Split"}
+                          </ActionButton>
+                          <ActionButton onClick={s.insertAfterSelected}>Add bar after</ActionButton>
+                          <ActionButton onClick={s.mergeSelected}>Merge with next</ActionButton>
+                          <ActionButton onClick={s.removeSelected}>Remove</ActionButton>
+                        </div>
+                        {selBar !== null && draft.measures[selBar] && (
+                          <BarDetails
+                            key={`d-${selBar}`}
+                            measure={draft.measures[selBar]}
+                            onChange={(patch) => s.updateMeasure(selBar, patch)}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-stone-800 p-2.5">
+                    <p className="text-[11px] font-medium text-stone-300">3. Repeats</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
+                      {repeatSections(draft.measures).length
+                        ? repeatSections(draft.measures)
+                            .map((r) => `Bars ${r.from}–${r.to}${r.times > 2 ? ` ×${r.times}` : ""}`)
+                            .join(" · ")
+                        : "None found. Select a bar to mark where a repeat starts or ends."}
+                    </p>
+                    <p className="mt-1 text-[10.5px] leading-relaxed text-stone-600">
+                      Read from the MusicXML. Each recording can leave a repeat out when you sync it.
+                    </p>
+                  </div>
+
+                  {s.error && <p className="text-[11px] text-red-300">{s.error}</p>}
+
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void s.saveMap()}
+                      disabled={s.saving || !draft.measures.length}
+                      className="rounded-md bg-[#d4af6a] px-3 py-1 text-[11px] font-medium text-stone-950 disabled:opacity-40 cursor-pointer"
+                    >
+                      {s.saving ? "Saving…" : "Save bar map"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={s.cancelEdit}
+                      className="rounded-md border border-stone-700 px-3 py-1 text-[11px] text-stone-300 hover:text-stone-100 cursor-pointer"
+                    >
+                      {draft.dirty ? "Discard" : "Done"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BarDetails({
+  measure,
+  onChange,
+}: {
+  measure: BarMeasure;
+  onChange: (patch: Partial<BarMeasure>) => void;
+}) {
+  const [label, setLabel] = useState(measure.n);
+  const hold = measure.hold ?? 0;
+  const ending = measure.e?.join(",") ?? "";
+  return (
+    <div className="space-y-1.5 rounded-md bg-stone-900/70 p-2">
+      <form
+        className="flex items-center gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (label.trim() && label.trim() !== measure.n) onChange({ n: label });
+        }}
+      >
+        <label className="w-14 text-[10.5px] text-stone-400" htmlFor="bar-label-input">
+          Number
+        </label>
+        <input
+          id="bar-label-input"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onBlur={() => label.trim() && label.trim() !== measure.n && onChange({ n: label })}
+          className="w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
+        />
+        <span className="text-[10px] text-stone-600">renames this bar</span>
+      </form>
+      <div className="flex items-center gap-1.5">
+        <span className="w-14 text-[10.5px] text-stone-400">Repeat</span>
+        <ActionButton onClick={() => onChange({ rs: !measure.rs })} active={Boolean(measure.rs)}>
+          ‖: starts
+        </ActionButton>
+        <ActionButton onClick={() => onChange({ re: measure.re ? undefined : 2 })} active={Boolean(measure.re)}>
+          ends :‖
+        </ActionButton>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <span className="w-14 text-[10.5px] text-stone-400">Ending</span>
+        {[
+          { v: "", label: "None" },
+          { v: "1", label: "1st" },
+          { v: "2", label: "2nd" },
+        ].map((o) => (
+          <ActionButton
+            key={o.v || "none"}
+            onClick={() => onChange({ e: o.v ? [Number(o.v)] : undefined })}
+            active={ending === o.v}
+          >
+            {o.label}
+          </ActionButton>
+        ))}
+      </div>
+      <div className="flex items-center gap-1.5">
+        <span className="w-14 text-[10.5px] text-stone-400">Pause</span>
+        <button
+          type="button"
+          onClick={() => onChange({ hold: Math.max(0, hold - 1) || undefined })}
+          disabled={!hold}
+          className="rounded border border-stone-700 p-0.5 text-stone-300 disabled:opacity-30 cursor-pointer"
+          aria-label="Shorter pause"
+        >
+          <Minus className="h-3 w-3" />
+        </button>
+        <span className="w-20 text-center font-mono text-[10.5px] text-stone-300">
+          {hold ? `+${hold} beat${hold === 1 ? "" : "s"}` : "none"}
+        </span>
+        <button
+          type="button"
+          onClick={() => onChange({ hold: hold + 1 })}
+          className="rounded border border-stone-700 p-0.5 text-stone-300 cursor-pointer"
+          aria-label="Longer pause"
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+        <span className="text-[10px] leading-tight text-stone-600">fermata or rest, used until timings are tapped</span>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sync dock: tap the downbeats, then fix them on a timing strip
+
+const fmtTime = (sec: number) => {
+  const s0 = Math.max(0, sec);
+  const m = Math.floor(s0 / 60);
+  const s1 = s0 - m * 60;
+  return `${m}:${s1 < 10 ? "0" : ""}${s1.toFixed(1)}`;
+};
+
+export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
+  const s = state;
+  const [redoLabel, setRedoLabel] = useState("");
+  const [redoPass, setRedoPass] = useState(1);
+  if (!s.sync) return null;
+  const tl = s.timeline;
+  const step = s.cursorStep;
+  const nextLabel = step ? s.measures[step.i]?.n : null;
+  const done = !step;
+  const redoIndex = s.measures.findIndex((m) => m.n === redoLabel.trim());
+  const passes = tl && redoIndex >= 0 ? tl.order.filter((o) => o.i === redoIndex).length : 0;
+
+  return (
+    <div className="relative z-20 shrink-0 border-b border-stone-800 bg-[#14120f] px-3 pb-2.5 pt-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            s.tapNow();
+          }}
+          disabled={done}
+          className="group flex h-12 min-w-[9.5rem] flex-col items-start justify-center rounded-lg bg-[#d4af6a] px-3.5 text-left text-stone-950 shadow-[0_6px_18px_rgba(212,175,106,0.18)] transition active:scale-[0.98] disabled:opacity-40 cursor-pointer"
+        >
+          <span className="text-[10px] font-semibold uppercase tracking-wider opacity-70">
+            {s.isPlaying ? "Tap on the downbeat" : "Press to play"}
+          </span>
+          <span className="font-serif text-[15px] font-semibold leading-tight">
+            {done ? "All bars timed" : `Bar ${nextLabel}`}
+            {step && step.k > 1 && (
+              <span className="ml-1 font-sans text-[10.5px] font-medium opacity-75">{passLabel(step.k)}</span>
+            )}
+          </span>
+        </button>
+
+        <div className="min-w-[10rem] text-[10.5px] leading-relaxed text-stone-400">
+          <div>
+            <Kbd>Space</Kbd> or <Kbd>B</Kbd> taps · <Kbd>⌫</Kbd> undo
+          </div>
+          <div className="text-stone-500">
+            {s.sync.taps.length} bar{s.sync.taps.length === 1 ? "" : "s"} timed · click a bar on the score to re-tap from it
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={s.undoTap}
+          disabled={!s.sync.history.length}
+          className="inline-flex items-center gap-1 rounded-md border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:text-stone-100 disabled:opacity-35 cursor-pointer"
+        >
+          <Undo2 className="h-3 w-3" /> Undo
+        </button>
+
+        <form
+          className="flex items-center gap-1 text-[11px] text-stone-400"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!tl || redoIndex < 0) return;
+            const pos = positionOf(tl.order, redoIndex, Math.min(redoPass, Math.max(1, passes)));
+            if (pos >= 0) s.redoFrom(pos);
+          }}
+        >
+          <span>Re-tap from bar</span>
+          <input
+            value={redoLabel}
+            onChange={(e) => setRedoLabel(e.target.value)}
+            inputMode="numeric"
+            aria-label="Bar to re-tap from"
+            className="w-12 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
+          />
+          {passes > 1 && (
+            <select
+              value={redoPass}
+              onChange={(e) => setRedoPass(Number(e.target.value))}
+              aria-label="Which time through"
+              className="rounded-md border border-stone-700 bg-stone-900 px-1 py-0.5 text-[11px] text-stone-200"
+            >
+              {Array.from({ length: passes }, (_, i) => (
+                <option key={i} value={i + 1}>
+                  {i === 0 ? "1st time" : passLabel(i + 1)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="submit"
+            disabled={redoIndex < 0}
+            className="inline-flex items-center gap-1 rounded-md border border-stone-700 px-1.5 py-0.5 text-stone-300 hover:text-stone-100 disabled:opacity-35 cursor-pointer"
+          >
+            <Redo2 className="h-3 w-3" /> Go
+          </button>
+        </form>
+
+        <div className="flex items-center gap-1.5 text-[11px] text-stone-400">
+          <span>Speed</span>
+          <Segmented
+            value={String(s.playbackRate)}
+            options={[
+              { value: "0.5", label: "0.5×" },
+              { value: "0.75", label: "0.75×" },
+              { value: "1", label: "1×" },
+            ]}
+            onChange={(v) => s.setPlaybackRate(Number(v))}
+          />
+        </div>
+
+        <div className="flex items-center gap-1 text-[11px] text-stone-400">
+          <span>All taps</span>
+          <button
+            type="button"
+            onClick={() => s.shiftAll(-0.05)}
+            className="rounded-md border border-stone-700 px-1.5 py-0.5 font-mono text-[10.5px] text-stone-300 hover:text-stone-100 cursor-pointer"
+            title="Move every tap 50 ms earlier"
+          >
+            −50ms
+          </button>
+          <button
+            type="button"
+            onClick={() => s.shiftAll(0.05)}
+            className="rounded-md border border-stone-700 px-1.5 py-0.5 font-mono text-[10.5px] text-stone-300 hover:text-stone-100 cursor-pointer"
+            title="Move every tap 50 ms later"
+          >
+            +50ms
+          </button>
+        </div>
+
+        {s.repeats.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-stone-400">
+            {s.repeats.map((r) => (
+              <Toggle
+                key={r.key}
+                label={`Repeat ${r.from}–${r.to} played`}
+                checked={!s.sync!.skip.includes(r.key)}
+                onChange={() => s.toggleSkip(r.key)}
+              />
+            ))}
+          </div>
+        )}
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void s.saveSync()}
+            disabled={s.saving || !s.sync.dirty}
+            className="rounded-md bg-[#d4af6a] px-3 py-1 text-[11px] font-medium text-stone-950 disabled:opacity-40 cursor-pointer"
+          >
+            {s.saving ? "Saving…" : `Save ${s.sync.taps.length} timings`}
+          </button>
+          <button
+            type="button"
+            onClick={s.cancelSync}
+            className="rounded-md border border-stone-700 px-3 py-1 text-[11px] text-stone-300 hover:text-stone-100 cursor-pointer"
+          >
+            {s.sync.dirty ? "Discard" : "Close"}
+          </button>
+        </div>
+      </div>
+      {tl && <TimingStrip state={s} timeline={tl} />}
+    </div>
+  );
+}
+
+function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline: BarTimeline }) {
+  const s = state;
+  const [len, setLen] = useState(16);
+  const [follow, setFollow] = useState(true);
+  const [manualStart, setManualStart] = useState(0);
+  const [, setTick] = useState(0);
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ pos: number; lo: number; hi: number } | null>(null);
+  const getTime = s.getTime;
+
+  // Re-render a few times a second so bars scroll in; the motion itself runs on rAF
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 400);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const windowStart = useCallback(
+    () => (follow ? getTime() - len * 0.3 : manualStart),
+    [follow, getTime, len, manualStart]
+  );
+  const base = windowStart();
+
+  useEffect(() => {
+    let raf = 0;
+    const loop = () => {
+      const start = windowStart();
+      if (layerRef.current) layerRef.current.style.transform = `translateX(${(-(start - base) / len) * 100}%)`;
+      if (playheadRef.current) playheadRef.current.style.left = `${((getTime() - start) / len) * 100}%`;
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [windowStart, base, len, getTime]);
+
+  const { order, starts } = timeline;
+  const measures = s.measures;
+  const tappedPos = useMemo(() => {
+    const keyPos = new Map<string, number>();
+    order.forEach((st, p) => keyPos.set(`${measures[st.i]?.n}|${st.k}`, p));
+    const out = new Map<number, number>();
+    for (const t of s.sync?.taps ?? []) {
+      const p = keyPos.get(`${t.m}|${t.k ?? 1}`);
+      if (p !== undefined) out.set(p, t.sec);
+    }
+    return out;
+  }, [order, measures, s.sync]);
+
+  const from = base - len * 0.4;
+  const to = base + len * 1.6;
+  const visible: number[] = [];
+  for (let p = 0; p < order.length; p++) {
+    if (starts[p + 1] < from) continue;
+    if (starts[p] > to) break;
+    visible.push(p);
+  }
+  const pct = (sec: number) => `${((sec - base) / len) * 100}%`;
+  const tickStep = len <= 8 ? 1 : len <= 20 ? 2 : len <= 45 ? 5 : 10;
+  const ticks: number[] = [];
+  for (let t = Math.ceil(from / tickStep) * tickStep; t <= to; t += tickStep) ticks.push(t);
+
+  const secAt = (clientX: number) => {
+    const r = areaRef.current?.getBoundingClientRect();
+    if (!r) return 0;
+    return windowStart() + ((clientX - r.left) / r.width) * len;
+  };
+
+  const tappedSorted = [...tappedPos.entries()].sort((a, b) => a[0] - b[0]);
+  const neighbours = (pos: number) => {
+    let lo = -Infinity;
+    let hi = Infinity;
+    for (const [p, sec] of tappedSorted) {
+      if (p < pos) lo = sec;
+      else if (p > pos) {
+        hi = sec;
+        break;
+      }
+    }
+    return { lo: lo + 0.05, hi: hi - 0.05 };
+  };
+
+  return (
+    <div className="mt-2 flex items-stretch gap-2">
+      <div
+        ref={areaRef}
+        className="relative h-[52px] flex-1 select-none overflow-hidden rounded-md border border-stone-800 bg-stone-950"
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            setLen((l) => clamp(l * Math.exp(e.deltaY * 0.002), 4, 90));
+          } else {
+            const start = windowStart();
+            setFollow(false);
+            setManualStart(start + ((e.deltaX || e.deltaY) / 600) * len);
+          }
+        }}
+      >
+        <div ref={layerRef} className="absolute inset-0 will-change-transform">
+          {visible.map((p) => {
+            const st = order[p];
+            const isActive = s.active?.pos === p;
+            const isCursor = s.cursor === p;
+            const left = pct(starts[p]);
+            const width = `${((starts[p + 1] - starts[p]) / len) * 100}%`;
+            return (
+              <button
+                key={`blk-${p}`}
+                type="button"
+                onClick={() => s.seekTime(Math.max(0, starts[p]), true)}
+                title={`Bar ${measures[st.i]?.n}${st.k > 1 ? ` (${passLabel(st.k)})` : ""} · ${fmtTime(starts[p])} · click to play from here`}
+                className={`absolute top-1 h-[30px] overflow-hidden border-l border-transparent px-1 text-left font-mono text-[10px] leading-[30px] transition-colors cursor-pointer ${
+                  isActive
+                    ? "bg-[#d4af6a]/25 text-[#f3efe6]"
+                    : p % 2
+                      ? "bg-stone-800/45 text-stone-400 hover:bg-stone-700/50"
+                      : "bg-stone-800/25 text-stone-400 hover:bg-stone-700/50"
+                } ${isCursor ? "outline-1 outline-dashed outline-[#d4af6a]/70 -outline-offset-1" : ""}`}
+                style={{ left, width }}
+              >
+                {measures[st.i]?.n}
+                {st.k > 1 && <sup className="ml-px text-[8px] text-[#e3c27d]">{st.k}</sup>}
+              </button>
+            );
+          })}
+          {visible.map((p) => {
+            const tapped = tappedPos.has(p);
+            return (
+              <div
+                key={`edge-${p}`}
+                role="slider"
+                aria-label={`Downbeat of bar ${measures[order[p].i]?.n}`}
+                aria-valuenow={Math.round(starts[p] * 100) / 100}
+                title={
+                  tapped
+                    ? "Drag to move this downbeat · double-click to let it follow its neighbours again"
+                    : "Drag to fix this downbeat"
+                }
+                className="group absolute top-0 z-[1] flex h-[38px] w-3 -translate-x-1/2 cursor-ew-resize justify-center"
+                style={{ left: pct(starts[p]) }}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  const start = windowStart();
+                  setFollow(false);
+                  setManualStart(start);
+                  const { lo, hi } = neighbours(p);
+                  dragRef.current = { pos: p, lo, hi };
+                }}
+                onPointerMove={(e) => {
+                  const d = dragRef.current;
+                  if (!d || d.pos !== p) return;
+                  s.setAnchor(p, clamp(secAt(e.clientX), d.lo, d.hi));
+                }}
+                onPointerUp={(e) => {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                  dragRef.current = null;
+                }}
+                onDoubleClick={() => tapped && s.removeAnchor(p)}
+              >
+                <span
+                  className={`h-full transition-colors ${
+                    tapped
+                      ? "w-[2px] bg-[#d4af6a]"
+                      : "w-px bg-stone-600 group-hover:bg-stone-300"
+                  }`}
+                />
+                {tapped && <span className="absolute -top-0.5 h-1.5 w-1.5 rounded-full bg-[#d4af6a]" />}
+              </div>
+            );
+          })}
+          {ticks.map((t) => (
+            <span
+              key={`t-${t}`}
+              className="pointer-events-none absolute bottom-0.5 -translate-x-1/2 font-mono text-[8.5px] text-stone-600"
+              style={{ left: pct(t) }}
+            >
+              {fmtTime(t).replace(/\.0$/, "")}
+            </span>
+          ))}
+        </div>
+        <div
+          ref={playheadRef}
+          className="pointer-events-none absolute inset-y-0 z-[2] w-px bg-[#f3efe6]/80"
+          style={{ left: "30%" }}
+        />
+      </div>
+      <div className="flex flex-col justify-between gap-1">
+        <div className="flex gap-1">
+          <button
+            type="button"
+            onClick={() => setLen((l) => clamp(l * 1.5, 4, 90))}
+            className="rounded border border-stone-700 p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
+            aria-label="Show more time"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLen((l) => clamp(l / 1.5, 4, 90))}
+            className="rounded border border-stone-700 p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
+            aria-label="Zoom in"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => setFollow(true)}
+          aria-pressed={follow}
+          className={`rounded border px-1.5 py-0.5 text-[10px] transition cursor-pointer ${
+            follow ? "border-[#d4af6a]/70 text-[#e3c27d]" : "border-stone-700 text-stone-400 hover:text-stone-100"
+          }`}
+        >
+          Follow
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Small pieces
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="mx-px rounded bg-stone-800 px-1 font-mono text-[9.5px] text-stone-300">{children}</kbd>
+  );
+}
+
+function PanelButton({
+  children,
+  onClick,
+  disabled,
+  title,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className="inline-flex items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+    >
+      {children}
+    </button>
+  );
+}
+
+function PinInput({
+  initial,
+  onPin,
+  onUnpin,
+}: {
+  initial: string;
+  onPin: (label: string) => void;
+  onUnpin?: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  return (
+    <form
+      className="flex w-full items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim()) onPin(value);
+      }}
+    >
+      <label className="text-[10.5px] text-stone-400" htmlFor="bar-pin-input">
+        This box is printed bar
+      </label>
+      <input
+        id="bar-pin-input"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        inputMode="numeric"
+        className="w-14 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
+      />
+      <button
+        type="submit"
+        className="rounded-md border border-[#d4af6a]/60 bg-[#d4af6a]/10 px-2 py-0.5 text-[10.5px] text-[#e3c27d] hover:bg-[#d4af6a]/20 cursor-pointer"
+      >
+        Pin
+      </button>
+      {onUnpin && (
+        <button
+          type="button"
+          onClick={onUnpin}
+          className="text-[10.5px] text-stone-500 hover:text-stone-300 cursor-pointer"
+        >
+          Unpin
+        </button>
+      )}
+    </form>
+  );
+}
+
+function ActionButton({
+  children,
+  onClick,
+  active,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  active?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={`rounded-md border px-2 py-0.5 text-[10.5px] transition cursor-pointer ${
+        active
+          ? "border-[#d4af6a] bg-[#d4af6a]/15 text-[#e3c27d]"
+          : "border-stone-700 bg-stone-900 text-stone-300 hover:border-[#d4af6a]/60"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}

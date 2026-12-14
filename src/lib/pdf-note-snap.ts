@@ -661,6 +661,8 @@ export function analyzeInkBuffer(
     if (strokes.length === 0) return null;
     const rightmost = strokes[strokes.length - 1];
     const glyph = strokes.filter((st) => st.x0 >= rightmost.x1 - sp * 1.15);
+    // A stroke wider than a glyph (a beam or smudge) leaves nothing to read
+    if (glyph.length === 0) return null;
     const cxOf = (st: VStroke) => (st.x0 + st.x1) * 0.5;
     if (glyph.length >= 2) {
       const a = glyph[glyph.length - 2];

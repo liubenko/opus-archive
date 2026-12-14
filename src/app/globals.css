@@ -473,3 +473,17 @@ body {
 .opus-range:focus-visible::-webkit-slider-thumb { transform: scale(1.2); }
 .opus-range:focus-visible { outline: none; }
 .opus-range:focus-visible::-webkit-slider-runnable-track { box-shadow: 0 0 0 3px rgba(212, 175, 106, 0.25); }
+
+/* PDF bar map: the bar sounding in the recording settles in softly */
+@keyframes opus-bar-mark-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.opus-bar-mark {
+  animation: opus-bar-mark-in 160ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .opus-bar-mark {
+    animation: none;
+  }
+}
