@@ -6,7 +6,7 @@
  * Bars are keyed by their MusicXML measure number ("0" for a pickup, "1", …),
  * so one recording sync serves every PDF edition mapped to that movement.
  */
-import type { DetectedPdfStaff, PageNotationMap } from "./pdf-note-snap";
+import type { DetectedPdfNote, DetectedPdfStaff, PageNotationMap } from "./pdf-note-snap";
 
 export interface BarMeasure {
   /** Measure number as printed/encoded ("0" pickup, "1", "12a", …) */
@@ -284,7 +284,8 @@ export function barBoxesFromNotation(
 ): BarBox[] {
   const boxes: BarBox[] = [];
   for (const system of groupSystems(map.staves, aspect, joined)) {
-    boxes.push(...boxesForSystem(system, page, aspect));
+    const ids = new Set(system.map((st) => st.index));
+    boxes.push(...boxesForSystem(system, page, aspect, map.notes.filter((n) => ids.has(n.staffIndex))));
   }
   return boxes;
 }
@@ -361,7 +362,12 @@ function sharesBarlines(a: DetectedPdfStaff, b: DetectedPdfStaff, aspect: number
   return matched / Math.max(ab.length, bb.length) >= 0.6;
 }
 
-function boxesForSystem(system: DetectedPdfStaff[], page: number, aspect: number): BarBox[] {
+function boxesForSystem(
+  system: DetectedPdfStaff[],
+  page: number,
+  aspect: number,
+  notes: DetectedPdfNote[] = []
+): BarBox[] {
   const top = system[0];
   const bottom = system[system.length - 1];
   const sp = Math.max(...system.map((s) => s.staffSpace));
@@ -380,9 +386,13 @@ function boxesForSystem(system: DetectedPdfStaff[], page: number, aspect: number
   }
   // Real barlines run through every staff of a small system (stems don't)
   const need = system.length <= 2 ? system.length : Math.ceil(system.length * 0.6);
+  // Engravers keep noteheads clear of barlines; a "barline" touching one is its stem
+  const pad = spX * 0.3;
+  const onNotehead = (bx: number) => notes.some((n) => Math.abs(n.x - bx) <= n.w / 2 + pad);
   const barlines = clusters
     .filter((c) => c.length >= need)
-    .map((c) => c.reduce((s, x) => s + x, 0) / c.length);
+    .map((c) => c.reduce((s, x) => s + x, 0) / c.length)
+    .filter((bx) => !onNotehead(bx));
 
   const edges = [xStart];
   for (const bx of barlines) {

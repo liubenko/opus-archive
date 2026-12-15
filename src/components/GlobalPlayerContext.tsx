@@ -67,6 +67,8 @@ interface GlobalPlayerContextValue {
     options?: { startSeconds?: number; autoPlay?: boolean }
   ) => void;
   togglePlay: () => void;
+  /** Play or pause explicitly (YouTube); no-op for other platforms */
+  setPlaying: (play: boolean) => void;
   seekTo: (seconds: number, autoPlay?: boolean) => void;
   nudge: (deltaSeconds: number) => void;
   switchPlatform: (platform: StreamingPlatform) => void;
@@ -449,6 +451,16 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [isPlaying, sendYtCommand]);
 
+  const setPlaying = useCallback(
+    (play: boolean) => {
+      const cur = trackRef.current;
+      if (!cur || cur.platform !== "youtube") return;
+      sendYtCommand(play ? "playVideo" : "pauseVideo");
+      setIsPlaying(play);
+    },
+    [sendYtCommand]
+  );
+
   const nudge = useCallback(
     (deltaSeconds: number) => {
       seekTo(currentTimeRef.current + deltaSeconds, true);
@@ -663,6 +675,7 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
         registerYouTubeIframe,
         playTrack,
         togglePlay,
+        setPlaying,
         seekTo,
         nudge,
         switchPlatform,
