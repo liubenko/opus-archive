@@ -32,6 +32,7 @@ import {
   ChevronDown,
   AlertTriangle,
   Bookmark,
+  BrushCleaning,
   Download,
   Play,
   Plus,
@@ -39,6 +40,7 @@ import {
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
+import { CleanupBar, CleanupOverlay, placeMaskPath, usePrintedCleanup, type CleanupMark } from "@/components/ScorePdfCleanup";
 import { ScoreViewerVideoTile, type Corner as VideoCorner } from "@/components/ScoreViewerVideoTile";
 import {
   BarMapControl,
@@ -355,6 +357,8 @@ interface HistoryEntry {
   layerKey: number | "scratch";
   page: number;
   bucket: PageDataBucket;
+  /** Entries sharing a group (a clean-up across pages) undo and redo together */
+  group?: string;
 }
 
 function cloneBucket(b: PageDataBucket): PageDataBucket {
@@ -1620,31 +1624,104 @@ export function ScorePdfPreviewModal({
     []
   );
 
-  const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const last = undoStack[undoStack.length - 1];
-    const currentSnap = cloneBucket(getActiveBucket(last.layerKey, last.page));
-    setUndoStack((prev) => prev.slice(0, -1));
-    setRedoStack((prev) => [
-      ...prev.slice(-39),
-      { layerKey: last.layerKey, page: last.page, bucket: currentSnap },
-    ]);
-    applyBucketSnapshot(last.layerKey, last.page, last.bucket);
-    setSelectedMarkIds(new Set());
-  }, [undoStack, getActiveBucket, applyBucketSnapshot]);
+  /** Moves the newest step (or whole group of steps) from one stack to the other. */
+  const stepHistory = useCallback(
+    (
+      from: HistoryEntry[],
+      setFrom: React.Dispatch<React.SetStateAction<HistoryEntry[]>>,
+      setTo: React.Dispatch<React.SetStateAction<HistoryEntry[]>>
+    ) => {
+      if (from.length === 0) return;
+      const last = from[from.length - 1];
+      let k = from.length - 1;
+      while (last.group && k > 0 && from[k - 1].group === last.group) k--;
+      const steps = from.slice(k);
+      const back = steps.map((h) => ({ ...h, bucket: cloneBucket(getActiveBucket(h.layerKey, h.page)) }));
+      setFrom((prev) => prev.slice(0, k));
+      setTo((prev) => [...(steps.length > 1 ? prev : prev.slice(-39)), ...back]);
+      steps.forEach((h) => applyBucketSnapshot(h.layerKey, h.page, h.bucket));
+      setSelectedMarkIds(new Set());
+    },
+    [getActiveBucket, applyBucketSnapshot]
+  );
+  const handleUndo = useCallback(
+    () => stepHistory(undoStack, setUndoStack, setRedoStack),
+    [undoStack, stepHistory]
+  );
+  const handleRedo = useCallback(
+    () => stepHistory(redoStack, setRedoStack, setUndoStack),
+    [redoStack, stepHistory]
+  );
 
-  const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1];
-    const currentSnap = cloneBucket(getActiveBucket(next.layerKey, next.page));
-    setRedoStack((prev) => prev.slice(0, -1));
-    setUndoStack((prev) => [
-      ...prev.slice(-39),
-      { layerKey: next.layerKey, page: next.page, bucket: currentSnap },
-    ]);
-    applyBucketSnapshot(next.layerKey, next.page, next.bucket);
+  // ---- Clean up: printed slurs, fingerings and bowings taken off the page ----
+  const removedPrintedIds = (page: number) => {
+    const canon = Math.max(1, page + pageOffset);
+    const out = new Set<string>();
+    const add = (b?: PageDataBucket) =>
+      b?.marks.forEach((m) => {
+        if (m.mask && m.id.startsWith("clean:")) out.add(m.id.slice(6));
+      });
+    add(scratchPages[canon]);
+    for (const l of layers) if (visibleLayerIds.has(l.id)) add(layerPagesById[l.id]?.[canon]);
+    return out;
+  };
+  const removePrinted = (pages: Map<number, CleanupMark[]>) => {
+    let total = 0;
+    const group = `clean-${Date.now()}`;
+    const steps: HistoryEntry[] = [];
+    for (const [page, found] of pages) {
+      const canon = Math.max(1, page + pageOffset);
+      const tf = matchStatus?.pageMapping?.find((m) => m.clientPage === page)?.transform;
+      // Layers are stored in the edition's coordinates, not this copy's
+      const ux = (v: number) => (tf ? (v - tf.offsetX) / tf.scaleX : v);
+      const uy = (v: number) => (tf ? (v - tf.offsetY) / tf.scaleY : v);
+      const masks: OverlayMark[] = found.map((m) => ({
+        id: `clean:${m.id}`,
+        type: "whiteout",
+        x: ux(m.x),
+        y: uy(m.y),
+        x2: ux(m.x2),
+        y2: uy(m.y2),
+        mask: m.mask,
+        ...(m.paper !== "#ffffff" ? { color: m.paper } : {}),
+        ...(m.lines ? { lines: m.lines, lineWidth: m.lineWidth, lineColor: m.ink } : {}),
+      }));
+      const before = getActiveBucket(activeEditLayerId, canon);
+      steps.push({ layerKey: activeEditLayerId, page: canon, bucket: cloneBucket(before), group });
+      applyBucketSnapshot(activeEditLayerId, canon, { ...before, marks: [...before.marks, ...masks] });
+      total += masks.length;
+    }
+    if (total === 0) {
+      setStatusToast("Nothing left to remove for the kinds you chose.");
+      return;
+    }
+    setUndoStack((prev) => [...prev.slice(-39), ...steps]);
+    setRedoStack([]);
+    setStatusToast(
+      `Removed ${total} printed mark${total === 1 ? "" : "s"}${
+        pages.size > 1 ? ` on ${pages.size} pages` : ""
+      }. ⌘Z brings ${total === 1 ? "it" : "them"} back.${
+        activeEditLayerId === "scratch"
+          ? " The scratch layer is cleared when you close the score: export the PDF to keep a clean copy."
+          : " Press Save to keep the change."
+      }`
+    );
+  };
+  const cleanup = usePrintedCleanup({
+    pdfDoc,
+    currentPage,
+    removedIds: removedPrintedIds,
+    onRemove: removePrinted,
+    onError: setStatusToast,
+  });
+  const startCleanup = () => {
+    // The masks go on the layer being edited, so that layer has to be showing
+    if (activeEditLayerId !== "scratch") setVisibleLayerIds((prev) => new Set(prev).add(activeEditLayerId));
     setSelectedMarkIds(new Set());
-  }, [redoStack, getActiveBucket, applyBucketSnapshot]);
+    setHoveredSnapNote(null);
+    setAnnotating(true);
+    cleanup.setActive(true);
+  };
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedMarkIds.size === 0) return;
@@ -3516,8 +3593,8 @@ export function ScorePdfPreviewModal({
       return;
     }
     const lid = activeEditLayerId;
-    const bucket = layerPagesById[lid]?.[canonicalPage];
-    if (!bucket) return;
+    const toSave = unsavedPages.filter((p) => layerPagesById[lid]?.[p]);
+    if (toSave.length === 0) return;
 
     setSavingPage(true);
     setStatusToast(null);
@@ -3529,9 +3606,11 @@ export function ScorePdfPreviewModal({
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
-          page_number: canonicalPage,
-          marks: bucket.marks,
-          strokes: bucket.strokes,
+          pages: toSave.map((p) => ({
+            page_number: p,
+            marks: layerPagesById[lid][p].marks,
+            strokes: layerPagesById[lid][p].strokes,
+          })),
         }),
       });
       const data = (await res.json()) as { error?: string; pages?: ScoreLayerPage[] };
@@ -3540,24 +3619,31 @@ export function ScorePdfPreviewModal({
       } else {
         setDirtyPages((prev) => {
           const next = new Set(prev);
-          next.delete(`${lid}:${canonicalPage}`);
+          toSave.forEach((p) => next.delete(`${lid}:${p}`));
           return next;
         });
-        const saved = data.pages?.[0];
-        if (saved) {
+        const saved = data.pages ?? [];
+        if (saved.length > 0) {
           setLayerPagesById((prev) => ({
             ...prev,
             [lid]: {
               ...(prev[lid] ?? {}),
-              [canonicalPage]: {
-                marks: parseMarks(saved.marks),
-                strokes: parseStrokes(saved.strokes),
-                page_revision: saved.page_revision,
-              },
+              ...Object.fromEntries(
+                saved.map((row) => [
+                  row.page_number,
+                  {
+                    marks: parseMarks(row.marks),
+                    strokes: parseStrokes(row.strokes),
+                    page_revision: row.page_revision,
+                  },
+                ])
+              ),
             },
           }));
         }
-        setStatusToast(`Saved page ${canonicalPage} to Opus Archive.`);
+        setStatusToast(
+          toSave.length === 1 ? `Saved page ${toSave[0]} to Opus Archive.` : `Saved ${toSave.length} pages to Opus Archive.`
+        );
         onLayersUpdated?.();
       }
     } finally {
@@ -3745,8 +3831,8 @@ export function ScorePdfPreviewModal({
       setGroupDrag({ startX: sx, startY: sy, origins });
     };
 
+    const markKey = `${layerKey}-${mark.id}`;
     const commonProps = {
-      key: `${layerKey}-${mark.id}`,
       onClick: isErasable || isSelectable ? handleMarkClick : undefined,
       onPointerDown:
         tool === "select" && isEditableLayer && mark.type !== "slur"
@@ -3770,9 +3856,32 @@ export function ScorePdfPreviewModal({
       const rh = Math.max(4, Math.abs(my2 * H - py));
       const showOutline =
         isSelected || tool === "whiteout" || tool === "eraser" || tool === "select";
+      if (mark.mask) {
+        const bw = Math.abs(mx2 * W - px);
+        const bh = Math.abs(my2 * H - py);
+        const outline = isSelected || (isErasable && !cleanup.active);
+        return (
+          <g key={markKey} {...commonProps}>
+            <path
+              d={placeMaskPath(mark.mask, x0, y0, bw, bh)}
+              fill={mark.color ?? "#ffffff"}
+              stroke={isSelected ? "#d4af6a" : outline ? "#a8a29e" : "none"}
+              strokeWidth={isSelected ? 1.6 : 0.8}
+            />
+            {mark.lines && (
+              <path
+                d={placeMaskPath(mark.lines, x0, y0, bw, bh)}
+                fill="none"
+                stroke={mark.lineColor ?? "#000000"}
+                strokeWidth={(mark.lineWidth ?? 0.001) * W}
+              />
+            )}
+          </g>
+        );
+      }
       return (
         <rect
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={x0}
           y={y0}
           width={rw}
@@ -3795,7 +3904,7 @@ export function ScorePdfPreviewModal({
       const rw = Math.max(12, Math.abs(mx2 * W - px));
       const rh = Math.max(12, Math.abs(my2 * H - py));
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <rect
             x={x0}
             y={y0}
@@ -3843,7 +3952,7 @@ export function ScorePdfPreviewModal({
           ? `M ${x2} ${cy - openH} L ${x1} ${cy} L ${x2} ${cy + openH}`
           : `M ${x1} ${cy - openH} L ${x2} ${cy} L ${x1} ${cy + openH}`;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
           <path
             d={d}
@@ -3866,7 +3975,7 @@ export function ScorePdfPreviewModal({
       const labelW = Math.max(24, label.length * 7.2 * s);
       const lineStart = x1 + labelW + 4;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <rect
             x={x1 - 2}
             y={py - 9 * s}
@@ -3919,7 +4028,7 @@ export function ScorePdfPreviewModal({
       const x2 = mx2 * W;
       const y2 = my2 * H;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <line x1={px} y1={py} x2={x2} y2={y2} stroke="transparent" strokeWidth={12} />
           <line
             x1={px}
@@ -3940,7 +4049,7 @@ export function ScorePdfPreviewModal({
       const hh = 7.6 * s;
       const strokeCol = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect x={-hw - 4} y={-hh} width={hw * 2 + 8} height={hh * 2} fill="transparent" />
           <path
             d={`M ${-hw} ${hh * 0.5} L ${-hw} ${-hh * 0.5} L ${hw} ${-hh * 0.5} L ${hw} ${hh * 0.5}`}
@@ -3960,7 +4069,7 @@ export function ScorePdfPreviewModal({
       const hh = 9.2 * s;
       const strokeCol = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect x={-hw - 4} y={-hh} width={hw * 2 + 8} height={hh * 2} fill="transparent" />
           <path
             d={`M ${-hw} ${-hh * 0.55} L 0 ${hh * 0.55} L ${hw} ${-hh * 0.55}`}
@@ -4039,7 +4148,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "eyeglasses") {
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py}) scale(${s})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py}) scale(${s})`}>
           <rect x={-16} y={-8} width={32} height={16} fill="transparent" />
           <circle cx={-6.5} cy={1} r={4.8} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8} />
           <circle cx={6.5} cy={1} r={4.8} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8} />
@@ -4054,7 +4163,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "harmonic") {
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <circle r={4.4 * s} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8 * s} />
         </g>
       );
@@ -4067,7 +4176,7 @@ export function ScorePdfPreviewModal({
       const bh = 18 * s;
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect
             x={-bw / 2}
             y={-bh / 2}
@@ -4099,7 +4208,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "accidental") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4124,7 +4233,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "fingering" || mark.type === "thumb") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4150,7 +4259,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "dynamic") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4177,7 +4286,7 @@ export function ScorePdfPreviewModal({
       const sym = mark.text || (mark.type === "fermata" ? "𝄐" : ",");
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4203,7 +4312,7 @@ export function ScorePdfPreviewModal({
       const label = (mark.text || "Note").slice(0, 64);
       const boxW = Math.min(240, Math.max(72, label.length * 6.2 + 16));
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect
             x={0}
             y={-12 * s}
@@ -4233,7 +4342,7 @@ export function ScorePdfPreviewModal({
     // 17. String labels, pizz., arco, cut (VI–DE), bow zones, general text
     return (
       <text
-        {...commonProps}
+        key={markKey} {...commonProps}
         x={px}
         y={py}
         fill={isSelected ? "#d4af6a" : color}
@@ -4287,9 +4396,14 @@ export function ScorePdfPreviewModal({
 
   if (!isOpen) return null;
 
-  const activeLayerDirty =
-    activeEditLayerId !== "scratch" &&
-    dirtyPages.has(`${activeEditLayerId}:${canonicalPage}`);
+  const unsavedPages =
+    activeEditLayerId === "scratch"
+      ? []
+      : [...dirtyPages]
+          .filter((k) => k.startsWith(`${activeEditLayerId}:`))
+          .map((k) => Number(k.split(":")[1]))
+          .sort((a, b) => a - b);
+  const activeLayerDirty = unsavedPages.length > 0;
 
   const totalVisibleMarksOnPage =
     layers.reduce((sum, l) => {
@@ -4624,6 +4738,15 @@ export function ScorePdfPreviewModal({
                     }}
                   >
                     {stampingLandmarkId !== null ? "Cancel placing the mark" : "Place a rehearsal mark…"}
+                  </MenuRow>
+                  <MenuRow
+                    icon={<BrushCleaning className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setOpenBarMenu(null);
+                      startCleanup();
+                    }}
+                  >
+                    Clean up printed markings…
                   </MenuRow>
                   <div className="my-1 h-px bg-stone-800" />
                   <MenuRow
@@ -5539,7 +5662,6 @@ export function ScorePdfPreviewModal({
                     }}
                     className={`absolute inset-0 ${annotating ? "touch-none" : "pointer-events-none"}`}
                     style={{
-                      opacity: overlayOpacity,
                       cursor:
                         tool === "select"
                           ? "default"
@@ -5559,13 +5681,15 @@ export function ScorePdfPreviewModal({
 
                     {/* Pass 2 (Foreground): Freehand Strokes & Musical Marks */}
                     {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
-                      <g key={`fg-${key}`} data-export="keep">
+                      <g key={`fg-${key}`} data-export="keep" opacity={overlayOpacity}>
                         {bucket.strokes.map((st) => renderStrokeSvg(st, key))}
                         {bucket.marks
                           .filter((m) => m.type !== "whiteout")
                           .map((mk) => renderMarkSvg(mk, fallback, key))}
                       </g>
                     ))}
+
+                    <CleanupOverlay state={cleanup} W={SVG_W} H={SVG_H} />
 
                     {/* Pass 3: Algorithmic Cello Ghost Fingering Suggestions (Click 1 to Accept!) */}
                     {activeGhostSuggestions.length > 0 && (
@@ -6149,7 +6273,18 @@ export function ScorePdfPreviewModal({
             {annotating ? (
               <div className="absolute top-2 inset-x-2 z-30 flex justify-center pointer-events-none">
                 <div className="pointer-events-auto max-w-full flex items-start gap-1.5">
-                  <div className="min-w-0">        <ScorePdfToolbar
+                  <div className="min-w-0">
+                    {cleanup.active ? (
+                      <CleanupBar
+                        state={cleanup}
+                        layerName={
+                          activeEditLayerId === "scratch"
+                            ? "the scratch layer"
+                            : `“${ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "your layer"}”`
+                        }
+                      />
+                    ) : (
+        <ScorePdfToolbar
           floating
           tool={tool}
           onSelectTool={setTool}
@@ -6178,9 +6313,11 @@ export function ScorePdfPreviewModal({
           canSavePage={activeLayerDirty}
           savingPage={savingPage}
           canonicalPage={canonicalPage}
+          unsavedPages={unsavedPages.length}
           onSavePage={handleSaveActivePage}
           selectedCount={selectedMarkIds.size}
           selectedHasBowings={selectedHasBowings}
+          onCleanUp={startCleanup}
           onFlipSelectedBowings={handleFlipSelectedBowings}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
@@ -6210,8 +6347,10 @@ export function ScorePdfPreviewModal({
               (currentNotation?.staves.length ?? 0) > 0
           )}
           onAiVerifyPassage={handleAiVerifyPassage}
-        /></div>
-                  <button
+        />
+                    )}
+                  </div>
+                  {!cleanup.active && <button
                     type="button"
                     onClick={() => setAnnotating(false)}
                     title="Done: hide the tools"
@@ -6219,7 +6358,7 @@ export function ScorePdfPreviewModal({
                     className="mt-0.5 h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1c1915]/95 border border-stone-700 text-stone-300 hover:text-stone-50 shadow-xl cursor-pointer"
                   >
                     <Check className="w-4 h-4" />
-                  </button>
+                  </button>}
                 </div>
               </div>
             ) : (
@@ -6249,7 +6388,8 @@ export function ScorePdfPreviewModal({
         {(matchToast || statusToast) && (
           <div
             className={`absolute inset-x-2 z-30 flex flex-col items-center gap-1.5 pointer-events-none ${
-              annotating && pdfDoc ? "top-14" : "top-3"
+              // The clean-up bar can wrap to several rows: keep clear of it
+              cleanup.active ? "bottom-4" : annotating && pdfDoc ? "top-14" : "top-3"
             }`}
             role="status"
           >
@@ -6360,6 +6500,7 @@ async function overlayToPng(svg: SVGSVGElement, width: number, height: number): 
   // Only the layer groups: no ghost suggestions, hover dots, selection or drafts
   Array.from(clone.children).forEach((el) => {
     if (el.getAttribute("data-export") !== "keep") el.remove();
+    else el.removeAttribute("opacity");
   });
   if (!clone.querySelector("*")) return null;
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
