@@ -3831,8 +3831,8 @@ export function ScorePdfPreviewModal({
       setGroupDrag({ startX: sx, startY: sy, origins });
     };
 
+    const markKey = `${layerKey}-${mark.id}`;
     const commonProps = {
-      key: `${layerKey}-${mark.id}`,
       onClick: isErasable || isSelectable ? handleMarkClick : undefined,
       onPointerDown:
         tool === "select" && isEditableLayer && mark.type !== "slur"
@@ -3860,9 +3860,8 @@ export function ScorePdfPreviewModal({
         const bw = Math.abs(mx2 * W - px);
         const bh = Math.abs(my2 * H - py);
         const outline = isSelected || (isErasable && !cleanup.active);
-        const { key, ...rest } = commonProps;
         return (
-          <g key={key} {...rest}>
+          <g key={markKey} {...commonProps}>
             <path
               d={placeMaskPath(mark.mask, x0, y0, bw, bh)}
               fill={mark.color ?? "#ffffff"}
@@ -3882,7 +3881,7 @@ export function ScorePdfPreviewModal({
       }
       return (
         <rect
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={x0}
           y={y0}
           width={rw}
@@ -3905,7 +3904,7 @@ export function ScorePdfPreviewModal({
       const rw = Math.max(12, Math.abs(mx2 * W - px));
       const rh = Math.max(12, Math.abs(my2 * H - py));
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <rect
             x={x0}
             y={y0}
@@ -3953,7 +3952,7 @@ export function ScorePdfPreviewModal({
           ? `M ${x2} ${cy - openH} L ${x1} ${cy} L ${x2} ${cy + openH}`
           : `M ${x1} ${cy - openH} L ${x2} ${cy} L ${x1} ${cy + openH}`;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
           <path
             d={d}
@@ -3976,7 +3975,7 @@ export function ScorePdfPreviewModal({
       const labelW = Math.max(24, label.length * 7.2 * s);
       const lineStart = x1 + labelW + 4;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <rect
             x={x1 - 2}
             y={py - 9 * s}
@@ -4029,7 +4028,7 @@ export function ScorePdfPreviewModal({
       const x2 = mx2 * W;
       const y2 = my2 * H;
       return (
-        <g {...commonProps}>
+        <g key={markKey} {...commonProps}>
           <line x1={px} y1={py} x2={x2} y2={y2} stroke="transparent" strokeWidth={12} />
           <line
             x1={px}
@@ -4050,7 +4049,7 @@ export function ScorePdfPreviewModal({
       const hh = 7.6 * s;
       const strokeCol = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect x={-hw - 4} y={-hh} width={hw * 2 + 8} height={hh * 2} fill="transparent" />
           <path
             d={`M ${-hw} ${hh * 0.5} L ${-hw} ${-hh * 0.5} L ${hw} ${-hh * 0.5} L ${hw} ${hh * 0.5}`}
@@ -4070,7 +4069,7 @@ export function ScorePdfPreviewModal({
       const hh = 9.2 * s;
       const strokeCol = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect x={-hw - 4} y={-hh} width={hw * 2 + 8} height={hh * 2} fill="transparent" />
           <path
             d={`M ${-hw} ${-hh * 0.55} L 0 ${hh * 0.55} L ${hw} ${-hh * 0.55}`}
@@ -4149,7 +4148,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "eyeglasses") {
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py}) scale(${s})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py}) scale(${s})`}>
           <rect x={-16} y={-8} width={32} height={16} fill="transparent" />
           <circle cx={-6.5} cy={1} r={4.8} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8} />
           <circle cx={6.5} cy={1} r={4.8} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8} />
@@ -4164,7 +4163,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "harmonic") {
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <circle r={4.4 * s} fill="#ffffff" fillOpacity={0.85} stroke={c} strokeWidth={1.8 * s} />
         </g>
       );
@@ -4177,7 +4176,7 @@ export function ScorePdfPreviewModal({
       const bh = 18 * s;
       const c = isSelected ? "#d4af6a" : color;
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect
             x={-bw / 2}
             y={-bh / 2}
@@ -4209,7 +4208,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "accidental") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4234,7 +4233,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "fingering" || mark.type === "thumb") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4260,7 +4259,7 @@ export function ScorePdfPreviewModal({
     if (mark.type === "dynamic") {
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4287,7 +4286,7 @@ export function ScorePdfPreviewModal({
       const sym = mark.text || (mark.type === "fermata" ? "𝄐" : ",");
       return (
         <text
-          {...commonProps}
+          key={markKey} {...commonProps}
           x={px}
           y={py}
           fill={isSelected ? "#d4af6a" : color}
@@ -4313,7 +4312,7 @@ export function ScorePdfPreviewModal({
       const label = (mark.text || "Note").slice(0, 64);
       const boxW = Math.min(240, Math.max(72, label.length * 6.2 + 16));
       return (
-        <g {...commonProps} transform={`translate(${px}, ${py})`}>
+        <g key={markKey} {...commonProps} transform={`translate(${px}, ${py})`}>
           <rect
             x={0}
             y={-12 * s}
@@ -4343,7 +4342,7 @@ export function ScorePdfPreviewModal({
     // 17. String labels, pizz., arco, cut (VI–DE), bow zones, general text
     return (
       <text
-        {...commonProps}
+        key={markKey} {...commonProps}
         x={px}
         y={py}
         fill={isSelected ? "#d4af6a" : color}

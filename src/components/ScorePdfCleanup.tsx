@@ -13,8 +13,8 @@ import {
 
 /**
  * "Clean up": takes editorial markings printed in a PDF off the page. The detector proposes,
- * the reader chooses by kind or by clicking single marks, and the result is stored as
- * ordinary Mask marks on the layer being edited, so it undoes, saves and exports like any other.
+ * the reader chooses by kind or by clicking single marks (Auto), or starts from nothing and
+ * picks every mark by hand (By hand), and the result is stored as ordinary Mask marks on the layer being edited, so it undoes, saves and exports like any other.
  */
 
 interface PdfPageLike {
@@ -40,6 +40,11 @@ const KINDS: { kind: PrintedMarkKind; label: string; hint: string }[] = [
   { kind: "number", label: "Other numbers", hint: "Bar counts, rests and tuplets" },
 ];
 const DEFAULT_KINDS: PrintedMarkKind[] = ["slur", "fingering", "bowing", "string"];
+
+export type CleanupMode = "auto" | "hand";
+const MODE_KEY = "opus_cleanup_mode_v1";
+/** Where a mark sits, whatever kind it was filed under */
+const spot = (m: { id: string }) => m.id.slice(m.id.indexOf("-"));
 
 const hex = (r: number, g: number, b: number) =>
   `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
@@ -123,6 +128,24 @@ export function usePrintedCleanup({
   /** Marks that go against their kind's switch, and signs picked by hand, per page */
   const [flipped, setFlipped] = useState<Record<number, Set<string>>>({});
   const [picked, setPicked] = useState<Record<number, PrintedMark[]>>({});
+  /** By hand: the marks the reader has clicked, per page. Auto's choices are left alone meanwhile. */
+  const [hand, setHand] = useState<Record<number, PrintedMark[]>>({});
+  const [mode, setModeState] = useState<CleanupMode>("auto");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(MODE_KEY) === "hand") setModeState("hand");
+    } catch {
+      // Storage can be blocked: the tool then opens in Auto
+    }
+  }, []);
+  const setMode = (next: CleanupMode) => {
+    setModeState(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      // Not remembered, that's all
+    }
+  };
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const cancelRef = useRef(false);
 
@@ -130,6 +153,7 @@ export function usePrintedCleanup({
     setPages({});
     setFlipped({});
     setPicked({});
+    setHand({});
     setActive(false);
     cancelRef.current = true;
     setProgress(null);
@@ -179,9 +203,19 @@ export function usePrintedCleanup({
       m.kind === "picked" || kinds.has(m.kind) !== Boolean(flipped[p]?.has(m.id)),
     [kinds, flipped]
   );
-  const chosen = marks.filter((m) => isChosen(m, currentPage));
+  const handHere = hand[currentPage] ?? [];
+  const chosen = mode === "hand" ? handHere : marks.filter((m) => isChosen(m, currentPage));
+  const handTotal = Object.values(hand).reduce((n, list) => n + list.length, 0);
 
   const toggleMark = (m: PrintedMark) => {
+    if (mode === "hand") {
+      setHand((prev) => {
+        const list = prev[currentPage] ?? [];
+        const without = list.filter((q) => spot(q) !== spot(m));
+        return { ...prev, [currentPage]: without.length < list.length ? without : [...list, m] };
+      });
+      return;
+    }
     if (m.kind === "picked") {
       setPicked((prev) => ({ ...prev, [currentPage]: (prev[currentPage] ?? []).filter((q) => q.id !== m.id) }));
       return;
@@ -194,12 +228,19 @@ export function usePrintedCleanup({
     });
   };
 
-  const pick = (nx: number, ny: number) => {
+  /** The sign under a point: one already found there, or else the printed ink itself. */
+  const signAt = (nx: number, ny: number): PrintedMark | null => {
     const m = page?.pickAt(nx, ny);
-    if (!m || removed?.has(m.id)) return;
-    // A near miss on a mark that is already outlined counts as a click on it
-    const same = marks.find((q) => Math.abs(q.x - m.x) < 0.002 && Math.abs(q.y - m.y) < 0.002);
-    if (same) toggleMark(same);
+    if (!m) return null;
+    if (removed && [...removed].some((id) => spot({ id }) === spot(m))) return null;
+    const near = (q: PrintedMark) => Math.abs(q.x - m.x) < 0.002 && Math.abs(q.y - m.y) < 0.002;
+    return (mode === "hand" ? handHere : []).find(near) ?? marks.find(near) ?? m;
+  };
+
+  const pick = (nx: number, ny: number) => {
+    const m = signAt(nx, ny);
+    if (!m) return;
+    if (mode === "hand" || marks.includes(m)) toggleMark(m);
     else setPicked((prev) => ({ ...prev, [currentPage]: [...(prev[currentPage] ?? []), m] }));
   };
 
@@ -222,6 +263,17 @@ export function usePrintedCleanup({
     list.map((m) => ({ ...m, paper: p.paper, ink: p.ink }));
 
   const removeHere = () => {
+    if (mode === "hand") {
+      const out = new Map<number, CleanupMark[]>();
+      for (const [n, list] of Object.entries(hand)) {
+        const p = pages[Number(n)];
+        if (p && list.length > 0) out.set(Number(n), dress(list, p));
+      }
+      if (out.size === 0) return;
+      onRemove(out);
+      setHand({});
+      return;
+    }
     if (!page || chosen.length === 0) return;
     onRemove(new Map([[currentPage, dress(chosen, page)]]));
     setPicked((prev) => ({ ...prev, [currentPage]: [] }));
@@ -257,12 +309,18 @@ export function usePrintedCleanup({
     active,
     setActive,
     reading: active && !page,
+    mode,
+    setMode,
     marks,
     chosen,
+    handTotal,
+    clearHand: () => setHand({}),
+    signAt,
     kinds,
     toggleKind,
     toggleMark,
-    isChosen: (m: PrintedMark) => isChosen(m, currentPage),
+    isChosen: (m: PrintedMark) =>
+      mode === "hand" ? handHere.some((q) => spot(q) === spot(m)) : isChosen(m, currentPage),
     pick,
     removeHere,
     removeEverywhere,
@@ -284,33 +342,51 @@ export function placeMaskPath(d: string, x: number, y: number, w: number, h: num
   );
 }
 
-/** The found marks, drawn over the page: red goes, a thin grey outline stays. */
+/**
+ * The marks, drawn over the page. Auto: red goes, a thin grey outline stays. By hand: the page is
+ * left clean, the sign under the pointer lights up in gold, and what has been clicked is red.
+ */
 export function CleanupOverlay({ state, W, H }: { state: PrintedCleanupState; W: number; H: number }) {
-  const shapes = useMemo(
-    () =>
-      state.marks.map((m) => ({
-        m,
-        d: placeMaskPath(m.mask, m.x * W, m.y * H, (m.x2 - m.x) * W, (m.y2 - m.y) * H),
-      })),
-    [state.marks, W, H]
+  const [hover, setHover] = useState<PrintedMark | null>(null);
+  const hand = state.mode === "hand";
+  const shown = hand ? state.chosen : state.marks;
+  const place = useCallback(
+    (m: PrintedMark) => placeMaskPath(m.mask, m.x * W, m.y * H, (m.x2 - m.x) * W, (m.y2 - m.y) * H),
+    [W, H]
   );
+  const shapes = useMemo(() => shown.map((m) => ({ m, d: place(m) })), [shown, place]);
+  // A removed mark, another page or another mode leaves nothing under the pointer
+  useEffect(() => setHover(null), [state.mode, state.marks]);
   if (!state.active) return null;
+
+  const at = (e: React.MouseEvent<SVGRectElement>): [number, number] | null => {
+    const svg = e.currentTarget.ownerSVGElement;
+    if (!svg || state.progress) return null;
+    const r = svg.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+  };
+
   return (
     <g onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
       <rect
         width={W}
         height={H}
         fill="transparent"
-        style={{ cursor: "pointer" }}
+        style={{ cursor: hover ? "pointer" : "default" }}
+        onPointerMove={(e) => {
+          if (e.pointerType === "touch") return;
+          const p = at(e);
+          const next = p ? state.signAt(p[0], p[1]) : null;
+          if (next?.id !== hover?.id) setHover(next);
+        }}
+        onPointerLeave={() => setHover(null)}
         onClick={(e) => {
-          const svg = e.currentTarget.ownerSVGElement;
-          if (!svg || state.progress) return;
-          const r = svg.getBoundingClientRect();
-          state.pick((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+          const p = at(e);
+          if (p) state.pick(p[0], p[1]);
         }}
       />
       {shapes.map(({ m, d }) => {
-        const on = state.isChosen(m);
+        const on = hand || state.isChosen(m);
         return (
           <g
             key={m.id}
@@ -334,6 +410,17 @@ export function CleanupOverlay({ state, W, H }: { state: PrintedCleanupState; W:
           </g>
         );
       })}
+      {hover && !shown.some((m) => m.id === hover.id) && (
+        <path
+          d={place(hover)}
+          fill="#d4af6a"
+          fillOpacity={0.6}
+          stroke="#8a6a2c"
+          strokeWidth={0.8}
+          strokeLinejoin="round"
+          pointerEvents="none"
+        />
+      )}
     </g>
   );
 }
@@ -344,7 +431,8 @@ const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; layerName: string }) {
   const counts = new Map<PrintedMarkKind, number>();
   for (const m of state.marks) counts.set(m.kind, (counts.get(m.kind) ?? 0) + 1);
-  const n = state.chosen.length;
+  const hand = state.mode === "hand";
+  const n = hand ? state.handTotal : state.chosen.length;
   const busy = Boolean(state.progress);
 
   return (
@@ -363,7 +451,30 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
           {state.reading ? "Reading the page…" : "Clean up"}
         </span>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div role="group" aria-label="How to choose marks" className="inline-flex rounded-md border border-stone-700 p-0.5">
+          {(
+            [
+              ["auto", "Auto", "Start from the marks found on the page"],
+              ["hand", "By hand", "Start with nothing selected and click each mark yourself"],
+            ] as const
+          ).map(([key, label, hint]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={state.mode === key}
+              disabled={busy}
+              title={hint}
+              onClick={() => state.setMode(key)}
+              className={`h-6 rounded px-2 cursor-pointer disabled:opacity-50 disabled:cursor-default ${FOCUS} ${
+                state.mode === key ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {!hand && <div className="flex flex-wrap items-center gap-1">
           {KINDS.map(({ kind, label, hint }) => {
             const count = counts.get(kind) ?? 0;
             const on = state.kinds.has(kind);
@@ -386,7 +497,7 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
               </button>
             );
           })}
-        </div>
+        </div>}
 
         <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
 
@@ -415,7 +526,17 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
             >
               {n === 0 ? "Remove" : `Remove ${n}`}
             </button>
-            {state.numPages > 1 && (
+            {hand && (
+              <button
+                type="button"
+                onClick={state.clearHand}
+                disabled={n === 0}
+                className={`h-7 rounded-md border border-stone-700 px-2.5 hover:bg-white/[0.06] hover:text-stone-100 disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
+              >
+                Deselect all
+              </button>
+            )}
+            {!hand && state.numPages > 1 && (
               <button
                 type="button"
                 onClick={() => void state.removeEverywhere()}
@@ -439,7 +560,9 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
         )}
       </div>
       <p className="px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
-        Red comes off. Click a mark to keep it, or any other sign to add it.
+        {hand
+          ? "Click each mark you want gone; click again to keep it. Barlines, stems and notes can't be picked."
+          : "Red comes off. Click a mark to keep it, or any other sign to add it."}
       </p>
     </div>
   );

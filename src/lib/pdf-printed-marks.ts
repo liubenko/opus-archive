@@ -335,6 +335,44 @@ export function detectPrintedMarks(
 
   const bars = map.staves.flatMap((st, i) => (st.barlines ?? []).map((bx) => ({ x: bx * W, s: staves[i] })));
 
+  // --- Barlines and stems: upright strokes that no mark may ever take with it ---
+  const upright = new Uint8Array(W * H);
+  {
+    const nearBar = new Uint8Array(W * H);
+    for (const b of bars) {
+      const t = Math.round(b.s.top(b.x) - b.s.sp * 0.3);
+      for (let x = Math.max(0, Math.round(b.x - SP * 0.5)); x <= Math.min(W - 1, b.x + SP * 0.5); x++) {
+        for (let y = Math.max(0, t); y <= Math.min(H - 1, t + b.s.sp * 4.6); y++) nearBar[y * W + x] = 1;
+      }
+    }
+    for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++) {
+        if (!ink[y * W + x]) continue;
+        const a = y;
+        let inBar = 0;
+        while (y < H && ink[y * W + x]) inBar += nearBar[y++ * W + x];
+        const len = y - a;
+        if (len >= SP * 2.5 || (len >= SP * 1.2 && inBar > len * 0.7)) for (let q = a; q < y; q++) upright[q * W + x] = 1;
+      }
+    }
+    // Their ragged edges: shorter runs lying right against a stroke
+    for (const dir of [1, -1]) {
+      for (let k = 0; k < W; k++) {
+        const x = dir === 1 ? k : W - 1 - k;
+        const from = x - dir;
+        if (from < 0 || from >= W) continue;
+        for (let y = 0; y < H; y++) {
+          if (!ink[y * W + x] || upright[y * W + x]) continue;
+          const a = y;
+          let beside = 0;
+          while (y < H && ink[y * W + x] && !upright[y * W + x]) beside += upright[y++ * W + from];
+          const len = y - a;
+          if (len >= SP * 0.7 && beside > len * 0.8) for (let q = a; q < y; q++) upright[q * W + x] = 2;
+        }
+      }
+    }
+  }
+
   // --- Trace thin curves from left to right ---
   const maxRun = SP * 0.44 + 2;
   const maxGap = Math.max(4, Math.round(SP * 0.75));
@@ -491,6 +529,26 @@ export function detectPrintedMarks(
       const up = r.a - m;
       const dn = r.b + m;
       if (up > 0 && dn < H && !bare[up * W + c.xs[i]] && !bare[dn * W + c.xs[i]]) free++;
+    }
+    // A slur passes over or under the notes; a row of ledger lines runs straight through them
+    let through = 0;
+    for (const q of notes) {
+      if (q.x < c.xs[0] + SP * 0.5 || q.x > c.xs[c.xs.length - 1] - SP * 0.5) continue;
+      if (bars.some((b) => Math.abs(b.x - q.x) < SP * 0.6)) continue;
+      const k = c.xs.findIndex((x) => x >= q.x);
+      const r = c.runs[k];
+      if (c.xs[k] - q.x < SP * 0.6 && Math.abs((r.a + r.b) / 2 - q.y) < SP * 0.75) through++;
+    }
+    if (through >= 2) return false;
+    if (d > s.sp * 0.5) {
+      const n = c.xs.length;
+      const ys = mids(c);
+      for (const part of [ys.slice(0, Math.floor(n * 0.4)), ys.slice(Math.ceil(n * 0.6))]) {
+        const sorted = [...part].sort((p, q) => p - q);
+        const range = sorted[Math.floor(sorted.length * 0.95)] - sorted[Math.floor(sorted.length * 0.05)];
+        const off = (sorted[sorted.length >> 1] - s.top(xm)) / s.sp;
+        if (range < SP * 0.14 && Math.abs(off - Math.round(off)) < 0.16) return false;
+      }
     }
     // A dashed slur has to stand clear of everything, or it may be a line of small print
     if (g.fill < 0.85) return g.w > SP * 4 && bow > SP * 0.4 && d < s.sp * 5 && free / c.xs.length > 0.8;
@@ -649,7 +707,58 @@ export function detectPrintedMarks(
       }
     }
   }
-  pieces = pieces.map((c) => trim(dropCrumbs(c))).filter(isSlur);
+
+  // Ties in a row nearly touch over each note and trace as one wavy line. A line that isn't a
+  // slur as a whole is cut where it turns back on itself, if that leaves a slur.
+  const loose: Curve[] = [];
+  const endSlope = (c: Curve, at: "start" | "end") => {
+    const n = c.xs.length;
+    const k = Math.min(n - 1, Math.max(3, Math.round(SP * 0.7)));
+    const [i, j] = at === "start" ? [0, k] : [n - 1 - k, n - 1];
+    return (c.runs[j].a + c.runs[j].b - c.runs[i].a - c.runs[i].b) / 2 / Math.max(1, c.xs[j] - c.xs[i]);
+  };
+  const resolve = (c: Curve, depth: number): Curve[] => {
+    const whole = trim(dropCrumbs(c));
+    // A row of accents can pass for a dashed arch once it has been cut up: ask for solid ink then
+    if (isSlur(whole) && (depth === 0 || shapeOf(whole).fill > 0.82)) return [whole];
+    const n = c.xs.length;
+    const w = n > 1 ? c.xs[n - 1] - c.xs[0] : 0;
+    if (depth < 4 && w > SP * 2.4 && w < SP * 60) {
+      let best: { k: number; score: number } | null = null;
+      const edge = Math.round(SP * 0.5);
+      for (let k = edge; k < n - edge; k += Math.max(1, Math.round(n / 90))) {
+        const l = { xs: c.xs.slice(0, k), runs: c.runs.slice(0, k) };
+        const r = { xs: c.xs.slice(k), runs: c.runs.slice(k) };
+        const before = endSlope(l, "end");
+        const after = endSlope(r, "start");
+        if (before * after >= 0 || Math.abs(after - before) < 0.3) continue;
+        let score = 0;
+        for (const part of [trim(dropCrumbs(l)), trim(dropCrumbs(r))]) {
+          if (!isSlur(part)) continue;
+          const g = shapeOf(part);
+          // The cut must be a valley between arches, not the top of one
+          if (g.sag * (after - before) > 0) continue;
+          score += g.w - g.rms * 12;
+        }
+        if (score > 0 && (!best || score > best.score)) best = { k, score };
+      }
+      if (best) {
+        const { k } = best;
+        return [
+          ...resolve({ xs: c.xs.slice(0, k), runs: c.runs.slice(0, k) }, depth + 1),
+          ...resolve({ xs: c.xs.slice(k), runs: c.runs.slice(k) }, depth + 1),
+        ];
+      }
+    }
+    // Not sure enough to propose, but good enough to take as one piece when clicked
+    if (whole.xs.length >= SP) {
+      const g = shapeOf(whole);
+      if (g.w >= SP * 1.3 && g.oneSided > 0.8 && Math.abs(g.sag) > SP * 0.12 && g.rms < SP * 0.12 && g.spread > 0.1 && g.fill > 0.4)
+        loose.push(whole);
+    }
+    return [];
+  };
+  pieces = pieces.flatMap((c) => resolve(c, 0));
 
   // Fermatas are an arc with a dot under it: leave them alone
   pieces = pieces.filter((c) => {
@@ -679,16 +788,21 @@ export function detectPrintedMarks(
   /** Staff-line pieces to draw back where the outline covers the staff. */
   const staffPieces = (covers: (x: number) => Run | null, x0: number, x1: number) => {
     const segs: [number, number, number, number][] = [];
+    // Reach a little past the cover: a line drawn over itself doesn't show, a nick in it does
+    const slack = pad + LT / 2 + 2;
+    const over = Math.ceil(pad) + 2;
     for (const s of staves) {
       for (const ys of s.lineYs) {
         let from = -1;
         for (let x = Math.max(x0, s.x0); x <= Math.min(x1, s.x1) + 1; x++) {
           const r = x <= Math.min(x1, s.x1) ? covers(x) : null;
           const ly = ys[Math.min(x, W - 1)];
-          const on = r !== null && !Number.isNaN(ly) && ly >= r.a - pad - LT / 2 && ly <= r.b + pad + LT / 2;
+          const on = r !== null && !Number.isNaN(ly) && ly >= r.a - slack && ly <= r.b + slack;
           if (on && from < 0) from = x;
           if (!on && from >= 0) {
-            segs.push([from - 1, ys[from], x, ys[x - 1]]);
+            const a = Math.max(s.x0, from - over);
+            const b = Math.min(s.x1, x - 1 + over);
+            segs.push([a, ys[a], b + 1, ys[b]]);
             from = -1;
           }
         }
@@ -737,8 +851,7 @@ export function detectPrintedMarks(
   };
 
   // --- Slurs and ties ---
-  for (let pi = 0; pi < pieces.length; pi++) {
-    const traced = pieces[pi];
+  const outlineOf = (traced: Curve) => {
     // Dashes and worn spots: cover straight across gaps that hold no other ink
     const c: Curve = { xs: [], runs: [] };
     traced.xs.forEach((x, k) => {
@@ -766,9 +879,19 @@ export function detectPrintedMarks(
       c.xs.push(x);
       c.runs.push(r);
     });
+    // Columns that belong to a barline or a stem stay as they are
+    const own = c.xs.map((x, k) => !upright[c.runs[k].a * W + x] && !upright[c.runs[k].b * W + x]);
+    c.xs = c.xs.filter((_, k) => own[k]);
+    c.runs = c.runs.filter((_, k) => own[k]);
     const n = c.xs.length;
     const byX = new Map<number, Run>();
     c.xs.forEach((x, i) => byX.set(x, c.runs[i]));
+    const besideUpright = (k: number, dir: -1 | 1) => {
+      for (let d = 1; d <= pad + 1; d++) {
+        for (let y = c.runs[k].a - 2; y <= c.runs[k].b + 2; y++) if (upright[y * W + c.xs[k] + dir * d]) return true;
+      }
+      return false;
+    };
     // Split at barlines and stems the curve passes through, so those stay whole
     const polys: [number, number][][] = [];
     let i = 0;
@@ -792,7 +915,7 @@ export function detectPrintedMarks(
               b = Math.max(b, r.b);
             }
           }
-          const xx = k === i ? c.xs[k] - (i === 0 ? pad : 0) : k === j ? c.xs[k] + 1 + (j === n - 1 ? pad : 0) : c.xs[k] + 0.5;
+          const xx = k === i ? c.xs[k] - (i === 0 && !besideUpright(i, -1) ? pad : 0) : k === j ? c.xs[k] + 1 + (j === n - 1 && !besideUpright(j, 1) ? pad : 0) : c.xs[k] + 0.5;
           top.push([xx, a - pad]);
           bot.push([xx, b + 1 + pad]);
           if (k === j) break;
@@ -801,6 +924,12 @@ export function detectPrintedMarks(
       }
       i = j + 1;
     }
+    return { c, polys, byX };
+  };
+
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const { c, polys, byX } = outlineOf(pieces[pi]);
+    const n = c.xs.length;
     if (polys.length === 0) continue;
 
     // A tie joins two neighbouring notes of the same pitch; removing it would change the rhythm
@@ -832,6 +961,8 @@ export function detectPrintedMarks(
       if (nt === na || nt === nb || nt.x < xa + SP * 0.8 || nt.x > xb - SP * 0.8) return false;
       const off = nt.y - yMid;
       if (Math.abs(off) > SP * 5) return false;
+      // Nothing is printed on a barline: a "note" there is the curve crossing it
+      if (bars.some((b) => b.s === st && Math.abs(b.x - nt.x) < SP * 0.6)) return false;
       // Another voice moving well clear of a note held over the barline
       return !(overBar && off * g.sag < 0 && Math.abs(off) > SP * 1.9);
     });
@@ -839,9 +970,12 @@ export function detectPrintedMarks(
     const flat = Math.abs(g.sag) < Math.max(SP * 0.95, g.w * 0.2);
     // A held note tied over the barline while another voice moves above it
     const held = na !== null && nb !== null && na.hollow && Math.abs(na.y - nb.y) < SP * 0.3 && g.w < SP * 16;
-    let tie = level && flat && held;
+    const samePitch = na !== null && nb !== null && Math.abs(na.y - nb.y) < SP * 0.3;
+    let tie =
+      (level && flat && held) || (overBar && samePitch && flat && !between && g.w < SP * 9 && Math.abs(g.yb - g.ya) < SP * 0.75);
     if (!tie && level && flat && !between) {
-      if (overBar && Math.abs(g.yb - g.ya) < SP * 0.14) tie = true;
+      const moves = na !== null && nb !== null && Math.abs(na.y - nb.y) > SP * 0.4;
+      if (overBar && Math.abs(g.yb - g.ya) < SP * (moves ? 0.14 : 0.3)) tie = true;
       else if (na && nb) tie = Math.abs(na.y - nb.y) < SP * 0.4;
       else tie = g.w < SP * 11 && Math.abs(g.yb - g.ya) < SP * 0.25;
     }
@@ -851,7 +985,7 @@ export function detectPrintedMarks(
   }
 
   // --- Everything else: connected pieces of ink ---
-  const label = new Int32Array(W * H);
+  let label = new Int32Array(W * H);
   const blobs: Blob[] = [];
   const stack: number[] = [];
   for (let i = 0; i < W * H; i++) {
@@ -885,7 +1019,13 @@ export function detectPrintedMarks(
     blobs.push(b);
   }
 
-  const blobPolys = (ids: Set<number>, x0: number, y0: number, x1: number, y1: number): [number, number][][] => {
+  const isUpright = (x: number, y: number, rows: number) => {
+    if (x < 0 || x >= W) return false;
+    for (let d = 0; d < rows && y + d < H; d++) if (upright[(y + d) * W + x]) return true;
+    return false;
+  };
+  type Owns = (i: number) => boolean;
+  const blobPolys = (owns: Owns, x0: number, y0: number, x1: number, y1: number): [number, number][][] => {
     // Row strips two pixels tall: follows the ink closely and leaves neighbours alone
     const polys: [number, number][][] = [];
     const step = Math.max(2, Math.round((y1 - y0) / 16));
@@ -895,17 +1035,22 @@ export function detectPrintedMarks(
       const bridge = Math.round(pad * 2 + 1);
       for (let x = x0; x <= x1 + bridge + 1; x++) {
         let on = false;
-        if (x <= x1) for (let d = 0; d < step && y + d <= y1; d++) if (ids.has(label[(y + d) * W + x])) on = true;
+        if (x <= x1) for (let d = 0; d < step && y + d <= y1; d++) if (owns((y + d) * W + x)) on = true;
         if (on) {
           if (from < 0) from = x;
           last = x;
-        } else if (from >= 0 && x - last > bridge) {
+        } else if (from >= 0 && (x - last > bridge || isUpright(x, y, step))) {
           const yb = Math.min(y1 + 1, y + step);
+          // The margin stops short of a barline or stem next to the ink
+          let l = from;
+          let r = last + 1;
+          while (l > from - pad && !isUpright(Math.floor(l - 0.5), y, step)) l -= 0.5;
+          while (r < last + 1 + pad && !isUpright(Math.floor(r), y, step)) r += 0.5;
           polys.push([
-            [from - pad, y - pad],
-            [last + 1 + pad, y - pad],
-            [last + 1 + pad, yb + pad],
-            [from - pad, yb + pad],
+            [l, y - pad],
+            [r, y - pad],
+            [r, yb + pad],
+            [l, yb + pad],
           ]);
           from = -1;
         }
@@ -914,8 +1059,7 @@ export function detectPrintedMarks(
     return polys;
   };
 
-  const emitBlobs = (kind: PrintedMarkKind, group: Blob[]): PrintedMark => {
-    const ids = new Set(group.map((b) => b.id));
+  const emitInk = (kind: PrintedMarkKind, group: Pick<Blob, "x0" | "y0" | "x1" | "y1">[], owns: Owns): PrintedMark => {
     const x0 = Math.min(...group.map((b) => b.x0));
     const x1 = Math.max(...group.map((b) => b.x1));
     const y0 = Math.min(...group.map((b) => b.y0));
@@ -924,14 +1068,18 @@ export function detectPrintedMarks(
       let a = -1;
       let b = -1;
       for (let y = y0; y <= y1; y++) {
-        if (ids.has(label[y * W + x])) {
+        if (owns(y * W + x)) {
           if (a < 0) a = y;
           b = y;
         }
       }
       return a < 0 ? null : { a, b };
     };
-    return emit(kind, blobPolys(ids, x0, y0, x1, y1), staffPieces(covers, x0, x1));
+    return emit(kind, blobPolys(owns, x0, y0, x1, y1), staffPieces(covers, x0, x1));
+  };
+  const emitBlobs = (kind: PrintedMarkKind, group: Blob[]): PrintedMark => {
+    const ids = new Set(group.map((b) => b.id));
+    return emitInk(kind, group, (i) => ids.has(label[i]));
   };
 
   // Words: blobs sitting side by side on one line of text
@@ -1085,31 +1233,210 @@ export function detectPrintedMarks(
     marks.push(emitBlobs(kind, q.group));
   }
 
+  // --- One sign at a time, for the reader's own clicks ---
+  const curves = loose.map((c) => outlineOf(extend(c))).filter((o) => o.polys.length > 0);
+  label = new Int32Array(0); // 30 MB a page: not needed once the marks are written out
+  /** The connected ink around a pixel, without barlines and stems. Null when it is too big to be a sign. */
+  const flood = (start: number) => {
+    const own = new Set<number>([start]);
+    const todo = [start];
+    const b = { x0: W, y0: H, x1: 0, y1: 0 };
+    let touching = 0;
+    while (todo.length > 0) {
+      const p = todo.pop() as number;
+      const px = p % W;
+      const py = (p - px) / W;
+      b.x0 = Math.min(b.x0, px);
+      b.x1 = Math.max(b.x1, px);
+      b.y0 = Math.min(b.y0, py);
+      b.y1 = Math.max(b.y1, py);
+      if (b.x1 - b.x0 > SP * 14 || b.y1 - b.y0 > SP * 6) return null;
+      if (upright[p - 1] || upright[p + 1]) touching++;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = px + dx;
+          const yy = py + dy;
+          if (xx < 1 || yy < 0 || xx >= W - 1 || yy >= H) continue;
+          const q = yy * W + xx;
+          if (bare[q] && !upright[q] && !own.has(q)) {
+            own.add(q);
+            todo.push(q);
+          }
+        }
+      }
+    }
+    return { own, ...b, touching };
+  };
+
+  type Inked = NonNullable<ReturnType<typeof flood>>;
+  /** Top and bottom of some ink in one column. */
+  const spanAt = (f: Inked, x: number): Run | null => {
+    let a = -1;
+    let b = -1;
+    for (let y = f.y0; y <= f.y1; y++) {
+      if (!f.own.has(y * W + x)) continue;
+      if (a < 0) a = y;
+      b = y;
+    }
+    return a < 0 ? null : { a, b };
+  };
+  const isThin = (f: Inked) => {
+    for (let x = f.x0; x <= f.x1; x++) {
+      const r = spanAt(f, x);
+      if (r && r.b - r.a > SP * 0.5 + 2) return false;
+    }
+    return true;
+  };
+  /** A curve cut by barlines or stems goes on behind them: collect the parts on either side. */
+  const acrossStrokes = (first: Inked): Inked[] => {
+    const parts = [first];
+    if (!isThin(first)) return parts;
+    for (const dir of [-1, 1] as const) {
+      let end = first;
+      for (let hop = 0; hop < 4; hop++) {
+        const x0 = dir === 1 ? end.x1 : end.x0;
+        const r0 = spanAt(end, x0);
+        const back = spanAt(end, x0 - dir * Math.min(end.x1 - end.x0, Math.round(SP * 0.5)));
+        if (!r0 || !back) break;
+        const y0 = (r0.a + r0.b) / 2;
+        const slope = (y0 - (back.a + back.b) / 2) / Math.max(1, Math.min(end.x1 - end.x0, Math.round(SP * 0.5)));
+        let crossed = false;
+        let next: Inked | null = null;
+        for (let k = 1; k <= SP * 0.8 && !next; k++) {
+          const x = x0 + dir * k;
+          if (x < 1 || x >= W - 1) break;
+          const y = Math.round(y0 + slope * k);
+          for (const d of [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
+            const i = (y + d) * W + x;
+            if (upright[i]) crossed = true;
+            else if (crossed && bare[i]) {
+              const f = flood(i);
+              // Specks along the stroke are not the curve
+              if (f && f.x1 - f.x0 >= SP * 0.6) next = f;
+              break;
+            }
+          }
+        }
+        if (!next || !isThin(next) || parts.some((f) => f.x0 === next?.x0 && f.y0 === next?.y0)) break;
+        // Turning back on itself behind a stem: that is the next tie, not the same one
+        const n0 = spanAt(next, dir === 1 ? next.x0 : next.x1);
+        const step = Math.min(next.x1 - next.x0, Math.round(SP * 0.5));
+        const n1 = spanAt(next, dir === 1 ? next.x0 + step : next.x1 - step);
+        const onward = n0 && n1 ? (n1.a + n1.b - n0.a - n0.b) / 2 / Math.max(1, step) : slope;
+        if (slope * onward < 0 && Math.abs(slope - onward) > 0.45) break;
+        parts.push(next);
+        end = next;
+      }
+    }
+    return parts;
+  };
+
   const pickAt = (nx: number, ny: number): PrintedMark | null => {
     const cx = Math.round(nx * W);
     const cy = Math.round(ny * H);
     const reach = Math.round(SP * 0.7);
-    let best: Blob | null = null;
+    let hit = -1;
     let bestD = Infinity;
-    for (let dy = -reach; dy <= reach; dy++) {
-      for (let dx = -reach; dx <= reach; dx++) {
-        const x = cx + dx;
-        const y = cy + dy;
-        if (x < 0 || y < 0 || x >= W || y >= H) continue;
-        const id = label[y * W + x];
-        const d = dx * dx + dy * dy;
-        if (id && d < bestD) {
-          const b = blobs[id - 1];
-          if (b.x1 - b.x0 > SP * 12 || b.y1 - b.y0 > SP * 6) continue;
-          bestD = d;
-          best = b;
+    let ink1: Inked | null = null;
+    const specks = new Set<number>();
+    // Nearest ink that isn't a speck left along a barline, a stem or a staff line
+    for (let pass = 0; pass < 12; pass++) {
+      hit = -1;
+      bestD = Infinity;
+      for (let dy = -reach; dy <= reach; dy++) {
+        for (let dx = -reach; dx <= reach; dx++) {
+          const x = cx + dx;
+          const y = cy + dy;
+          if (x < 1 || y < 0 || x >= W - 1 || y >= H) continue;
+          const d = dx * dx + dy * dy;
+          const i = y * W + x;
+          if (d < bestD && bare[i] && !upright[i] && !specks.has(i)) {
+            bestD = d;
+            hit = i;
+          }
         }
       }
+      ink1 = hit >= 0 ? flood(hit) : null;
+      if (!ink1) break;
+      const { x0, y0, y1, own, touching } = ink1;
+      const onLine = staves.some((s) => s.lineYs.some((ys) => ys[x0] >= y0 - LT - 1 && ys[x0] <= y1 + LT + 1));
+      if (own.size > SP * SP * (touching > 0 ? 0.12 : 0.06) || (touching === 0 && !onLine)) break;
+      ink1.own.forEach((i) => specks.add(i));
+      ink1 = null;
+      hit = -1;
+      bestD = Infinity;
     }
-    if (!best) return null;
-    const idx = small.indexOf(best);
-    const g = idx >= 0 ? (group.get(find(idx)) ?? [best]) : [best];
-    return emitBlobs("picked", g);
+
+    // A curve first: it often touches notes and barlines, so its connected ink is no guide
+    let curve: (typeof curves)[number] | null = null;
+    let curveD = Math.min(reach, Math.sqrt(bestD) + SP * 0.15);
+    for (const o of curves) {
+      if (cx < o.c.xs[0] - reach || cx > o.c.xs[o.c.xs.length - 1] + reach) continue;
+      o.c.xs.forEach((x, k) => {
+        const r = o.c.runs[k];
+        const d = Math.hypot(x - cx, cy < r.a ? r.a - cy : cy > r.b ? cy - r.b : 0);
+        if (d < curveD) {
+          curveD = d;
+          curve = o;
+        }
+      });
+    }
+    const at = ink1;
+    const word = at
+      ? small.findIndex((b) => b.x0 === at.x0 && b.x1 === at.x1 && b.y0 === at.y0 && b.y1 === at.y1)
+      : -1;
+    const taken = curve as (typeof curves)[number] | null;
+    const joined = ink1 && word < 0 ? acrossStrokes(ink1) : [];
+    if (taken && word < 0) {
+      const { xs } = taken.c;
+      const reachOfInk = joined.length > 0 ? Math.max(...joined.map((f) => f.x1)) - Math.min(...joined.map((f) => f.x0)) : 0;
+      // The traced curve, unless the ink itself goes on further as a thin line
+      if (joined.length < 2 || xs[xs.length - 1] - xs[0] >= reachOfInk * 0.95) {
+        return emit("picked", taken.polys, staffPieces((x) => taken.byX.get(x) ?? null, xs[0], xs[xs.length - 1]));
+      }
+    }
+    if (!ink1) return null;
+    // A short level line on a stem is a ledger line
+    if (word < 0 && ink1.touching > 0) {
+      const left = Math.min(...joined.map((f) => f.x0));
+      const right = Math.max(...joined.map((f) => f.x1));
+      const centre = (from: number, to: number) => {
+        const ys: number[] = [];
+        for (let x = Math.round(from); x <= to; x++) {
+          for (const f of joined) {
+            const r = x >= f.x0 && x <= f.x1 ? spanAt(f, x) : null;
+            if (r) ys.push((r.a + r.b) / 2);
+          }
+        }
+        return ys.length > 0 ? ys.reduce((p, v) => p + v, 0) / ys.length : null;
+      };
+      const w = right - left;
+      const c = [centre(left, left + w * 0.2), centre(left + w * 0.35, left + w * 0.65), centre(right - w * 0.2, right)];
+      const seen = c.filter((v): v is number => v !== null);
+      const level = Math.max(...seen) - Math.min(...seen) < SP * 0.14;
+      if (level && w < SP * 4 && joined.every(isThin)) return null;
+    }
+    if (word < 0) {
+      // Noteheads, beams and flags hang on a stem; a note without one still isn't a sign to remove
+      if (joined.some((f) => f.touching > SP * 0.9 || (f.touching > SP * 0.5 && !isThin(f)))) return null;
+      const note = notes.some((q) => joined.some((f) => q.x > f.x0 && q.x < f.x1 && q.y > f.y0 && q.y < f.y1 && !isThin(f)));
+      if (note) return null;
+      return emitInk("picked", joined, (i) => joined.some((f) => f.own.has(i)));
+    }
+    if (ink1.touching > SP * 0.5) return null;
+    const parts = (group.get(find(word)) ?? [small[word]]).map((b) => {
+      for (let y = b.y0; y <= b.y1; y++) {
+        const i = y * W + b.x0;
+        if (bare[i] && !upright[i]) {
+          const f = flood(i);
+          if (f && f.x0 === b.x0 && f.x1 === b.x1 && f.y0 === b.y0) return f;
+        }
+      }
+      return null;
+    });
+    const whole = parts.filter((f): f is NonNullable<typeof f> => f !== null && f.touching <= SP * 0.5);
+    if (!whole.some((f) => f.own.has(hit))) whole.push(ink1);
+    return emitInk("picked", whole, (i) => whole.some((f) => f.own.has(i)));
   };
 
   return { marks, pickAt };
