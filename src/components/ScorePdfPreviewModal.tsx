@@ -27,6 +27,8 @@ import {
   ArrowLeft,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
+  PenLine,
   ChevronDown,
   AlertTriangle,
   Bookmark,
@@ -36,6 +38,7 @@ import {
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
+import { ScoreViewerVideoTile } from "@/components/ScoreViewerVideoTile";
 import {
   BarMapControl,
   BarMapPageOverlay,
@@ -451,30 +454,59 @@ export function ScorePdfPreviewModal({
   const [scoreFileLandmarks, setScoreFileLandmarks] = useState<ScoreFileLandmark[]>([]);
   const [autoFollowScore, setAutoFollowScore] = useState(true);
 
-  // Rehearsal-mark row: fade whichever edge has chips scrolled out of view
-  const landmarkStripRef = useRef<HTMLDivElement | null>(null);
-  const [landmarkStripEdges, setLandmarkStripEdges] = useState({ left: false, right: false });
-  const updateLandmarkStripFade = useCallback(() => {
-    const el = landmarkStripRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setLandmarkStripEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-  const landmarkStripMask =
-    landmarkStripEdges.left || landmarkStripEdges.right
-      ? `linear-gradient(to right, ${landmarkStripEdges.left ? "transparent, black 28px" : "black"}, ${
-          landmarkStripEdges.right ? "black calc(100% - 36px), transparent" : "black"
-        })`
-      : undefined;
+  // Top bar menus (one open at a time) and read / annotate mode
+  const [openBarMenu, setOpenBarMenu] = useState<"jump" | "zoom" | "more" | null>(null);
+  const jumpMenuRef = useRef<HTMLDivElement | null>(null);
+  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    updateLandmarkStripFade();
-    const el = landmarkStripRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateLandmarkStripFade);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [workLandmarks, pdfDoc, updateLandmarkStripFade]);
+    if (!openBarMenu) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if ([jumpMenuRef, zoomMenuRef, moreMenuRef].some((r) => r.current?.contains(t))) return;
+      setOpenBarMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Close just the menu, not the viewer
+      e.stopPropagation();
+      setOpenBarMenu(null);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [openBarMenu]);
+  /** Reading by default: the markup tools float over the score only while annotating. */
+  const [annotating, setAnnotating] = useState(false);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("opus_viewer_annotating_v1") === "1") setAnnotating(true);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("opus_viewer_annotating_v1", annotating ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [annotating]);
+  const [isPhone, setIsPhone] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 639px)");
+    const apply = () => setIsPhone(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+  /** Short-lived notice over the score (match result). */
+  const [matchToast, setMatchToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const scoreAreaRef = useRef<HTMLDivElement | null>(null);
+  const swipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const [stampingLandmarkId, setStampingLandmarkId] = useState<number | null>(null);
   const [showStampMenu, setShowStampMenu] = useState(false);
   const [newStampMark, setNewStampMark] = useState("");
@@ -623,6 +655,70 @@ export function ScorePdfPreviewModal({
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const filePickerRef = useRef<HTMLInputElement | null>(null);
+
+  /** Zoom so the page fills the score area's width. */
+  const fitPageWidth = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !basePageSize.w) return;
+    const cs = getComputedStyle(el);
+    const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (inner <= 0) return;
+    setZoom(Math.min(3, Math.max(0.3, Number((inner / basePageSize.w).toFixed(3)))));
+  }, [basePageSize.w]);
+
+  // Phones: start in reading mode, panel closed, page fitted to the width
+  useEffect(() => {
+    if (isPhone && isOpen) setShowSidebar(false);
+  }, [isPhone, isOpen]);
+  useEffect(() => {
+    if (isPhone && isOpen && pdfDoc) fitPageWidth();
+  }, [isPhone, isOpen, pdfDoc, fitPageWidth]);
+
+  // The site's player dock slims down to one row while the score is open
+  const { setDockCompact } = globalPlayer;
+  useEffect(() => {
+    if (!isOpen) return;
+    setDockCompact(true);
+    return () => setDockCompact(false);
+  }, [isOpen, setDockCompact]);
+
+  // Match result: a brief confirmation, or a warning that stays until dismissed
+  const toastedMatchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pdfFile || !matchStatus) return;
+    const key = `${pdfFile.name}:${pdfFile.size}:${matchStatus.matched}`;
+    if (toastedMatchRef.current === key) return;
+    toastedMatchRef.current = key;
+    if (matchStatus.matched) {
+      const id = matchStatus.scoreFile?.imslp_file_id || matchStatus.scoreFile?.part_name || "edition";
+      setMatchToast({ ok: true, text: `Matched ${id}` });
+      const t = window.setTimeout(() => setMatchToast((m) => (m?.ok ? null : m)), 2500);
+      return () => window.clearTimeout(t);
+    }
+    setMatchToast({
+      ok: false,
+      text: "Unmatched edition: showing the clean score. Shared layers and bars need a matched edition.",
+    });
+  }, [pdfFile, matchStatus]);
+
+  // Picking a tool (toolbar or shortcut) opens the floating tools
+  const toolMountedRef = useRef(false);
+  useEffect(() => {
+    if (!toolMountedRef.current) {
+      toolMountedRef.current = true;
+      return;
+    }
+    setAnnotating(true);
+  }, [tool]);
+
+  const viewerTitle =
+    matchStatus?.matched && matchStatus.scoreFile?.part_name
+      ? `${workTitle} · ${matchStatus.scoreFile.part_name}`
+      : pdfFile
+        ? pdfFile.name.replace(/\.pdf$/i, "")
+        : targetPartContext?.partName || targetPartContext?.title || "Open a PDF to see the score";
+  const activeJumpLandmark =
+    globalPlayer.track?.workId === workId ? globalPlayer.activeLandmark ?? null : null;
   const pdfDocRef = useRef<PdfDocumentProxy | null>(null);
 
   // Strict edition matching: ONLY layers belonging to the currently opened/matched score_file are active!
@@ -1611,6 +1707,8 @@ export function ScorePdfPreviewModal({
         setSnapToNote((v) => !v);
       } else if (k === "l") {
         setShowSidebar((v) => !v);
+      } else if (k === "f" && !noteRecognitionActive && !meta) {
+        setIsFullscreen((v) => !v);
       } else if (k === "f" && noteRecognitionActive) {
         setShowWholePageSuggestions((v) => !v);
       } else if (k === "a" && noteRecognitionActive) {
@@ -4091,8 +4189,10 @@ export function ScorePdfPreviewModal({
   return (
     <div
       className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center ${
-        isFullscreen ? "p-0" : "p-2 sm:p-4 md:p-6"
+        isFullscreen ? "p-0" : "p-0 sm:p-4 md:p-6"
       }`}
+      // The slim player dock (44 px) sits over the bottom of the window
+      style={{ paddingBottom: globalPlayer.track ? (isFullscreen || isPhone ? 44 : 60) : undefined }}
       onClick={(e) => {
         if (!isFullscreen && e.target === e.currentTarget) {
           onClose();
@@ -4102,447 +4202,404 @@ export function ScorePdfPreviewModal({
       <div
         className={`bg-[#0e0d0b] flex flex-col text-stone-100 overflow-hidden transition-all duration-150 ${
           isFullscreen
-            ? "w-screen h-screen rounded-none border-0"
-            : "w-full max-w-[1440px] h-[92vh] rounded-2xl border border-stone-700/90 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
+            ? "w-full h-full rounded-none border-0"
+            : "w-full h-full max-w-[1440px] rounded-none border-0 sm:rounded-2xl sm:border sm:border-stone-700/90 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
         }`}
         role="dialog"
         aria-modal="true"
         aria-label="Live PDF Score & Shared Overlay Preview"
       >
-      {/* Top Studio Bar */}
-      <div className="px-3.5 py-2 bg-[#171512] border-b border-stone-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onClose}
-            title="Back to work page (Esc)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-800/90 hover:bg-stone-700 border border-stone-700 text-xs font-semibold text-stone-100 transition-colors cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-[#d4af6a]" />
-            <span>Back</span>
-          </button>
+      {/* Top bar: one slim row. Rarely used actions live in the ⋯ menu. */}
+      <div className="relative z-40 h-11 pl-1.5 pr-2 sm:px-2.5 bg-[#171512] border-b border-stone-800 flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onClose}
+          title="Back to the work page (Esc)"
+          aria-label="Back to the work page"
+          className="h-8 inline-flex items-center gap-1 pl-1.5 pr-2 rounded-lg text-stone-300 hover:text-stone-50 hover:bg-stone-800 transition-colors cursor-pointer shrink-0"
+        >
+          <ArrowLeft className="w-4 h-4 text-[#d4af6a]" />
+          <span className="hidden sm:inline text-xs font-medium">Back</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setShowSidebar((v) => !v)}
-            title={showSidebar ? "Hide Layers panel (L)" : "Show Layers panel (L)"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-              showSidebar
-                ? "bg-amber-950/50 border-amber-700/60 text-[#e3c27d] hover:bg-amber-950/80"
-                : "bg-stone-800/80 border-stone-700 text-stone-200 hover:bg-stone-700"
-            }`}
-          >
-            {showSidebar ? (
-              <PanelLeftClose className="w-3.5 h-3.5 text-[#d4af6a]" />
-            ) : (
-              <PanelLeftOpen className="w-3.5 h-3.5 text-[#d4af6a]" />
-            )}
-            <span>
-              Layers ({visibleLayerIds.size}
-              {matchingLayers.length > 0 ? `/${matchingLayers.length}` : ""})
+        <button
+          type="button"
+          onClick={() => setShowSidebar((v) => !v)}
+          title={`${showSidebar ? "Hide" : "Show"} layers (L) · ${visibleLayerIds.size}${
+            matchingLayers.length > 0 ? ` of ${matchingLayers.length}` : ""
+          } shown`}
+          aria-label={showSidebar ? "Hide layers panel" : "Show layers panel"}
+          aria-pressed={showSidebar}
+          className={`relative h-8 w-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
+            showSidebar ? "bg-stone-800 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100 hover:bg-stone-800"
+          }`}
+        >
+          {showSidebar ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+          {visibleLayerIds.size > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#d4af6a] text-[#1a1714] text-[9px] font-semibold leading-[14px] text-center">
+              {visibleLayerIds.size}
             </span>
-          </button>
-
-          <div className="min-w-0 pl-1">
-            <div className="text-xs font-semibold text-[#f3efe6] truncate max-w-[220px] sm:max-w-[340px]">
-              {pdfFile
-                ? pdfFile.name
-                : targetPartContext?.partName ||
-                  targetPartContext?.title ||
-                  "Local PDF Overlay Previewer"}
-            </div>
-            <div className="text-[11px] text-stone-400 flex items-center gap-2 flex-wrap">
-              <span>Zero upload — stays in your browser</span>
-              {matchStatus?.matched && matchStatus.scoreFile && (
-                <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Matched {matchStatus.scoreFile.imslp_file_id || matchStatus.scoreFile.part_name} (
-                  {Math.round((matchStatus.confidence ?? 1) * 100)}%)
-                </span>
-              )}
-              {pdfFile && matchStatus && !matchStatus.matched && (
-                <span className="text-amber-400/90">
-                  Unmatched edition · showing clean score
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <input
-            ref={filePickerRef}
-            type="file"
-            accept="application/pdf,.pdf"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) loadLocalPdf(f);
-              if (filePickerRef.current) filePickerRef.current.value = "";
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => filePickerRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-700/60 hover:bg-amber-900/50 text-xs font-medium text-[#e3c27d] cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            {pdfFile ? "Switch PDF" : "Open Local PDF"}
-          </button>
-
-          {pdfDoc && (
-            <>
-              <div className="inline-flex items-center rounded-lg border border-stone-700 bg-stone-900 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={currentPage <= 1}
-                  className="px-2 py-1.5 hover:bg-stone-800 disabled:opacity-40 cursor-pointer"
-                  aria-label="Previous page"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <span className="px-2.5 text-xs font-mono text-stone-200">
-                  p.{currentPage}/{numPages}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
-                  disabled={currentPage >= numPages}
-                  className="px-2 py-1.5 hover:bg-stone-800 disabled:opacity-40 cursor-pointer"
-                  aria-label="Next page"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="inline-flex items-center rounded-lg border border-stone-700 bg-stone-900 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
-                  className="px-2 py-1.5 hover:bg-stone-800 cursor-pointer"
-                  aria-label="Zoom out"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="px-2 text-[11px] font-mono text-stone-300">
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))))}
-                  className="px-2 py-1.5 hover:bg-stone-800 cursor-pointer"
-                  aria-label="Zoom in"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </>
           )}
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setIsFullscreen((v) => !v)}
-            className="p-1.5 rounded-lg border border-stone-700 hover:bg-stone-800 text-stone-300 cursor-pointer"
-            title={isFullscreen ? "Exit fullscreen" : "Expand to fullscreen"}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Expand to fullscreen"}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-4 h-4" />
-            ) : (
-              <Maximize2 className="w-4 h-4" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg border border-stone-700 hover:bg-stone-800 text-stone-300 cursor-pointer"
-            title="Close preview (Esc)"
-            aria-label="Close preview"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Single-Row Studio Palette with Stamps & Spanners Popovers */}
-      {pdfDoc && (
-        <ScorePdfToolbar
-          tool={tool}
-          onSelectTool={setTool}
-          gestureProfile={gestureProfile}
-          onChangeGestureProfile={setGestureProfile}
-          sweepMode={sweepMode}
-          onChangeSweepMode={setSweepMode}
-          activeStamp={activeStamp}
-          onSelectStamp={setActiveStamp}
-          stringSpanLabel={stringSpanLabel}
-          onChangeStringSpanLabel={setStringSpanLabel}
-          snapToNote={snapToNote}
-          onToggleSnap={() => setSnapToNote((v) => !v)}
-          detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
-          inkColor={inkColor}
-          onChangeInkColor={setInkColor}
-          markStyle={markStyle}
-          onChangeMarkStyle={setMarkStyle}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          activeEditLayerId={activeEditLayerId}
-          ownedLayers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
-          onChangeActiveEditLayer={setActiveEditLayerId}
-          canSavePage={activeLayerDirty}
-          savingPage={savingPage}
-          canonicalPage={canonicalPage}
-          onSavePage={handleSaveActivePage}
-          selectedCount={selectedMarkIds.size}
-          selectedHasBowings={selectedHasBowings}
-          onFlipSelectedBowings={handleFlipSelectedBowings}
-          onDuplicateSelected={handleDuplicateSelected}
-          onDeleteSelected={handleDeleteSelected}
-          noteRecognitionBetaEnabled={noteRecognitionActive}
-          audioPitchPreview={audioPitchPreview}
-          onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
-          showWholePageSuggestions={showWholePageSuggestions}
-          onToggleWholePageSuggestions={() => {
-            setShowWholePageSuggestions((v) => !v);
-            setSuggestedNoteIdsByPage((prev) => {
-              if (!prev[currentPage]) return prev;
-              const next = { ...prev };
-              delete next[currentPage];
-              return next;
-            });
-          }}
-          activeSuggestionCount={activeGhostSuggestions.length}
-          celloPreset={celloPreset}
-          learnedSamplesCount={learnedSamplesCount}
-          onSelectCelloPreset={handleSelectCelloPreset}
-          onAcceptAllSuggestions={handleAcceptAllSuggestions}
-          onClearSuggestions={handleClearSuggestions}
-          onLearnFromPage={handleLearnFromPage}
-          aiReadingPassage={aiReadingPassage}
-          canAiVerifySelection={Boolean(
-            (suggestedNoteIdsByPage[currentPage]?.size ?? 0) > 0 ||
-              (currentNotation?.staves.length ?? 0) > 0
-          )}
-          onAiVerifyPassage={handleAiVerifyPassage}
-        />
-      )}
-
-      {/* Phase 20: Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turn Strip */}
-      {pdfDoc && (
-        <div className="relative z-30 px-4 py-1.5 bg-stone-950/90 border-b border-stone-800/80 flex items-center gap-2 text-[11px] shrink-0">
-          <button
-            type="button"
-            onClick={() => setAutoFollowScore((v) => !v)}
-            title="Automatically turn PDF pages when the docked YouTube recording reaches stamped rehearsal letters"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium shrink-0 transition cursor-pointer ${
-              autoFollowScore && globalPlayer.track?.workId === workId
-                ? "bg-emerald-950/70 border-emerald-600/50 text-emerald-300"
-                : autoFollowScore
-                ? "bg-stone-900 border-stone-700 text-stone-200"
-                : "bg-stone-900/50 border-stone-800 text-stone-500"
-            }`}
-          >
-            <Radio
-              className={`w-3 h-3 ${
-                autoFollowScore &&
-                globalPlayer.isPlaying &&
-                globalPlayer.track?.workId === workId
-                  ? "animate-pulse text-emerald-400"
-                  : ""
-              }`}
-            />
-            <span>Auto-Turn {autoFollowScore ? "ON" : "OFF"}</span>
-          </button>
-
-          <div
-            ref={landmarkStripRef}
-            onScroll={updateLandmarkStripFade}
-            onWheel={(e) => {
-              // Mouse wheels scroll vertically; turn that into sideways scrolling for this row
-              const el = e.currentTarget;
-              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
-                el.scrollLeft += e.deltaY;
+        <div
+          className="min-w-0 flex-1 flex items-center gap-1.5 pl-1"
+          title={`${pdfFile ? pdfFile.name : "No PDF open"} · stays in your browser, nothing is uploaded`}
+        >
+          <span className="hidden sm:inline truncate text-[12px] text-stone-300">{viewerTitle}</span>
+          {pdfFile && matchStatus && (
+            <span
+              role="img"
+              aria-label={matchStatus.matched ? "Matched edition" : "Unmatched edition"}
+              title={
+                matchStatus.matched && matchStatus.scoreFile
+                  ? `Matched ${matchStatus.scoreFile.imslp_file_id || matchStatus.scoreFile.part_name} (${Math.round(
+                      (matchStatus.confidence ?? 1) * 100
+                    )}%) · shared layers and bars apply`
+                  : "Unmatched edition: showing the clean score. Shared layers and bars need a matched edition."
               }
-            }}
-            style={{
-              maskImage: landmarkStripMask,
-              WebkitMaskImage: landmarkStripMask,
-            }}
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5"
-          >
-            {workLandmarks.length === 0 ? (
-              <span className="text-stone-500 text-[11px] whitespace-nowrap">
-                No rehearsal letters or sections yet — stamp one to link this score with the player.
-              </span>
-            ) : (
-              workLandmarks.map((lm) => {
-                const stamped = scoreLandmarkByLandmarkId.get(lm.id);
-                const isActive =
-                  globalPlayer.track?.workId === workId &&
-                  globalPlayer.activeLandmark?.id === lm.id;
-                const hasTime =
-                  globalPlayer.track?.workId === workId &&
-                  globalPlayer.track.recordingLandmarkTimes[lm.id] !== undefined;
-                return (
-                  <button
-                    key={lm.id}
-                    type="button"
-                    onClick={() => handleJumpToLandmarkInScore(lm)}
-                    title={`${lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${lm.label}${
-                      stamped ? ` · Stamped p.${stamped.page_number}` : " · Not stamped on this PDF yet"
-                    }${hasTime ? " · Synced to recording" : ""}`}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] whitespace-nowrap transition cursor-pointer shrink-0 ${
-                      isActive
-                        ? "bg-emerald-900/60 border-emerald-500/70 text-emerald-100 shadow-sm shadow-emerald-950"
-                        : stamped
-                        ? "bg-amber-950/35 border-amber-700/40 text-amber-200 hover:bg-amber-900/40"
-                        : "bg-stone-900/70 border-stone-800 text-stone-400 hover:text-stone-200 hover:border-stone-700"
-                    }`}
-                  >
-                    {lm.rehearsal_mark && (
-                      <span className="font-mono font-bold text-[10px] px-1 rounded bg-black/40 border border-current/25">
-                        {lm.rehearsal_mark}
-                      </span>
-                    )}
-                    <span className="max-w-[130px] truncate">{lm.label}</span>
-                    {stamped && (
-                      <span className="text-[9.5px] font-mono opacity-75">
-                        p.{stamped.page_number}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${matchStatus.matched ? "bg-emerald-400" : "bg-amber-400"}`}
+            />
+          )}
+        </div>
 
-          <BarMapControl state={barMap} />
-
-          {/* Stamp Rehearsal Mark Menu */}
-          <div className="relative shrink-0">
+        {pdfDoc && workLandmarks.length > 0 && (
+          <div className="relative shrink-0" ref={jumpMenuRef}>
             <button
               type="button"
-              onClick={() => {
-                if (stampingLandmarkId !== null) {
-                  setStampingLandmarkId(null);
-                } else {
-                  setShowStampMenu((v) => !v);
-                }
-              }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
-                stampingLandmarkId !== null
-                  ? "bg-amber-600 border-amber-400 text-stone-950"
-                  : "bg-stone-900 border-stone-700 text-amber-300 hover:bg-stone-800"
+              onClick={() => setOpenBarMenu((m) => (m === "jump" ? null : "jump"))}
+              aria-expanded={openBarMenu === "jump"}
+              title="Jump to a rehearsal letter or section"
+              className={`h-8 inline-flex items-center gap-1 px-2 rounded-lg text-[11.5px] transition-colors cursor-pointer ${
+                openBarMenu === "jump" ? "bg-stone-800 text-stone-50" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
               }`}
             >
-              <Bookmark className="w-3 h-3" />
-              <span>{stampingLandmarkId !== null ? "Cancel Stamp" : "Stamp Mark"}</span>
+              {autoFollowScore && globalPlayer.track?.workId === workId && globalPlayer.isPlaying ? (
+                <Radio className="w-3.5 h-3.5 text-emerald-400" aria-label="Auto-turn on" />
+              ) : (
+                <Bookmark className="w-3.5 h-3.5 text-[#d4af6a]" />
+              )}
+              <span className="hidden md:inline max-w-[140px] truncate">
+                {activeJumpLandmark
+                  ? `${activeJumpLandmark.rehearsal_mark ? `${activeJumpLandmark.rehearsal_mark} · ` : ""}${activeJumpLandmark.label}`
+                  : "Jump to"}
+              </span>
+              <ChevronDown className="hidden sm:block w-3 h-3 text-stone-500" />
             </button>
-
-            {showStampMenu && (
-              <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-3 z-50 text-left">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-                    Stamp Rehearsal / Section on p.{canonicalPage}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowStampMenu(false)}
-                    className="text-stone-400 hover:text-stone-200 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {!activeScoreFileId && (
-                  <p className="text-[10.5px] text-amber-300/90 bg-amber-950/40 border border-amber-700/40 rounded-lg px-2 py-1.5 mb-2">
-                    Open a matched IMSLP edition or save this PDF&apos;s fingerprint in the sidebar to persist stamps.
-                  </p>
-                )}
-
-                {workLandmarks.length > 0 && (
-                  <div className="max-h-40 overflow-y-auto space-y-1 mb-2.5 pr-0.5">
-                    {workLandmarks.map((lm) => {
-                      const existing = scoreLandmarkByLandmarkId.get(lm.id);
-                      return (
-                        <button
-                          key={lm.id}
-                          type="button"
-                          onClick={() => {
-                            setShowStampMenu(false);
-                            setStampingLandmarkId(lm.id);
-                            setStatusToast(
-                              `Click anywhere on p.${currentPage} to stamp ${
-                                lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""
-                              }${lm.label}.`
-                            );
-                          }}
-                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 border border-stone-800 text-left transition cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            {lm.rehearsal_mark && (
-                              <span className="font-mono font-bold text-[10px] px-1 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 shrink-0">
-                                {lm.rehearsal_mark}
-                              </span>
-                            )}
-                            <span className="text-[11px] text-stone-200 truncate">
-                              {lm.label}
-                            </span>
-                          </span>
-                          <span className="text-[10px] font-mono text-stone-400 shrink-0">
-                            {existing ? `p.${existing.page_number}` : "Place →"}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="pt-2 border-t border-stone-800/90 space-y-1.5">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                    New Rehearsal Letter / Section
-                  </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={newStampMark}
-                      onChange={(e) => setNewStampMark(e.target.value)}
-                      placeholder="Mark (A, 12)"
-                      className="w-20 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
-                    />
-                    <input
-                      type="text"
-                      value={newStampLabel}
-                      onChange={(e) => setNewStampLabel(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void handleCreateAndStartStamping();
-                        }
+            {openBarMenu === "jump" && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-16px)] max-h-[60vh] overflow-y-auto rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50"
+              >
+                {workLandmarks.map((lm) => {
+                  const stamped = scoreLandmarkByLandmarkId.get(lm.id);
+                  const isActive = activeJumpLandmark?.id === lm.id;
+                  return (
+                    <button
+                      key={lm.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenBarMenu(null);
+                        handleJumpToLandmarkInScore(lm);
                       }}
-                      placeholder="Section (e.g. Development)"
-                      className="flex-1 min-w-0 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!newStampLabel.trim() || creatingStampLm}
-                    onClick={() => void handleCreateAndStartStamping()}
-                    className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 font-semibold text-[11px] transition cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{creatingStampLm ? "Creating..." : "Create & Place on Score"}</span>
-                  </button>
-                </div>
+                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-[11.5px] transition-colors cursor-pointer ${
+                        isActive ? "bg-emerald-950/60 text-emerald-100" : "text-stone-200 hover:bg-stone-800"
+                      }`}
+                    >
+                      <span className="w-6 shrink-0 font-mono font-bold text-[10px] text-[#e3c27d]">
+                        {lm.rehearsal_mark ?? ""}
+                      </span>
+                      <span className="flex-1 min-w-0 truncate">{lm.label}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-stone-500">
+                        {stamped ? `p.${stamped.page_number}` : "not placed"}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
+        )}
+
+        {pdfDoc && <BarMapControl state={barMap} />}
+
+        {pdfDoc && (
+          <div className="inline-flex items-center shrink-0 text-stone-300">
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage <= 1}
+              className="h-8 w-6 inline-flex items-center justify-center rounded-md hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="min-w-[38px] text-center font-mono text-[11px] tabular-nums" aria-live="polite">
+              {currentPage}
+              <span className="text-stone-500">/{numPages}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
+              disabled={currentPage >= numPages}
+              className="h-8 w-6 inline-flex items-center justify-center rounded-md hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
+              aria-label="Next page"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {pdfDoc && (
+          <div className="relative hidden sm:block shrink-0" ref={zoomMenuRef}>
+            <button
+              type="button"
+              onClick={() => setOpenBarMenu((m) => (m === "zoom" ? null : "zoom"))}
+              aria-expanded={openBarMenu === "zoom"}
+              title="Zoom (⌘+ / ⌘−, pinch)"
+              className={`h-8 px-1.5 rounded-lg font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
+                openBarMenu === "zoom" ? "bg-stone-800 text-stone-50" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
+              }`}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            {openBarMenu === "zoom" && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-44 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50 text-[11.5px]"
+              >
+                <div className="flex items-center justify-between gap-1 px-1 pb-1.5 mb-1 border-b border-stone-800">
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(0.3, Number((z / 1.15).toFixed(3))))}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-stone-800 cursor-pointer"
+                    aria-label="Zoom out"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono text-stone-300">{Math.round(zoom * 100)}%</span>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))))}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-stone-800 cursor-pointer"
+                    aria-label="Zoom in"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <MenuRow
+                  onClick={() => {
+                    fitPageWidth();
+                    setOpenBarMenu(null);
+                  }}
+                >
+                  Fit width
+                </MenuRow>
+                {[0.75, 1, 1.5, 2].map((z) => (
+                  <MenuRow
+                    key={z}
+                    active={Math.abs(zoom - z) < 0.01}
+                    onClick={() => {
+                      setZoom(z);
+                      setOpenBarMenu(null);
+                    }}
+                  >
+                    {Math.round(z * 100)}%
+                  </MenuRow>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="relative shrink-0" ref={moreMenuRef}>
+          <button
+            type="button"
+            onClick={() => setOpenBarMenu((m) => (m === "more" ? null : "more"))}
+            aria-expanded={openBarMenu === "more"}
+            aria-label="More"
+            title="More"
+            className={`h-8 w-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              openBarMenu === "more" ? "bg-stone-800 text-stone-50" : "text-stone-400 hover:bg-stone-800 hover:text-stone-50"
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+          {openBarMenu === "more" && (
+            <div
+              role="menu"
+              className="absolute right-0 top-full mt-1.5 w-60 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50 text-[11.5px]"
+            >
+              <MenuRow
+                icon={isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                hint={noteRecognitionActive ? undefined : "F"}
+                onClick={() => {
+                  setIsFullscreen((v) => !v);
+                  setOpenBarMenu(null);
+                }}
+              >
+                {isFullscreen ? "Exit full screen" : "Full screen"}
+              </MenuRow>
+              <MenuRow
+                icon={<Upload className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setOpenBarMenu(null);
+                  filePickerRef.current?.click();
+                }}
+              >
+                {pdfFile ? "Switch PDF…" : "Open a PDF…"}
+              </MenuRow>
+              {pdfDoc && (
+                <MenuRow
+                  icon={<ZoomIn className="w-3.5 h-3.5" />}
+                  className="sm:hidden"
+                  onClick={() => {
+                    fitPageWidth();
+                    setOpenBarMenu(null);
+                  }}
+                >
+                  Fit page to width
+                </MenuRow>
+              )}
+              {pdfDoc && (
+                <>
+                  <div className="my-1 h-px bg-stone-800" />
+                  <MenuRow
+                    icon={<Radio className="w-3.5 h-3.5" />}
+                    active={autoFollowScore}
+                    hint={autoFollowScore ? "On" : "Off"}
+                    onClick={() => setAutoFollowScore((v) => !v)}
+                  >
+                    Auto-turn pages
+                  </MenuRow>
+                  <MenuRow
+                    icon={<Bookmark className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setOpenBarMenu(null);
+                      if (stampingLandmarkId !== null) setStampingLandmarkId(null);
+                      else setShowStampMenu(true);
+                    }}
+                  >
+                    {stampingLandmarkId !== null ? "Cancel placing the mark" : "Place a rehearsal mark…"}
+                  </MenuRow>
+                </>
+              )}
+            </div>
+          )}
         </div>
-      )}
+
+        <input
+          ref={filePickerRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) loadLocalPdf(f);
+            if (filePickerRef.current) filePickerRef.current.value = "";
+          }}
+        />
+
+        {/* Stamp Rehearsal Mark menu (opened from ⋯) */}
+        {showStampMenu && (
+          <div className="absolute right-2 top-full mt-1.5 w-72 max-w-[calc(100vw-16px)] rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-3 z-50 text-left">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                Stamp Rehearsal / Section on p.{canonicalPage}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowStampMenu(false)}
+                className="text-stone-400 hover:text-stone-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {!activeScoreFileId && (
+              <p className="text-[10.5px] text-amber-300/90 bg-amber-950/40 border border-amber-700/40 rounded-lg px-2 py-1.5 mb-2">
+                Open a matched IMSLP edition or save this PDF&apos;s fingerprint in the sidebar to persist stamps.
+              </p>
+            )}
+
+            {workLandmarks.length > 0 && (
+              <div className="max-h-40 overflow-y-auto space-y-1 mb-2.5 pr-0.5">
+                {workLandmarks.map((lm) => {
+                  const existing = scoreLandmarkByLandmarkId.get(lm.id);
+                  return (
+                    <button
+                      key={lm.id}
+                      type="button"
+                      onClick={() => {
+                        setShowStampMenu(false);
+                        setStampingLandmarkId(lm.id);
+                        setStatusToast(
+                          `Click anywhere on p.${currentPage} to stamp ${
+                            lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""
+                          }${lm.label}.`
+                        );
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 border border-stone-800 text-left transition cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {lm.rehearsal_mark && (
+                          <span className="font-mono font-bold text-[10px] px-1 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 shrink-0">
+                            {lm.rehearsal_mark}
+                          </span>
+                        )}
+                        <span className="text-[11px] text-stone-200 truncate">
+                          {lm.label}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono text-stone-400 shrink-0">
+                        {existing ? `p.${existing.page_number}` : "Place →"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-stone-800/90 space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                New Rehearsal Letter / Section
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newStampMark}
+                  onChange={(e) => setNewStampMark(e.target.value)}
+                  placeholder="Mark (A, 12)"
+                  className="w-20 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
+                />
+                <input
+                  type="text"
+                  value={newStampLabel}
+                  onChange={(e) => setNewStampLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCreateAndStartStamping();
+                    }
+                  }}
+                  placeholder="Section (e.g. Development)"
+                  className="flex-1 min-w-0 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!newStampLabel.trim() || creatingStampLm}
+                onClick={() => void handleCreateAndStartStamping()}
+                className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 font-semibold text-[11px] transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{creatingStampLm ? "Creating..." : "Create & Place on Score"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Active Rehearsal Stamp Placement Banner */}
       {pdfDoc && stampingLandmarkId !== null && (
@@ -4625,26 +4682,19 @@ export function ScorePdfPreviewModal({
         </div>
       )}
 
-      {/* Toast Banner */}
-      {statusToast && (
-        <div className="px-4 py-1.5 bg-amber-950/70 border-b border-amber-800/60 text-xs text-[#e3c27d] flex items-center justify-between">
-          <span>{statusToast}</span>
-          <button
-            type="button"
-            onClick={() => setStatusToast(null)}
-            className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
       <BarMapSyncDock state={barMap} />
 
       {/* Main Split Workspace */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         {showSidebar ? (
-          <aside className="w-72 sm:w-80 shrink-0 bg-[#151310] border-r border-stone-800 overflow-y-auto p-4 space-y-5">
+          <>
+          <button
+            type="button"
+            aria-label="Close the layers panel"
+            onClick={() => setShowSidebar(false)}
+            className="sm:hidden absolute inset-0 z-30 bg-black/55 cursor-default"
+          />
+          <aside className="w-[86vw] max-w-80 sm:w-80 shrink-0 bg-[#151310] border-r border-stone-800 overflow-y-auto p-4 space-y-5 max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-40 max-sm:shadow-2xl">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-[#f3efe6] flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-[#d4af6a]" aria-hidden="true" />
@@ -5021,21 +5071,31 @@ export function ScorePdfPreviewModal({
               </div>
             )}
           </aside>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowSidebar(true)}
-            title="Show Layers & Alignment panel (L)"
-            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1 pl-1.5 pr-2 py-3 rounded-r-xl bg-[#191613]/95 hover:bg-[#24201b] border border-l-0 border-stone-700/80 text-[11px] font-medium text-[#e3c27d] shadow-xl cursor-pointer transition-colors"
-          >
-            <PanelLeftOpen className="w-3.5 h-3.5" />
-          </button>
-        )}
+          </>
+        ) : null}
 
-        {/* Right Canvas Area */}
+        {/* Right Canvas Area (floating tools, toasts and the video sit over it) */}
+        <div ref={scoreAreaRef} className="relative flex-1 min-w-0 flex">
         <div
           ref={scrollContainerRef}
-          className="flex-1 min-w-0 overflow-auto bg-[#0b0a09] p-4 sm:p-6"
+          className="flex-1 min-w-0 overflow-auto bg-[#0b0a09] p-2 sm:p-6"
+          onTouchStart={(e) => {
+            if (annotating || e.touches.length !== 1) return;
+            swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+          }}
+          onTouchEnd={(e) => {
+            const st = swipeRef.current;
+            swipeRef.current = null;
+            if (!st || annotating) return;
+            const el = e.currentTarget;
+            // Only when the page isn't scrolled sideways (zoomed in), so panning still works
+            if (el.scrollWidth > el.clientWidth + 4) return;
+            const t = e.changedTouches[0];
+            const dx = t.clientX - st.x;
+            const dy = t.clientY - st.y;
+            if (Date.now() - st.t > 600 || Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+            setCurrentPage((p) => (dx < 0 ? Math.min(numPages, p + 1) : Math.max(1, p - 1)));
+          }}
           onDragOver={(e) => {
             e.preventDefault();
             if (!isDraggingFile) setIsDraggingFile(true);
@@ -5158,7 +5218,11 @@ export function ScorePdfPreviewModal({
             </div>
           ) : (
             <div className="mx-auto w-fit space-y-3 flex flex-col items-center">
-              <div className="text-[11px] text-stone-400 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5">
+              <div
+                className={`text-[11px] text-stone-400 flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 ${
+                  annotating ? "flex mt-12" : "hidden"
+                }`}
+              >
                 <span>
                   PDF p.<strong className="text-stone-200">{currentPage}</strong>/{numPages}
                 </span>
@@ -5313,7 +5377,7 @@ export function ScorePdfPreviewModal({
                         setHoveredSnapNote(null);
                       }
                     }}
-                    className="absolute inset-0 touch-none"
+                    className={`absolute inset-0 ${annotating ? "touch-none" : "pointer-events-none"}`}
                     style={{
                       opacity: overlayOpacity,
                       cursor:
@@ -5919,8 +5983,200 @@ export function ScorePdfPreviewModal({
             </div>
           )}
         </div>
+
+        {pdfDoc && (
+          <>
+            {annotating ? (
+              <div className="absolute top-2 inset-x-2 z-30 flex justify-center pointer-events-none">
+                <div className="pointer-events-auto max-w-full flex items-start gap-1.5">
+                  <div className="min-w-0">        <ScorePdfToolbar
+          floating
+          tool={tool}
+          onSelectTool={setTool}
+          gestureProfile={gestureProfile}
+          onChangeGestureProfile={setGestureProfile}
+          sweepMode={sweepMode}
+          onChangeSweepMode={setSweepMode}
+          activeStamp={activeStamp}
+          onSelectStamp={setActiveStamp}
+          stringSpanLabel={stringSpanLabel}
+          onChangeStringSpanLabel={setStringSpanLabel}
+          snapToNote={snapToNote}
+          onToggleSnap={() => setSnapToNote((v) => !v)}
+          detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
+          inkColor={inkColor}
+          onChangeInkColor={setInkColor}
+          markStyle={markStyle}
+          onChangeMarkStyle={setMarkStyle}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          activeEditLayerId={activeEditLayerId}
+          ownedLayers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
+          onChangeActiveEditLayer={setActiveEditLayerId}
+          canSavePage={activeLayerDirty}
+          savingPage={savingPage}
+          canonicalPage={canonicalPage}
+          onSavePage={handleSaveActivePage}
+          selectedCount={selectedMarkIds.size}
+          selectedHasBowings={selectedHasBowings}
+          onFlipSelectedBowings={handleFlipSelectedBowings}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+          noteRecognitionBetaEnabled={noteRecognitionActive}
+          audioPitchPreview={audioPitchPreview}
+          onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
+          showWholePageSuggestions={showWholePageSuggestions}
+          onToggleWholePageSuggestions={() => {
+            setShowWholePageSuggestions((v) => !v);
+            setSuggestedNoteIdsByPage((prev) => {
+              if (!prev[currentPage]) return prev;
+              const next = { ...prev };
+              delete next[currentPage];
+              return next;
+            });
+          }}
+          activeSuggestionCount={activeGhostSuggestions.length}
+          celloPreset={celloPreset}
+          learnedSamplesCount={learnedSamplesCount}
+          onSelectCelloPreset={handleSelectCelloPreset}
+          onAcceptAllSuggestions={handleAcceptAllSuggestions}
+          onClearSuggestions={handleClearSuggestions}
+          onLearnFromPage={handleLearnFromPage}
+          aiReadingPassage={aiReadingPassage}
+          canAiVerifySelection={Boolean(
+            (suggestedNoteIdsByPage[currentPage]?.size ?? 0) > 0 ||
+              (currentNotation?.staves.length ?? 0) > 0
+          )}
+          onAiVerifyPassage={handleAiVerifyPassage}
+        /></div>
+                  <button
+                    type="button"
+                    onClick={() => setAnnotating(false)}
+                    title="Done: hide the tools"
+                    aria-label="Done annotating"
+                    className="mt-0.5 h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1c1915]/95 border border-stone-700 text-stone-300 hover:text-stone-50 shadow-xl cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAnnotating(true)}
+                title="Annotate: bowings, fingerings, pen and more"
+                className="absolute bottom-3 left-3 sm:left-1/2 sm:-translate-x-1/2 z-30 h-9 inline-flex items-center gap-1.5 pl-3 pr-3.5 rounded-full bg-[#1c1915]/95 border border-stone-700 text-[12px] font-medium text-stone-200 hover:text-stone-50 hover:border-stone-600 shadow-xl cursor-pointer"
+              >
+                <PenLine className="w-3.5 h-3.5 text-[#d4af6a]" />
+                Annotate
+                {activeLayerDirty && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#d4af6a]" aria-label="Unsaved changes" />
+                )}
+              </button>
+            )}
+          </>
+        )}
+
+        {(matchToast || statusToast) && (
+          <div
+            className={`absolute inset-x-2 z-30 flex flex-col items-center gap-1.5 pointer-events-none ${
+              annotating && pdfDoc ? "top-14" : "top-3"
+            }`}
+            role="status"
+          >
+            {matchToast && (
+              <ViewerToast tone={matchToast.ok ? "ok" : "warn"} onDismiss={matchToast.ok ? undefined : () => setMatchToast(null)}>
+                {matchToast.text}
+              </ViewerToast>
+            )}
+            {statusToast && (
+              <ViewerToast tone="info" onDismiss={() => setStatusToast(null)}>
+                {statusToast}
+              </ViewerToast>
+            )}
+          </div>
+        )}
+
+        {globalPlayer.track && <ScoreViewerVideoTile boundsRef={scoreAreaRef} />}
+        </div>
       </div>
       </div>
     </div>
+  );
+}
+
+/** A small notice floating over the score. */
+function ViewerToast({
+  children,
+  tone,
+  onDismiss,
+}: {
+  children: React.ReactNode;
+  tone: "ok" | "warn" | "info";
+  onDismiss?: () => void;
+}) {
+  return (
+    <div
+      className={`opus-viewer-toast pointer-events-auto max-w-[min(520px,100%)] flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full border text-[11.5px] shadow-xl backdrop-blur-md ${
+        tone === "ok"
+          ? "bg-emerald-950/85 border-emerald-700/50 text-emerald-200"
+          : tone === "warn"
+            ? "bg-amber-950/90 border-amber-700/60 text-amber-100"
+            : "bg-stone-900/90 border-stone-700 text-[#e3c27d]"
+      }`}
+    >
+      {tone === "ok" ? (
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+      ) : tone === "warn" ? (
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      ) : null}
+      <span className="min-w-0">{children}</span>
+      {onDismiss ? (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss"
+          className="h-6 w-6 shrink-0 inline-flex items-center justify-center rounded-full opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      ) : (
+        <span className="w-1.5" />
+      )}
+    </div>
+  );
+}
+
+/** A row in the viewer's top-bar menus. */
+function MenuRow({
+  children,
+  onClick,
+  icon,
+  hint,
+  active = false,
+  className = "",
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  icon?: React.ReactNode;
+  hint?: string;
+  active?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+        active ? "text-[#e3c27d]" : "text-stone-200"
+      } hover:bg-stone-800 ${className}`}
+    >
+      {icon && <span className="w-4 shrink-0 text-stone-400">{icon}</span>}
+      <span className="flex-1 min-w-0 truncate">{children}</span>
+      {hint && <span className="shrink-0 font-mono text-[10px] text-stone-500">{hint}</span>}
+    </button>
   );
 }

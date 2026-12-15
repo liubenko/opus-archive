@@ -129,6 +129,8 @@ export function SitePlayerDock() {
     initialStartSeconds,
     initialAutoPlay,
     videoAnchors,
+    viewerVideoSlot,
+    dockCompact,
   } = useGlobalPlayer();
 
   /* ---------- Docked video: inline stage <-> corner mini-player ---------- */
@@ -176,11 +178,18 @@ export function SitePlayerDock() {
   const placeFrame = useCallback(
     (animate: boolean) => {
       const el = frameRef.current;
-      const target = docked && anchorEl ? anchorEl : pipSlotRef.current;
+      const target = viewerVideoSlot ?? (docked && anchorEl ? anchorEl : pipSlotRef.current);
       if (!el || !target) return;
       const first = el.getBoundingClientRect();
       const r = target.getBoundingClientRect();
-      if (docked && anchorEl) {
+      if (viewerVideoSlot) {
+        // Over a full-screen viewer: above it (the viewer is z-50, the dock z-60)
+        el.style.position = "fixed";
+        el.style.top = `${r.top}px`;
+        el.style.left = `${r.left}px`;
+        el.style.zIndex = "61";
+        el.style.borderRadius = getComputedStyle(viewerVideoSlot).borderRadius;
+      } else if (docked && anchorEl) {
         // Absolute in document coordinates: scrolls natively with the page, no lag.
         el.style.position = "absolute";
         el.style.top = `${r.top + window.scrollY}px`;
@@ -221,13 +230,31 @@ export function SitePlayerDock() {
         );
       }
     },
-    [docked, anchorEl]
+    [docked, anchorEl, viewerVideoSlot]
   );
 
   // Fly between modes.
   useLayoutEffect(() => {
     placeFrame(true);
   }, [placeFrame, currentYtId, videoExpanded]);
+
+  // A viewer slot can be dragged or slide out of the way: follow it every frame.
+  useEffect(() => {
+    if (!viewerVideoSlot || !currentYtId) return;
+    let raf = 0;
+    let last = "";
+    const tick = () => {
+      const r = viewerVideoSlot.getBoundingClientRect();
+      const key = `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`;
+      if (key !== last) {
+        last = key;
+        placeFrame(false);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [viewerVideoSlot, currentYtId, placeFrame]);
 
   // Keep the frame glued to its target when layout around it changes.
   useEffect(() => {
@@ -251,6 +278,11 @@ export function SitePlayerDock() {
 
   // Layout
   const [panelOpen, setPanelOpen] = useState(false);
+  // In compact mode (score viewer open) the full dock opens only on request
+  const [compactOpen, setCompactOpen] = useState(false);
+  useEffect(() => {
+    if (!dockCompact) setCompactOpen(false);
+  }, [dockCompact]);
   const [mobileTab, setMobileTab] = useState<"structure" | "notes">("structure");
   const [moreOpen, setMoreOpen] = useState(false);
   const [hover, setHover] = useState<{ pct: number; sec: number } | null>(null);
@@ -721,7 +753,7 @@ export function SitePlayerDock() {
             ref={pipSlotRef}
             aria-hidden
             className={`aspect-video transition-[width] duration-300 ${
-              docked ? "w-0" : videoExpanded ? "w-[360px] sm:w-[440px]" : "w-48 sm:w-56"
+              docked || viewerVideoSlot ? "w-0" : videoExpanded ? "w-[360px] sm:w-[440px]" : "w-48 sm:w-56"
             }`}
           />
         ) : (
@@ -755,6 +787,22 @@ export function SitePlayerDock() {
 
       {/* ======= Dock ======= */}
       <div data-dock-bar className="pointer-events-auto bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] text-[#f3efe6] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+        {dockCompact && !compactOpen ? (
+          <SlimDockRow
+            isYt={isYt}
+            isPlaying={isPlaying}
+            onTogglePlay={togglePlay}
+            title={live.seg && isYt ? live.seg.title : track.label}
+            label={live.seg && isYt ? live.seg.label : ""}
+            color={live.seg?.color ?? "#d4af6a"}
+            segments={hasTimeline ? segments : []}
+            time={currentTimeSeconds}
+            dur={dur}
+            onSeek={(sec) => seekTo(sec, true)}
+            onExpand={() => setCompactOpen(true)}
+          />
+        ) : (
+        <>
         {/* ---------- Expanded panel: Structure + Comments ---------- */}
         {panelOpen && (
           <div className="border-b border-white/[0.06]">
@@ -1652,14 +1700,118 @@ export function SitePlayerDock() {
               )}
             </div>
 
+            {dockCompact && (
+              <IconBtn title="Back to the slim player" onClick={() => setCompactOpen(false)}>
+                <Minimize2 className="w-4 h-4" />
+              </IconBtn>
+            )}
+
             <IconBtn title="Close player" onClick={closePlayer}>
               <X className="w-4 h-4" />
             </IconBtn>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
     </>
+  );
+}
+
+/** One thin row for the dock while a full-screen viewer is open. */
+function SlimDockRow({
+  isYt,
+  isPlaying,
+  onTogglePlay,
+  title,
+  label,
+  color,
+  segments,
+  time,
+  dur,
+  onSeek,
+  onExpand,
+}: {
+  isYt: boolean;
+  isPlaying: boolean;
+  onTogglePlay: () => void;
+  title: string;
+  label: string;
+  color: string;
+  segments: Segment[];
+  time: number;
+  dur: number;
+  onSeek: (sec: number) => void;
+  onExpand: () => void;
+}) {
+  const progress = dur > 0 ? Math.min(1, Math.max(0, time / dur)) : 0;
+  return (
+    <div className="max-w-7xl mx-auto h-11 px-3 flex items-center gap-3">
+      {isYt && (
+        <button
+          type="button"
+          onClick={onTogglePlay}
+          aria-label={isPlaying ? "Pause" : "Play"}
+          className="w-7 h-7 shrink-0 rounded-full bg-[#f3efe6] text-[#11100e] flex items-center justify-center cursor-pointer"
+        >
+          {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+        </button>
+      )}
+      <div className="min-w-0 max-w-[38%] sm:max-w-[240px] flex items-center gap-1.5 text-[12px]">
+        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+        {label && (
+          <span className="font-serif font-bold shrink-0" style={{ color }}>
+            {label}
+          </span>
+        )}
+        <span className="truncate text-stone-300">{title}</span>
+      </div>
+      {isYt && dur > 0 ? (
+        <div
+          role="slider"
+          aria-label="Seek"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(dur)}
+          aria-valuenow={Math.round(time)}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowRight") onSeek(Math.min(dur, time + 5));
+            if (e.key === "ArrowLeft") onSeek(Math.max(0, time - 5));
+          }}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onSeek(Math.round(((e.clientX - r.left) / r.width) * dur));
+          }}
+          className="relative flex-1 min-w-0 h-5 flex items-center cursor-pointer group"
+        >
+          <div className="relative w-full h-1 rounded-full overflow-hidden bg-white/[0.07]">
+            {segments.map((sg) => (
+              <div
+                key={sg.key}
+                className="absolute inset-y-0 opacity-35"
+                style={{ left: `${(sg.start / dur) * 100}%`, width: `${((sg.end - sg.start) / dur) * 100}%`, backgroundColor: sg.color }}
+              />
+            ))}
+            <div className="absolute inset-y-0 left-0 bg-[#f3efe6]/80" style={{ width: `${progress * 100}%` }} />
+          </div>
+          <span
+            className="absolute top-1/2 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#f3efe6] opacity-0 group-hover:opacity-100 transition-opacity"
+            style={{ left: `${progress * 100}%` }}
+          />
+        </div>
+      ) : (
+        <div className="flex-1" />
+      )}
+      {isYt && dur > 0 && (
+        <span className="hidden sm:block font-mono text-[11px] text-stone-400 tabular-nums shrink-0">
+          {formatClock(time)} <span className="text-stone-600">/ {formatClock(dur)}</span>
+        </span>
+      )}
+      <IconBtn title="Show the full player" onClick={onExpand}>
+        <ChevronUp className="w-4 h-4" />
+      </IconBtn>
+    </div>
   );
 }
 

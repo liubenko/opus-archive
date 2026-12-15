@@ -85,6 +85,8 @@ interface OwnedLayerOption {
 }
 
 interface ScorePdfToolbarProps {
+  /** Shown as a floating pill over the score instead of a full-width row. */
+  floating?: boolean;
   tool: PdfToolMode;
   onSelectTool: (t: PdfToolMode) => void;
   gestureProfile: PdfGestureProfile;
@@ -310,6 +312,7 @@ export function ScorePdfToolbar({
   aiReadingPassage,
   canAiVerifySelection,
   onAiVerifyPassage,
+  floating = false,
 }: ScorePdfToolbarProps) {
   type PopoverId = "stamps" | "spanners" | "color" | "fingerings" | "gesture" | "bowings" | "shortcuts";
   const [openPopover, setOpenPopover] = useState<PopoverId | null>(null);
@@ -380,7 +383,11 @@ export function ScorePdfToolbar({
   return (
     <div
       ref={barRef}
-      className="@container relative px-3 py-1.5 bg-[#1c1915] border-b border-stone-800/90 shrink-0"
+      className={
+        floating
+          ? "@container relative w-[920px] max-w-full px-2 py-1.5 rounded-2xl bg-[#1c1915]/95 backdrop-blur-md border border-stone-700/90 shadow-[0_14px_40px_-10px_rgba(0,0,0,0.8)]"
+          : "@container relative px-3 py-1.5 bg-[#1c1915] border-b border-stone-800/90 shrink-0"
+      }
     >
       <div
         role="toolbar"

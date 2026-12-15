@@ -109,6 +109,15 @@ interface GlobalPlayerContextValue {
    */
   videoAnchors: Record<string, HTMLElement>;
   registerVideoAnchor: (youtubeId: string, el: HTMLElement | null) => void;
+  /**
+   * A floating slot inside an open full-screen viewer (the score viewer). While
+   * set, the YouTube frame sits over it, above the viewer, instead of the corner.
+   */
+  viewerVideoSlot: HTMLElement | null;
+  setViewerVideoSlot: (el: HTMLElement | null) => void;
+  /** Shrinks the dock to one slim row (while the score viewer is open). */
+  dockCompact: boolean;
+  setDockCompact: (compact: boolean) => void;
 }
 
 const GlobalPlayerContext = createContext<GlobalPlayerContextValue | null>(null);
@@ -132,6 +141,8 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const [reportedDuration, setReportedDuration] = useState(0);
   const [videoExpanded, setVideoExpanded] = useState(false);
   const [videoAnchors, setVideoAnchors] = useState<Record<string, HTMLElement>>({});
+  const [viewerVideoSlot, setViewerVideoSlot] = useState<HTMLElement | null>(null);
+  const [dockCompact, setDockCompact] = useState(false);
   const registerVideoAnchor = useCallback((youtubeId: string, el: HTMLElement | null) => {
     setVideoAnchors((prev) => {
       if (el) {
@@ -663,6 +674,10 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
       value={{
         videoAnchors,
         registerVideoAnchor,
+        viewerVideoSlot,
+        setViewerVideoSlot,
+        dockCompact,
+        setDockCompact,
         track,
         isPlaying,
         currentTimeSeconds,
