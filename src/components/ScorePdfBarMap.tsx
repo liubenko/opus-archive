@@ -11,10 +11,11 @@
  * recording down, drag bar edges on a timing strip); everyone else sees the result.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListMusic, Loader2, Minus, Plus, Redo2, Undo2, X } from "lucide-react";
+import { AudioLines, ListMusic, Loader2, Minus, Pause, Play, Plus, Redo2, Undo2, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
+import { analyzeAudioFile, estimateOffset, nearestOnset, type LocalAudioAnalysis } from "@/lib/local-audio";
 import {
   barAtTime,
   barBoxesFromNotation,
@@ -194,6 +195,24 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const [active, setActive] = useState<{ pos: number; index: number; k: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workMovements, setWorkMovements] = useState<{ number: number; label: string }[]>([]);
+  const [deleteAsk, setDeleteAsk] = useState(false);
+
+  // ---- A local copy of the recording, for the sync editor only (never uploaded) ----
+  const [localAudio, setLocalAudio] = useState<(LocalAudioAnalysis & { offset: number; how: string }) | null>(null);
+  const [localLoading, setLocalLoading] = useState(false);
+  const [useLocal, setUseLocal] = useState(true);
+  const [localPlaying, setLocalPlaying] = useState(false);
+  const [localRate, setLocalRate] = useState(1);
+  const [snapToAttacks, setSnapToAttacks] = useState(true);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const offsetRef = useRef(0);
+  const localActive = Boolean(sync && localAudio && useLocal);
+  const localActiveRef = useRef(false);
+  localActiveRef.current = localActive;
+  const clockPlaying = localActive ? localPlaying : player.isPlaying;
+  const clockPlayingRef = useRef(false);
+  clockPlayingRef.current = clockPlaying;
 
   useEffect(() => {
     let cancelled = false;
@@ -304,8 +323,88 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   );
   const repeats = useMemo(() => repeatSections(liveMeasures), [liveMeasures]);
 
+  // ---- One clock for YouTube or the local file ----
+  const ytTime = player.getPlaybackTime;
+  const getTime = useCallback(() => {
+    const el = audioElRef.current;
+    if (localActiveRef.current && el) return el.currentTime + offsetRef.current;
+    return ytTime();
+  }, [ytTime]);
+  const setClockPlaying = useCallback(
+    (play: boolean) => {
+      const el = audioElRef.current;
+      if (localActiveRef.current && el) {
+        if (play) void el.play().catch(() => setLocalPlaying(false));
+        else el.pause();
+        setLocalPlaying(play);
+        return;
+      }
+      player.setPlaying(play);
+    },
+    [player]
+  );
+  const seekClock = useCallback(
+    (sec: number, play?: boolean) => {
+      const el = audioElRef.current;
+      if (localActiveRef.current && el) {
+        el.currentTime = clamp(sec - offsetRef.current, 0, Number.isFinite(el.duration) ? el.duration : 1e9);
+        if (play) {
+          void el.play().catch(() => setLocalPlaying(false));
+          setLocalPlaying(true);
+        }
+        return;
+      }
+      player.seekTo(Math.max(0, sec), play);
+    },
+    [player]
+  );
+  const setClockRate = useCallback(
+    (rate: number) => {
+      const el = audioElRef.current;
+      if (localActiveRef.current && el) {
+        el.playbackRate = rate;
+        setLocalRate(rate);
+        return;
+      }
+      player.setPlaybackRate(rate);
+    },
+    [player]
+  );
+
+  // Hand playback over when the local file takes over the clock, and back
+  const prevLocalActive = useRef(false);
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (localActive && !prevLocalActive.current && el) {
+      const t = ytTime();
+      if (player.isPlaying) player.setPlaying(false);
+      el.currentTime = clamp(t - offsetRef.current, 0, Number.isFinite(el.duration) ? el.duration : 1e9);
+      el.playbackRate = localRate;
+    } else if (!localActive && prevLocalActive.current && el) {
+      el.pause();
+      player.seekTo(Math.max(0, el.currentTime + offsetRef.current), false);
+    }
+    prevLocalActive.current = localActive;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localActive]);
+
+  useEffect(
+    () => () => {
+      audioElRef.current?.pause();
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    },
+    []
+  );
+
+  // Local file playing: tick the clock so the playhead moves
+  const [, setLocalTick] = useState(0);
+  useEffect(() => {
+    if (!localActive || !localPlaying) return;
+    const id = window.setInterval(() => setLocalTick((t) => t + 1), 250);
+    return () => window.clearInterval(id);
+  }, [localActive, localPlaying]);
+
   // ---- Bar-by-bar playhead ----
-  const getTime = player.getPlaybackTime;
   useEffect(() => {
     if (!timeline || !playingThisWork) {
       setActive(null);
@@ -318,16 +417,16 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       );
     };
     update();
-    if (!player.isPlaying) return;
+    if (!clockPlaying) return;
     const id = window.setInterval(update, 80);
     return () => window.clearInterval(id);
-  }, [timeline, playingThisWork, player.isPlaying, player.currentTimeSeconds, getTime]);
+  }, [timeline, playingThisWork, clockPlaying, player.currentTimeSeconds, getTime]);
   const activeBar = active?.index ?? null;
 
   // Turn the page when the sounding bar is on another one
   const lastTurnRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!autoFollow || !player.isPlaying || activeBar === null || editing) return;
+    if (!autoFollow || !clockPlaying || activeBar === null || editing) return;
     const box = liveBars[activeBar];
     if (!box) return;
     const target = box.p - pageOffset;
@@ -335,7 +434,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     if (lastTurnRef.current === active?.pos) return;
     lastTurnRef.current = active?.pos ?? null;
     setCurrentPage(target);
-  }, [autoFollow, player.isPlaying, activeBar, active, liveBars, pageOffset, currentPage, numPages, editing, setCurrentPage]);
+  }, [autoFollow, clockPlaying, activeBar, active, liveBars, pageOffset, currentPage, numPages, editing, setCurrentPage]);
 
   const goToBarPage = useCallback(
     (index: number) => {
@@ -359,9 +458,9 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         toast("This recording has no timing for that bar yet.");
         return;
       }
-      player.seekTo(Math.max(0, t), true);
+      seekClock(Math.max(0, t), true);
     },
-    [liveMeasures, playingThisWork, timeline, player, toast, getTime]
+    [liveMeasures, playingThisWork, timeline, seekClock, toast, getTime]
   );
 
   // ---- Admin: building the map ----
@@ -541,6 +640,46 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setSelected((s) => (s === null ? s : Math.max(0, s - 1)));
   }, [selected, editBoxes]);
 
+  /** A false barline: fold the selected box into a neighbour, or drop it. */
+  const deleteSelected = useCallback(
+    (mode: "before" | "after" | "remove") => {
+      if (selected === null || !draft) return;
+      const sel = selected;
+      const boxes = [...draft.boxes];
+      let start = draft.start;
+      let nextSel: number | null = sel;
+      if (mode === "before") {
+        const merged = sel > 0 ? mergeBoxes(boxes[sel - 1], boxes[sel]) : null;
+        if (!merged) {
+          setError("The bar before is on another line. Join it to the bar after or remove it.");
+          return;
+        }
+        if (typeof boxes[sel - 1].a !== "number" && typeof boxes[sel].a === "number") merged.a = undefined;
+        boxes.splice(sel - 1, 2, merged);
+        if (sel <= start) start = Math.max(0, start - 1);
+        nextSel = sel - 1;
+      } else if (mode === "after") {
+        const merged = boxes[sel + 1] ? mergeBoxes(boxes[sel], boxes[sel + 1]) : null;
+        if (!merged) {
+          setError("The bar after is on another line. Join it to the bar before or remove it.");
+          return;
+        }
+        boxes.splice(sel, 2, merged);
+        if (sel + 1 <= start) start = Math.max(0, start - 1);
+      } else {
+        boxes.splice(sel, 1);
+        if (sel < start) start -= 1;
+        start = Math.min(start, Math.max(0, boxes.length - 1));
+        nextSel = boxes.length ? Math.min(sel, boxes.length - 1) : null;
+      }
+      setError(null);
+      setDraft({ ...draft, boxes, start, dirty: true });
+      setSelected(nextSel);
+      setDeleteAsk(false);
+    },
+    [selected, draft]
+  );
+
   const splitAt = useCallback(
     (index: number, x: number) => {
       editBoxes((boxes, start) => {
@@ -707,31 +846,68 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   // ---- Admin: syncing bars to the recording ----
   const order = timeline?.order ?? null;
 
-  const startSync = useCallback(() => {
-    if (!recordingId) {
-      toast("Play one of this work's recordings in the player first.");
-      return;
-    }
-    setSync({
-      taps: savedSync?.points ? [...savedSync.points] : [],
-      skip: [...(savedSync?.settings?.skipRepeats ?? [])],
-      history: [],
-      dirty: false,
-    });
-    setCursor(active?.pos ?? 0);
-    setFollowBars(true);
-    setPanelOpen(false);
-  }, [recordingId, savedSync, active, setCursor, toast]);
+  /** The bar a new sync starts on: the sounding bar, else the first bar on this page. */
+  const firstBarOnPage = useMemo(() => {
+    const i = liveBars.findIndex((b) => b.p - pageOffset === currentPage);
+    return i >= 0 ? i : 0;
+  }, [liveBars, pageOffset, currentPage]);
 
+  const startSync = useCallback(
+    (fromBar?: number, pass = 1) => {
+      if (!recordingId) {
+        toast("Play one of this work's recordings in the player first.");
+        return;
+      }
+      setSync({
+        taps: savedSync?.points ? [...savedSync.points] : [],
+        skip: [...(savedSync?.settings?.skipRepeats ?? [])],
+        history: [],
+        dirty: false,
+      });
+      let pos = fromBar === undefined ? (active?.pos ?? -1) : -1;
+      if (pos < 0 && order) pos = positionOf(order, fromBar ?? firstBarOnPage, pass);
+      pos = Math.max(0, pos);
+      setCursor(pos);
+      setFollowBars(true);
+      setPanelOpen(false);
+      if (fromBar !== undefined && order?.[pos] && timeline) {
+        goToBarPage(order[pos].i);
+        player.seekTo(Math.max(0, timeline.starts[pos] - 3), false);
+      }
+    },
+    [recordingId, savedSync, active, order, firstBarOnPage, timeline, setCursor, goToBarPage, player, toast]
+  );
+
+  // Hold Alt to tap or drag without snapping to the nearest attack
+  const altRef = useRef(false);
+  useEffect(() => {
+    if (!sync) return;
+    const on = (e: KeyboardEvent) => {
+      altRef.current = e.altKey;
+    };
+    window.addEventListener("keydown", on, true);
+    window.addEventListener("keyup", on, true);
+    return () => {
+      window.removeEventListener("keydown", on, true);
+      window.removeEventListener("keyup", on, true);
+    };
+  }, [sync]);
+
+  const snapTime = useCallback(
+    (sec: number, bypass?: boolean) => {
+      if (bypass || !snapToAttacks || !localAudio) return sec;
+      const o = nearestOnset(localAudio.onsets, sec - offsetRef.current);
+      return o === null ? sec : Math.round((o + offsetRef.current) * 1000) / 1000;
+    },
+    [snapToAttacks, localAudio]
+  );
+
+  /** Marks the cursor bar's downbeat at the playhead (playing or paused). */
   const tapNow = useCallback(() => {
     if (!sync || !order) return;
-    if (!player.isPlaying) {
-      player.togglePlay();
-      return;
-    }
     const pos = cursorRef.current;
     if (pos >= order.length) return;
-    const sec = getTime();
+    const sec = snapTime(getTime(), altRef.current);
     setSync((s) =>
       s
         ? {
@@ -743,7 +919,151 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         : s
     );
     setCursor(pos + 1);
-  }, [sync, order, player, getTime, liveMeasures, setCursor]);
+  }, [sync, order, snapTime, getTime, liveMeasures, setCursor]);
+
+  // The big button and Space: press taps (or starts playback), holding pauses until let go
+  const holdTimerRef = useRef<number | null>(null);
+  const heldPausedRef = useRef(false);
+  const pressTap = useCallback(() => {
+    if (!clockPlayingRef.current) {
+      setClockPlaying(true);
+      return;
+    }
+    tapNow();
+    if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      heldPausedRef.current = true;
+      setClockPlaying(false);
+    }, 450);
+  }, [tapNow, setClockPlaying]);
+  const releaseTap = useCallback(() => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (heldPausedRef.current) {
+      heldPausedRef.current = false;
+      setClockPlaying(true);
+    }
+  }, [setClockPlaying]);
+
+  const togglePlayback = useCallback(() => setClockPlaying(!clockPlayingRef.current), [setClockPlaying]);
+
+  // Scrubbing: short snippets of sound at the scrub position
+  const snippetTimerRef = useRef<number | null>(null);
+  const lastSnippetRef = useRef(0);
+  const playSnippet = useCallback(
+    (sec: number) => {
+      if (clockPlayingRef.current && !snippetTimerRef.current) {
+        seekClock(sec);
+        return;
+      }
+      const local = Boolean(localActiveRef.current && audioElRef.current);
+      const now = performance.now();
+      if (now - lastSnippetRef.current < (local ? 45 : 220)) return;
+      lastSnippetRef.current = now;
+      if (snippetTimerRef.current) window.clearTimeout(snippetTimerRef.current);
+      seekClock(sec, true);
+      snippetTimerRef.current = window.setTimeout(
+        () => {
+          snippetTimerRef.current = null;
+          setClockPlaying(false);
+        },
+        local ? 110 : 200
+      );
+    },
+    [seekClock, setClockPlaying]
+  );
+
+  /** Moves the playhead a little while paused, with a snippet to hear where it is. */
+  const nudgeTime = useCallback(
+    (delta: number) => {
+      const t = Math.max(0, getTime() + delta);
+      if (clockPlayingRef.current) seekClock(t);
+      else playSnippet(t);
+    },
+    [getTime, seekClock, playSnippet]
+  );
+
+  // ---- Local audio ----
+  const loadLocalAudio = useCallback(
+    async (file: File) => {
+      setLocalLoading(true);
+      try {
+        const a = await analyzeAudioFile(file);
+        const est = estimateOffset(a, {
+          recordingDuration: player.durationSeconds || null,
+          movementSpan,
+          taps: sync?.taps.map((t) => t.sec) ?? savedSync?.points.map((t) => t.sec) ?? [],
+        });
+        if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+        let el = audioElRef.current;
+        if (!el) {
+          el = new Audio();
+          el.preload = "auto";
+          el.preservesPitch = true;
+          // Events can arrive after a quick play-then-pause (scrub snippets): trust `paused`
+          const sync = () => setLocalPlaying(!el!.paused);
+          el.addEventListener("play", sync);
+          el.addEventListener("pause", sync);
+          el.addEventListener("ended", sync);
+          audioElRef.current = el;
+        }
+        const url = URL.createObjectURL(file);
+        audioUrlRef.current = url;
+        el.src = url;
+        offsetRef.current = est.offset;
+        setLocalAudio({ ...a, offset: est.offset, how: est.how });
+        setUseLocal(true);
+        toast(
+          est.how === "taps"
+            ? "Audio loaded and lined up with your taps."
+            : est.how === "whole"
+              ? "Audio loaded. It's the same length as the video, so it starts at 0:00."
+              : est.how === "movement"
+                ? "Audio loaded as this movement. Check the line-up by ear and nudge it if needed."
+                : "Audio loaded. Its length doesn't match the video: check the line-up and nudge it."
+        );
+      } catch {
+        toast("This browser couldn't read that audio file. Try an mp3, m4a or wav.");
+      } finally {
+        setLocalLoading(false);
+      }
+    },
+    [player.durationSeconds, movementSpan, sync, savedSync, toast]
+  );
+
+  const setLocalOffset = useCallback((offset: number) => {
+    const v = Math.round(offset * 1000) / 1000;
+    const el = audioElRef.current;
+    // Keep the same moment of the recording under the playhead
+    if (el && localActiveRef.current) {
+      const t = el.currentTime + offsetRef.current;
+      el.currentTime = Math.max(0, t - v);
+    }
+    offsetRef.current = v;
+    setLocalAudio((l) => (l ? { ...l, offset: v, how: "manual" } : l));
+  }, []);
+
+  const realignLocal = useCallback(() => {
+    if (!localAudio) return;
+    const taps = sync?.taps.map((t) => t.sec) ?? [];
+    const est = estimateOffset(localAudio, { taps });
+    if (est.how !== "taps") {
+      toast("Tap at least 4 bars first, then the audio can be lined up with them.");
+      return;
+    }
+    setLocalOffset(est.offset);
+    setLocalAudio((l) => (l ? { ...l, how: "taps" } : l));
+    toast("Lined up with your taps.");
+  }, [localAudio, sync, setLocalOffset, toast]);
+
+  const unloadLocal = useCallback(() => {
+    setUseLocal(false);
+    audioElRef.current?.pause();
+    setLocalAudio(null);
+  }, []);
 
   const undoTap = useCallback(() => {
     if (!sync || !order || !sync.history.length) return;
@@ -767,17 +1087,18 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       if (!order || !timeline || pos < 0 || pos >= order.length) return;
       setCursor(pos);
       goToBarPage(order[pos].i);
-      player.seekTo(Math.max(0, timeline.starts[pos] - 3), true);
+      seekClock(Math.max(0, timeline.starts[pos] - 3), true);
     },
-    [order, timeline, setCursor, goToBarPage, player]
+    [order, timeline, setCursor, goToBarPage, seekClock]
   );
 
   const setAnchor = useCallback(
-    (pos: number, sec: number) => {
+    (pos: number, sec: number, noSnap?: boolean) => {
       if (!order) return;
-      setSync((s) => (s ? { ...s, taps: upsertTap(s.taps, liveMeasures, order, pos, sec), dirty: true } : s));
+      const t = snapTime(sec, noSnap);
+      setSync((s) => (s ? { ...s, taps: upsertTap(s.taps, liveMeasures, order, pos, t), dirty: true } : s));
     },
-    [order, liveMeasures]
+    [order, liveMeasures, snapTime]
   );
 
   const removeAnchor = useCallback(
@@ -858,10 +1179,24 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      if (e.code === "Space" || e.key === "b" || e.key === "B") {
+      const stop = () => {
         e.preventDefault();
         e.stopPropagation();
+      };
+      if (e.code === "Space" || e.key === "b" || e.key === "B") {
+        stop();
+        if (!e.repeat) pressTap();
+      } else if (e.key === "p" || e.key === "P" || e.key === "Enter") {
+        stop();
+        if (!e.repeat) togglePlayback();
+      } else if (e.key === "t" || e.key === "T") {
+        stop();
         if (!e.repeat) tapNow();
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        stop();
+        const dir = e.key === "ArrowLeft" ? -1 : 1;
+        const step = clockPlayingRef.current ? (e.shiftKey ? 5 : 2) : e.shiftKey ? 0.5 : 0.05;
+        nudgeTime(dir * step);
       } else if (e.key === "Backspace") {
         e.preventDefault();
         e.stopPropagation();
@@ -872,9 +1207,16 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         toast("Save or cancel the bar timings first.");
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === "b" || e.key === "B") releaseTap();
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [sync, tapNow, undoTap, toast]);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [sync, tapNow, pressTap, releaseTap, togglePlayback, nudgeTime, undoTap, toast]);
 
   // Keys while editing boxes: arrows move edges, Tab walks boxes, Delete removes
   useEffect(() => {
@@ -889,6 +1231,17 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         return;
       }
       if (selected === null || !draft.boxes[selected]) return;
+      if (deleteAsk) {
+        const choice =
+          e.key === "ArrowLeft" ? "before" : e.key === "ArrowRight" ? "after" : e.key === "Delete" || e.key === "Backspace" ? "remove" : null;
+        if (choice || e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (choice) deleteSelected(choice);
+          else setDeleteAsk(false);
+        }
+        return;
+      }
       const b = draft.boxes[selected];
       const step = e.shiftKey ? 0.01 : 0.002;
       let handled = true;
@@ -896,7 +1249,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       else if (e.key === "ArrowLeft") moveEdge(selected, e.altKey ? "left" : "right", (e.altKey ? b.x0 : b.x1) - step);
       else if (e.key === "ArrowUp") moveEdge(selected, e.altKey ? "bottom" : "top", (e.altKey ? b.y1 : b.y0) - step);
       else if (e.key === "ArrowDown") moveEdge(selected, e.altKey ? "bottom" : "top", (e.altKey ? b.y1 : b.y0) + step);
-      else if (e.key === "Delete" || e.key === "Backspace") removeSelected();
+      else if (e.key === "Delete" || e.key === "Backspace") setDeleteAsk(true);
       else if (e.key === "Escape") setSelected(null);
       else handled = false;
       if (handled) {
@@ -906,7 +1259,10 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [editing, draft, selected, selectStep, moveEdge, removeSelected]);
+  }, [editing, draft, selected, deleteAsk, selectStep, moveEdge, deleteSelected]);
+
+  // A new selection closes the delete question
+  useEffect(() => setDeleteAsk(false), [selected, editing]);
 
   const cursorStep = order?.[cursor] ?? null;
 
@@ -946,6 +1302,9 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     unpinSelected,
     mergeSelected,
     removeSelected,
+    deleteSelected,
+    deleteAsk,
+    setDeleteAsk,
     insertAfterSelected,
     addBoxOnPage,
     moveEdge,
@@ -958,10 +1317,13 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     synced: Boolean(timeline?.synced),
     hasRecording: Boolean(recordingId),
     playingThisWork,
-    isPlaying: player.isPlaying,
-    playbackRate: player.playbackRate,
-    setPlaybackRate: player.setPlaybackRate,
-    seekTime: player.seekTo,
+    isPlaying: clockPlaying,
+    playbackRate: localActive ? localRate : player.playbackRate,
+    setPlaybackRate: setClockRate,
+    seekTime: seekClock,
+    togglePlayback,
+    playSnippet,
+    nudgeTime,
     active,
     activeBar,
     seekToBar,
@@ -969,7 +1331,10 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     cursor,
     cursorStep,
     startSync,
+    firstBarOnPage,
     tapNow,
+    pressTap,
+    releaseTap,
     undoTap,
     redoFrom,
     setAnchor,
@@ -979,6 +1344,17 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     skipRepeats,
     cancelSync,
     saveSync,
+    localAudio,
+    localLoading,
+    localActive,
+    useLocal,
+    setUseLocal,
+    loadLocalAudio,
+    setLocalOffset,
+    realignLocal,
+    unloadLocal,
+    snapToAttacks,
+    setSnapToAttacks,
     pageOffset,
     movementOptions: workMovements,
   };
@@ -1289,6 +1665,20 @@ export function BarMapPageOverlay({
         />
       )}
 
+      {selectedBox && selectedBox.p === canonicalPage && state.deleteAsk && (
+        <DeleteChoice
+          box={selectedBox}
+          canJoinBefore={Boolean(
+            draft && state.selected !== null && state.selected > 0 && mergeBoxes(draft.boxes[state.selected - 1], selectedBox)
+          )}
+          canJoinAfter={Boolean(
+            draft && state.selected !== null && draft.boxes[state.selected + 1] && mergeBoxes(selectedBox, draft.boxes[state.selected + 1])
+          )}
+          onChoose={state.deleteSelected}
+          onCancel={() => state.setDeleteAsk(false)}
+        />
+      )}
+
       {dragBox && (
         <div
           className="pointer-events-none absolute rounded-[3px] border border-dashed border-[#d4af6a]"
@@ -1301,6 +1691,78 @@ export function BarMapPageOverlay({
         />
       )}
     </div>
+  );
+}
+
+function DeleteChoice({
+  box,
+  canJoinBefore,
+  canJoinAfter,
+  onChoose,
+  onCancel,
+}: {
+  box: BarBox;
+  canJoinBefore: boolean;
+  canJoinAfter: boolean;
+  onChoose: (mode: "before" | "after" | "remove") => void;
+  onCancel: () => void;
+}) {
+  const below = box.y1 < 0.8;
+  return (
+    <div
+      role="dialog"
+      aria-label="Delete this bar"
+      className="absolute z-[3] flex -translate-x-1/2 items-center gap-1 rounded-lg border border-stone-700 bg-stone-950/95 p-1 text-[10.5px] shadow-xl"
+      style={{
+        left: `${((box.x0 + box.x1) / 2) * 100}%`,
+        top: below ? `calc(${box.y1 * 100}% + 6px)` : undefined,
+        bottom: below ? undefined : `calc(${(1 - box.y0) * 100}% + 18px)`,
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <ChoiceButton disabled={!canJoinBefore} onClick={() => onChoose("before")} hint="←">
+        Join to bar before
+      </ChoiceButton>
+      <ChoiceButton disabled={!canJoinAfter} onClick={() => onChoose("after")} hint="→">
+        Join to bar after
+      </ChoiceButton>
+      <ChoiceButton onClick={() => onChoose("remove")} hint="⌫">
+        Remove box
+      </ChoiceButton>
+      <button
+        type="button"
+        onClick={onCancel}
+        className="rounded p-1 text-stone-500 hover:text-stone-200 cursor-pointer"
+        aria-label="Keep this bar"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
+function ChoiceButton({
+  children,
+  hint,
+  onClick,
+  disabled,
+}: {
+  children: React.ReactNode;
+  hint: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-stone-200 hover:bg-[#d4af6a]/15 hover:text-[#e3c27d] disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
+    >
+      {children}
+      <span className="font-mono text-[9.5px] text-stone-500">{hint}</span>
+    </button>
   );
 }
 
@@ -1721,23 +2183,17 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
               )}
 
               {s.isAdmin && !s.editing && !s.sync && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  <PanelButton onClick={s.beginEdit}>{s.hasMap ? "Edit bars" : "Map bars"}</PanelButton>
-                  {s.hasMap && (
-                    <PanelButton
-                      onClick={s.startSync}
-                      disabled={!s.hasRecording}
-                      title={s.hasRecording ? undefined : "Play one of this work's recordings first"}
-                    >
-                      Sync to recording
-                    </PanelButton>
-                  )}
+                <div className="mt-3 space-y-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    <PanelButton onClick={s.beginEdit}>{s.hasMap ? "Edit bars" : "Map bars"}</PanelButton>
+                  </div>
+                  {s.hasMap && <SyncStart state={s} />}
                 </div>
               )}
 
               {s.sync && (
                 <p className="mt-2 rounded-md border border-[#d4af6a]/30 bg-[#d4af6a]/[0.06] px-2 py-1.5 text-[11px] leading-relaxed text-stone-300">
-                  Syncing to the recording. The tap button and the timing strip are at the bottom of the viewer.
+                  Syncing to the recording. The tap button and the timing strip are just below the toolbar.
                 </p>
               )}
 
@@ -1801,8 +2257,9 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                         Drag a box&apos;s gold handles to move its edges (a shared barline moves both bars). Keys:{" "}
                         <Kbd>←</Kbd>
                         <Kbd>→</Kbd> right edge, <Kbd>⌥</Kbd> + arrows left/bottom edge, <Kbd>↑</Kbd>
-                        <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar, <Kbd>⌫</Kbd> remove.
-                        Drag on empty paper to add a bar.
+                        <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar. <Kbd>⌫</Kbd> deletes a
+                        false bar: then <Kbd>←</Kbd> joins it to the bar before, <Kbd>→</Kbd> to the bar after,{" "}
+                        <Kbd>⌫</Kbd> removes it. Drag on empty paper to add a bar.
                       </p>
                     )}
                     {s.selected !== null && draft.boxes[s.selected] && (
@@ -1827,8 +2284,9 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                             {s.splitArmed ? "Click where to split" : "Split"}
                           </ActionButton>
                           <ActionButton onClick={s.insertAfterSelected}>Add bar after</ActionButton>
-                          <ActionButton onClick={s.mergeSelected}>Merge with next</ActionButton>
-                          <ActionButton onClick={s.removeSelected}>Remove</ActionButton>
+                          <ActionButton onClick={() => s.setDeleteAsk(!s.deleteAsk)} active={s.deleteAsk}>
+                            Delete bar…
+                          </ActionButton>
                         </div>
                         {selBar !== null && draft.measures[selBar] && (
                           <BarDetails
@@ -1881,6 +2339,57 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
         </div>
       )}
     </div>
+  );
+}
+
+function SyncStart({ state }: { state: ScorePdfBarMapState }) {
+  const s = state;
+  const [label, setLabel] = useState("");
+  const index = label.trim() ? s.measures.findIndex((m) => m.n === label.trim()) : -1;
+  const passes = s.timeline && index >= 0 ? s.timeline.order.filter((o) => o.i === index).length : 0;
+  const [pass, setPass] = useState(1);
+  const fallback = s.measures[s.firstBarOnPage]?.n ?? "1";
+  return (
+    <form
+      className="flex flex-wrap items-center gap-1.5 text-[11px] text-stone-400"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (label.trim() && index < 0) return;
+        s.startSync(index >= 0 ? index : s.firstBarOnPage, Math.min(pass, Math.max(1, passes)));
+      }}
+    >
+      <button
+        type="submit"
+        disabled={!s.hasRecording || (Boolean(label.trim()) && index < 0)}
+        title={s.hasRecording ? undefined : "Play one of this work's recordings first"}
+        className="inline-flex items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+      >
+        Sync to recording
+      </button>
+      <span>from bar</span>
+      <input
+        value={label}
+        onChange={(e) => setLabel(e.target.value)}
+        placeholder={fallback}
+        inputMode="numeric"
+        aria-label="Bar to start syncing from"
+        className="w-12 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200 placeholder:text-stone-500"
+      />
+      {passes > 1 && (
+        <select
+          value={pass}
+          onChange={(e) => setPass(Number(e.target.value))}
+          aria-label="Which time through"
+          className="rounded-md border border-stone-700 bg-stone-900 px-1 py-0.5 text-[11px] text-stone-200"
+        >
+          {Array.from({ length: passes }, (_, i) => (
+            <option key={i} value={i + 1}>
+              {i === 0 ? "1st time" : passLabel(i + 1)}
+            </option>
+          ))}
+        </select>
+      )}
+    </form>
   );
 }
 
@@ -1997,8 +2506,12 @@ export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
           type="button"
           onPointerDown={(e) => {
             e.preventDefault();
-            s.tapNow();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            s.pressTap();
           }}
+          onPointerUp={s.releaseTap}
+          onPointerCancel={s.releaseTap}
+          onKeyDown={(e) => e.preventDefault()}
           disabled={done}
           className="group flex h-12 min-w-[9.5rem] flex-col items-start justify-center rounded-lg bg-[#d4af6a] px-3.5 text-left text-stone-950 shadow-[0_6px_18px_rgba(212,175,106,0.18)] transition active:scale-[0.98] disabled:opacity-40 cursor-pointer"
         >
@@ -2013,12 +2526,44 @@ export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
           </span>
         </button>
 
-        <div className="min-w-[10rem] text-[10.5px] leading-relaxed text-stone-400">
+        <button
+          type="button"
+          onClick={s.togglePlayback}
+          aria-label={s.isPlaying ? "Pause" : "Play"}
+          title="Pause or play (P or Enter)"
+          className="flex h-12 w-10 items-center justify-center rounded-lg border border-stone-700 text-stone-200 hover:border-[#d4af6a]/70 hover:text-[#e3c27d] cursor-pointer"
+        >
+          {s.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+        </button>
+
+        {!s.isPlaying && !done && (
+          <button
+            type="button"
+            onClick={s.tapNow}
+            title="Mark the downbeat at the playhead (T)"
+            className="rounded-md border border-[#d4af6a]/60 bg-[#d4af6a]/10 px-2 py-1 text-[11px] text-[#e3c27d] hover:bg-[#d4af6a]/20 cursor-pointer"
+          >
+            Set bar {nextLabel} here
+          </button>
+        )}
+
+        <div className="min-w-[12rem] text-[10.5px] leading-relaxed text-stone-400">
           <div>
-            <Kbd>Space</Kbd> or <Kbd>B</Kbd> taps · <Kbd>⌫</Kbd> undo
+            <Kbd>Space</Kbd> tap · hold to pause · <Kbd>P</Kbd> pause · <Kbd>⌫</Kbd> undo
           </div>
           <div className="text-stone-500">
-            {s.sync.taps.length} bar{s.sync.taps.length === 1 ? "" : "s"} timed · click a bar on the score to re-tap from it
+            {s.isPlaying ? (
+              <>
+                <Kbd>←</Kbd>
+                <Kbd>→</Kbd> skip 2 s ·{" "}
+              </>
+            ) : (
+              <>
+                <Kbd>←</Kbd>
+                <Kbd>→</Kbd> step 50 ms (<Kbd>⇧</Kbd> 0.5 s) · <Kbd>T</Kbd> set here ·{" "}
+              </>
+            )}
+            {s.sync.taps.length} bar{s.sync.taps.length === 1 ? "" : "s"} timed
           </div>
         </div>
 
@@ -2040,7 +2585,7 @@ export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
             if (pos >= 0) s.redoFrom(pos);
           }}
         >
-          <span>Re-tap from bar</span>
+          <span>Start from bar</span>
           <input
             value={redoLabel}
             onChange={(e) => setRedoLabel(e.target.value)}
@@ -2075,11 +2620,10 @@ export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
           <span>Speed</span>
           <Segmented
             value={String(s.playbackRate)}
-            options={[
-              { value: "0.5", label: "0.5×" },
-              { value: "0.75", label: "0.75×" },
-              { value: "1", label: "1×" },
-            ]}
+            options={(s.localActive ? [0.1, 0.25, 0.5, 0.75, 1] : [0.25, 0.5, 0.75, 1]).map((r) => ({
+              value: String(r),
+              label: `${r}×`,
+            }))}
             onChange={(v) => s.setPlaybackRate(Number(v))}
           />
         </div>
@@ -2135,7 +2679,88 @@ export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
           </button>
         </div>
       </div>
+      <LocalAudioRow state={s} />
       {tl && <TimingStrip state={s} timeline={tl} />}
+    </div>
+  );
+}
+
+function LocalAudioRow({ state }: { state: ScorePdfBarMapState }) {
+  const s = state;
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const a = s.localAudio;
+  const nudge = (d: number) => a && s.setLocalOffset(a.offset + d);
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-stone-400">
+      <input
+        ref={fileRef}
+        type="file"
+        accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void s.loadLocalAudio(f);
+          e.target.value = "";
+        }}
+      />
+      {!a ? (
+        <>
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={s.localLoading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-stone-700 px-2 py-1 text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-50 cursor-pointer"
+          >
+            {s.localLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <AudioLines className="h-3 w-3" />}
+            {s.localLoading ? "Reading the audio…" : "Load audio file"}
+          </button>
+          <span className="text-stone-500">
+            Your own copy of this recording: shows the waveform, snaps taps to attacks, plays down to 0.1×. Stays in this browser.
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="inline-flex max-w-[14rem] items-center gap-1.5 truncate text-stone-300" title={a.name}>
+            <AudioLines className="h-3 w-3 shrink-0 text-[#d4af6a]" />
+            <span className="truncate">{a.name}</span>
+          </span>
+          <Toggle label="Play from this file" checked={s.useLocal} onChange={s.setUseLocal} />
+          <Toggle label="Snap taps to attacks (⌥ off)" checked={s.snapToAttacks} onChange={s.setSnapToAttacks} />
+          <span className="inline-flex items-center gap-1">
+            <span title="Where the file starts in the video">Line-up</span>
+            <span className="w-16 text-center font-mono text-[10.5px] text-stone-200">
+              {a.offset >= 0 ? "+" : "−"}
+              {Math.abs(a.offset).toFixed(3)}s
+            </span>
+            {[-0.1, -0.01, 0.01, 0.1].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => nudge(d)}
+                className="rounded border border-stone-700 px-1 font-mono text-[10px] text-stone-300 hover:text-stone-100 cursor-pointer"
+              >
+                {d > 0 ? "+" : "−"}
+                {Math.abs(d) * 1000}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={s.realignLocal}
+              className="ml-1 rounded border border-stone-700 px-1.5 text-[10.5px] text-stone-300 hover:text-stone-100 cursor-pointer"
+              title="Find the line-up that puts your taps on note attacks"
+            >
+              Line up with taps
+            </button>
+          </span>
+          <button
+            type="button"
+            onClick={s.unloadLocal}
+            className="text-stone-500 hover:text-stone-200 cursor-pointer"
+          >
+            Remove file
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -2149,8 +2774,13 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
   const areaRef = useRef<HTMLDivElement | null>(null);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
+  const waveRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<{ pos: number; lo: number; hi: number } | null>(null);
+  const scrubRef = useRef(false);
   const getTime = s.getTime;
+  const audio = s.localAudio;
+  const WAVE_H = 44;
+  const top = audio ? WAVE_H + 4 : 4;
 
   // Re-render a few times a second so bars scroll in; the motion itself runs on rAF
   useEffect(() => {
@@ -2170,11 +2800,12 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
       const start = windowStart();
       if (layerRef.current) layerRef.current.style.transform = `translateX(${(-(start - base) / len) * 100}%)`;
       if (playheadRef.current) playheadRef.current.style.left = `${((getTime() - start) / len) * 100}%`;
+      if (audio && waveRef.current) drawWave(waveRef.current, audio, start, len);
       raf = requestAnimationFrame(loop);
     };
     loop();
     return () => cancelAnimationFrame(raf);
-  }, [windowStart, base, len, getTime]);
+  }, [windowStart, base, len, getTime, audio]);
 
   const { order, starts } = timeline;
   const measures = s.measures;
@@ -2226,7 +2857,8 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
     <div className="mt-2 flex items-stretch gap-2">
       <div
         ref={areaRef}
-        className="relative h-[52px] flex-1 select-none overflow-hidden rounded-md border border-stone-800 bg-stone-950"
+        className="relative flex-1 select-none overflow-hidden rounded-md border border-stone-800 bg-stone-950"
+        style={{ height: audio ? 52 + WAVE_H : 52 }}
         onWheel={(e) => {
           if (e.ctrlKey || e.metaKey) {
             setLen((l) => clamp(l * Math.exp(e.deltaY * 0.002), 4, 90));
@@ -2250,14 +2882,14 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
                 type="button"
                 onClick={() => s.seekTime(Math.max(0, starts[p]), true)}
                 title={`Bar ${measures[st.i]?.n}${st.k > 1 ? ` (${passLabel(st.k)})` : ""} · ${fmtTime(starts[p])} · click to play from here`}
-                className={`absolute top-1 h-[30px] overflow-hidden border-l border-transparent px-1 text-left font-mono text-[10px] leading-[30px] transition-colors cursor-pointer ${
+                className={`absolute h-[30px] overflow-hidden border-l border-transparent px-1 text-left font-mono text-[10px] leading-[30px] transition-colors cursor-pointer ${
                   isActive
                     ? "bg-[#d4af6a]/25 text-[#f3efe6]"
                     : p % 2
                       ? "bg-stone-800/45 text-stone-400 hover:bg-stone-700/50"
                       : "bg-stone-800/25 text-stone-400 hover:bg-stone-700/50"
                 } ${isCursor ? "outline-1 outline-dashed outline-[#d4af6a]/70 -outline-offset-1" : ""}`}
-                style={{ left, width }}
+                style={{ left, width, top }}
               >
                 {measures[st.i]?.n}
                 {st.k > 1 && <sup className="ml-px text-[8px] text-[#e3c27d]">{st.k}</sup>}
@@ -2277,8 +2909,8 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
                     ? "Drag to move this downbeat · double-click to let it follow its neighbours again"
                     : "Drag to fix this downbeat"
                 }
-                className="group absolute top-0 z-[1] flex h-[38px] w-3 -translate-x-1/2 cursor-ew-resize justify-center"
-                style={{ left: pct(starts[p]) }}
+                className="group absolute top-0 z-[1] flex w-3 -translate-x-1/2 cursor-ew-resize justify-center"
+                style={{ left: pct(starts[p]), height: top + 34 }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -2292,7 +2924,7 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
                 onPointerMove={(e) => {
                   const d = dragRef.current;
                   if (!d || d.pos !== p) return;
-                  s.setAnchor(p, clamp(secAt(e.clientX), d.lo, d.hi));
+                  s.setAnchor(p, clamp(secAt(e.clientX), d.lo, d.hi), e.altKey);
                 }}
                 onPointerUp={(e) => {
                   e.currentTarget.releasePointerCapture(e.pointerId);
@@ -2321,6 +2953,39 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
             </span>
           ))}
         </div>
+        {audio && (
+          <canvas
+            ref={waveRef}
+            className="absolute inset-x-0 top-0 cursor-ew-resize"
+            style={{ height: WAVE_H, width: "100%" }}
+            title="Drag to scrub and hear the music"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              scrubRef.current = true;
+              setManualStart(windowStart());
+              setFollow(false);
+              s.playSnippet(secAt(e.clientX));
+            }}
+            onPointerMove={(e) => scrubRef.current && s.playSnippet(secAt(e.clientX))}
+            onPointerUp={() => (scrubRef.current = false)}
+            onPointerCancel={() => (scrubRef.current = false)}
+          />
+        )}
+        {/* Time ruler: drag it to scrub */}
+        <div
+          className="absolute inset-x-0 bottom-0 z-[1] h-[14px] cursor-ew-resize"
+          title="Drag to scrub and hear the music"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            scrubRef.current = true;
+            setManualStart(windowStart());
+            setFollow(false);
+            s.playSnippet(secAt(e.clientX));
+          }}
+          onPointerMove={(e) => scrubRef.current && s.playSnippet(secAt(e.clientX))}
+          onPointerUp={() => (scrubRef.current = false)}
+          onPointerCancel={() => (scrubRef.current = false)}
+        />
         <div
           ref={playheadRef}
           className="pointer-events-none absolute inset-y-0 z-[2] w-px bg-[#f3efe6]/80"
@@ -2359,6 +3024,46 @@ function TimingStrip({ state, timeline }: { state: ScorePdfBarMapState; timeline
       </div>
     </div>
   );
+}
+
+function drawWave(
+  canvas: HTMLCanvasElement,
+  audio: NonNullable<ScorePdfBarMapState["localAudio"]>,
+  start: number,
+  len: number
+) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, w, h);
+  const mid = h / 2;
+  const { peaks, binRate, offset, onsets } = audio;
+  const secPerPx = len / w;
+  ctx.fillStyle = "rgba(168,162,158,0.55)"; // stone-400
+  for (let x = 0; x < w; x++) {
+    const t0 = start + x * secPerPx - offset;
+    const b0 = Math.floor(t0 * binRate);
+    const b1 = Math.max(b0 + 1, Math.floor((t0 + secPerPx) * binRate));
+    if (b1 <= 0 || b0 >= peaks.length) continue;
+    let m = 0;
+    for (let b = Math.max(0, b0); b < Math.min(peaks.length, b1); b++) if (peaks[b] > m) m = peaks[b];
+    const amp = Math.sqrt(m) * (mid - 2);
+    ctx.fillRect(x, mid - amp, 1, amp * 2 || 1);
+  }
+  // Note attacks
+  const from = start - offset;
+  const to = from + len;
+  for (const o of onsets) {
+    if (o.t < from) continue;
+    if (o.t > to) break;
+    const x = Math.round(((o.t - from) / len) * w);
+    ctx.fillStyle = `rgba(212,175,106,${(0.25 + o.s * 0.6).toFixed(2)})`;
+    ctx.fillRect(x, 0, Math.max(1, dpr), h * (0.25 + o.s * 0.35));
+  }
 }
 
 // ---------------------------------------------------------------------------

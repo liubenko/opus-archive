@@ -1134,6 +1134,64 @@ export function analyzeInkBuffer(
   // Pass 5: Tilt-Aware Barlines & Staff-Start Clef Classifier
   // ------------------------------------------------------------------
   const barlinesPxByStaff: number[][] = [];
+  // A stem joining a notehead to a beam can span the whole staff just like a
+  // barline (beamed eighths do). A barline stops at the outer staff lines or
+  // runs on into the next staff of its system; a stem pokes out a little way
+  // to its beam or notehead and stops.
+  const inkRun = (x0: number, x1: number, yFrom: number, dir: 1 | -1, limit: number) => {
+    let run = 0;
+    let gap = 0;
+    for (let k = 1; k <= limit; k++) {
+      const y = yFrom + dir * k;
+      if (y < 0 || y >= H) break;
+      let dark = false;
+      for (let x = Math.max(0, x0 - 1); x <= Math.min(W - 1, x1 + 1) && !dark; x++) {
+        if (rawInk[y * W + x]) dark = true;
+      }
+      if (dark) {
+        run = k;
+        gap = 0;
+      } else if (++gap > 1) break;
+    }
+    return run;
+  };
+  const isStemThrough = (si: number, x0: number, x1: number, yTop: number, yBot: number, sp: number) => {
+    const xm = Math.round((x0 + x1) / 2);
+    const reach = Math.round(sp * 4);
+    const poke = sp * 0.85;
+    const up = inkRun(x0, x1, yTop, -1, reach);
+    const down = inkRun(x0, x1, yBot, 1, reach);
+    if (up < poke && down < poke) return false;
+    // Longer than any stem: a line running on through the gap between staves
+    if (up >= reach - 1 || down >= reach - 1) return false;
+    // Runs on into a neighbouring staff: a barline connecting the system
+    const above = si > 0 ? stavesPx[si - 1] : null;
+    const below = si + 1 < stavesPx.length ? stavesPx[si + 1] : null;
+    if (up >= poke && above && yTop - up <= above.localBottomY(xm) + 2) return false;
+    if (down >= poke && below && yBot + down >= below.localTopY(xm) - 2) return false;
+    return true;
+  };
+  // A barline fills the outer spaces right up to the top and bottom lines; a
+  // half-note stem standing on the bottom line stops half a space short of the top
+  const reachesOuterLines = (x0: number, x1: number, yTop: number, yBot: number, sp: number) => {
+    const filled = (ya: number, yb: number) => {
+      let ink = 0;
+      let n = 0;
+      for (let y = Math.max(0, ya); y <= Math.min(H - 1, yb); y++) {
+        n++;
+        for (let x = x0; x <= x1; x++) {
+          if (rawInk[y * W + x]) {
+            ink++;
+            break;
+          }
+        }
+      }
+      return n > 0 && ink / n >= 0.9;
+    };
+    const d0 = Math.max(1, Math.round(sp * 0.12));
+    const d1 = Math.max(d0 + 1, Math.round(sp * 0.45));
+    return filled(yTop + d0, yTop + d1) && filled(yBot - d1, yBot - d0);
+  };
   for (let si = 0; si < stavesPx.length; si++) {
     const st = stavesPx[si];
     const sp = st.staffSpace;
@@ -1179,7 +1237,14 @@ export function analyzeInkBuffer(
               rightSpaceInk += cleanInk[py * W + rightSide];
             }
           }
-          if (leftSpaceInk <= 2 || rightSpaceInk <= 2) {
+          // Clear paper on both sides (one slur or tie crossing allowed per side):
+          // a stem has its notehead beside it, a time signature its digits
+          if (
+            leftSpaceInk <= 1 &&
+            rightSpaceInk <= 1 &&
+            reachesOuterLines(x, xEndRun, yTop, yBot, sp) &&
+            !isStemThrough(si, x, xEndRun, yTop, yBot, sp)
+          ) {
             barXs.push((x + xEndRun) * 0.5);
             x = xEndRun + Math.max(4, Math.round(sp * 1.1));
             continue;
