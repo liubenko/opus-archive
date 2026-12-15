@@ -680,6 +680,30 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     [selected, draft]
   );
 
+  /**
+   * Joins box `index` with the box after it (a dragged edge pulled across a
+   * false barline). The earlier box keeps its pin; later bars renumber.
+   */
+  const mergePair = useCallback(
+    (index: number) => {
+      if (!draft) return false;
+      const a = draft.boxes[index];
+      const b = draft.boxes[index + 1];
+      const merged = a && b ? mergeBoxes(a, b) : null;
+      if (!merged) return false;
+      const boxes = [...draft.boxes];
+      boxes.splice(index, 2, merged);
+      let start = draft.start;
+      if (index + 1 <= start) start = Math.max(0, start - 1);
+      setError(null);
+      setDraft({ ...draft, boxes, start, dirty: true });
+      setSelected(index);
+      setDeleteAsk(false);
+      return true;
+    },
+    [draft]
+  );
+
   const splitAt = useCallback(
     (index: number, x: number) => {
       editBoxes((boxes, start) => {
@@ -1303,6 +1327,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     mergeSelected,
     removeSelected,
     deleteSelected,
+    mergePair,
     deleteAsk,
     setDeleteAsk,
     insertAfterSelected,
@@ -1470,7 +1495,20 @@ export function BarMapPageOverlay({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const [dragBox, setDragBox] = useState<BarBox | null>(null);
-  const edgeDragRef = useRef<{ index: number; edge: "left" | "right" | "top" | "bottom" } | null>(null);
+  const edgeDragRef = useRef<{
+    index: number;
+    edge: "left" | "right" | "top" | "bottom";
+    self: BarBox;
+    /** The bar on the other side of the dragged barline, if the two can be joined. */
+    neighbour: { index: number; box: BarBox } | null;
+  } | null>(null);
+  const [mergePreview, setMergePreview] = useState<MergeView | null>(null);
+  const mergePreviewRef = useRef<MergeView | null>(null);
+  const [settle, setSettle] = useState<(MergeView & { id: number }) | null>(null);
+  const setPreview = (v: MergeView | null) => {
+    mergePreviewRef.current = v;
+    setMergePreview(v);
+  };
 
   const interactive = editing || followBars || Boolean(sync);
 
@@ -1649,20 +1687,55 @@ export function BarMapPageOverlay({
 
       {selectedBox && selectedBox.p === canonicalPage && state.selected !== null && (
         <EdgeHandles
-          box={selectedBox}
+          box={mergePreview?.merged ?? selectedBox}
           onStart={(edge) => {
-            edgeDragRef.current = { index: state.selected as number, edge };
+            const index = state.selected as number;
+            const boxes = draft?.boxes ?? [];
+            const self = boxes[index];
+            const ni = edge === "right" ? index + 1 : edge === "left" ? index - 1 : -1;
+            const nb = boxes[ni];
+            const joinable =
+              nb && sameLine(self, nb) && (edge === "right" ? mergeBoxes(self, nb) : mergeBoxes(nb, self));
+            edgeDragRef.current = { index, edge, self, neighbour: joinable ? { index: ni, box: nb } : null };
           }}
           onMove={(e) => {
             const d = edgeDragRef.current;
             if (!d) return;
             const p = pointFrom(e);
+            if (d.neighbour) {
+              // Past the middle of the next bar: offer to swallow it instead of moving the barline
+              const nb = d.neighbour.box;
+              const mid = (nb.x0 + nb.x1) / 2;
+              if (d.edge === "right" ? p.x > mid : p.x < mid) {
+                if (!mergePreviewRef.current) {
+                  state.moveEdge(d.index, d.edge, d.edge === "right" ? d.self.x1 : d.self.x0);
+                  const [a, b] = d.edge === "right" ? [d.self, nb] : [nb, d.self];
+                  setPreview({
+                    keep: Math.min(d.index, d.neighbour.index),
+                    from: d.self,
+                    absorbed: nb,
+                    seam: d.edge === "right" ? d.self.x1 : d.self.x0,
+                    merged: mergeBoxes(a, b) as BarBox,
+                  });
+                }
+                return;
+              }
+            }
+            if (mergePreviewRef.current) setPreview(null);
             state.moveEdge(d.index, d.edge, d.edge === "left" || d.edge === "right" ? p.x : p.y);
           }}
           onEnd={() => {
+            const view = mergePreviewRef.current;
             edgeDragRef.current = null;
+            setPreview(null);
+            if (view && state.mergePair(view.keep)) setSettle({ ...view, id: Date.now() });
           }}
         />
+      )}
+
+      {mergePreview && mergePreview.merged.p === canonicalPage && <MergePreview view={mergePreview} />}
+      {settle && settle.merged.p === canonicalPage && (
+        <MergeSettle key={settle.id} view={settle} onDone={() => setSettle(null)} />
       )}
 
       {selectedBox && selectedBox.p === canonicalPage && state.deleteAsk && (
@@ -1691,6 +1764,91 @@ export function BarMapPageOverlay({
         />
       )}
     </div>
+  );
+}
+
+type MergeView = {
+  /** Index of the earlier box; it absorbs the later one. */
+  keep: number;
+  /** The dragged box before the drag. */
+  from: BarBox;
+  absorbed: BarBox;
+  /** The false barline between them. */
+  seam: number;
+  merged: BarBox;
+};
+
+const pct = (v: number) => `${v * 100}%`;
+
+/** While dragging: the bar about to be swallowed fills with gold and its barline turns dashed. */
+function MergePreview({ view }: { view: MergeView }) {
+  const { absorbed, merged, seam } = view;
+  return (
+    <>
+      <div
+        className="pointer-events-none absolute rounded-[3px] border-[1.5px] border-[#d4af6a] shadow-[0_0_0_3px_rgba(212,175,106,0.18)]"
+        style={{ left: pct(merged.x0), top: pct(merged.y0), width: pct(merged.x1 - merged.x0), height: pct(merged.y1 - merged.y0) }}
+      />
+      <div
+        className="pointer-events-none absolute rounded-[3px] bg-[#d4af6a]/25"
+        style={{ left: pct(absorbed.x0), top: pct(absorbed.y0), width: pct(absorbed.x1 - absorbed.x0), height: pct(absorbed.y1 - absorbed.y0) }}
+      />
+      <div
+        className="pointer-events-none absolute border-l-[1.5px] border-dashed border-[#d4af6a]/70"
+        style={{ left: pct(seam), top: pct(merged.y0), height: pct(merged.y1 - merged.y0), transform: "translateX(-50%)" }}
+      />
+      <span className="sr-only" role="status">
+        Release to join these two bars
+      </span>
+    </>
+  );
+}
+
+/** After release: the dragged bar eases out to its new width and the false barline fades away. */
+function MergeSettle({ view, onDone }: { view: MergeView; onDone: () => void }) {
+  const fillRef = useRef<HTMLDivElement | null>(null);
+  const seamRef = useRef<HTMLDivElement | null>(null);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+  useEffect(() => {
+    const fill = fillRef.current;
+    const seam = seamRef.current;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!fill || !seam || reduce || typeof fill.animate !== "function") {
+      doneRef.current();
+      return;
+    }
+    const { from, merged } = view;
+    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    fill.animate(
+      [
+        { left: pct(from.x0), width: pct(from.x1 - from.x0), opacity: 1 },
+        { left: pct(merged.x0), width: pct(merged.x1 - merged.x0), opacity: 1, offset: 0.65 },
+        { left: pct(merged.x0), width: pct(merged.x1 - merged.x0), opacity: 0 },
+      ],
+      { duration: 320, easing: ease, fill: "forwards" }
+    );
+    const anim = seam.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 200, easing: "ease-out", fill: "forwards" });
+    const t = window.setTimeout(() => doneRef.current(), 340);
+    return () => {
+      window.clearTimeout(t);
+      anim.cancel();
+    };
+  }, [view]);
+  const { merged, seam } = view;
+  return (
+    <>
+      <div
+        ref={fillRef}
+        className="pointer-events-none absolute rounded-[3px] bg-[#d4af6a]/25"
+        style={{ left: pct(merged.x0), top: pct(merged.y0), width: pct(merged.x1 - merged.x0), height: pct(merged.y1 - merged.y0), opacity: 0 }}
+      />
+      <div
+        ref={seamRef}
+        className="pointer-events-none absolute border-l-[1.5px] border-dashed border-[#d4af6a]"
+        style={{ left: pct(seam), top: pct(merged.y0), height: pct(merged.y1 - merged.y0), transform: "translateX(-50%)", opacity: 0 }}
+      />
+    </>
   );
 }
 
@@ -2254,7 +2412,7 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                     </div>
                     {draft.boxes.length > 0 && (
                       <p className="mt-2 text-[10.5px] leading-relaxed text-stone-500">
-                        Drag a box&apos;s gold handles to move its edges (a shared barline moves both bars). Keys:{" "}
+                        Drag a box&apos;s gold handles to move its edges (a shared barline moves both bars). Drag an edge past the middle of the next bar to join the two: the next bar turns gold, and letting go merges them. Keys:{" "}
                         <Kbd>←</Kbd>
                         <Kbd>→</Kbd> right edge, <Kbd>⌥</Kbd> + arrows left/bottom edge, <Kbd>↑</Kbd>
                         <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar. <Kbd>⌫</Kbd> deletes a
