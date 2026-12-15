@@ -32,13 +32,14 @@ import {
   ChevronDown,
   AlertTriangle,
   Bookmark,
+  Download,
   Play,
   Plus,
   Radio,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
-import { ScoreViewerVideoTile } from "@/components/ScoreViewerVideoTile";
+import { ScoreViewerVideoTile, type Corner as VideoCorner } from "@/components/ScoreViewerVideoTile";
 import {
   BarMapControl,
   BarMapEditDock,
@@ -448,6 +449,10 @@ export function ScorePdfPreviewModal({
   const [showSidebar, setShowSidebar] = useState(true);
   // Real browser full screen (the whole page, so the docked video stays visible)
   const [isFullscreen, setIsFullscreenState] = useState(false);
+  // Which corner the video tile is in (null: no tile), so Annotate can step aside
+  const [videoCorner, setVideoCorner] = useState<VideoCorner | null>(null);
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
+  const renderedPageRef = useRef(0);
   const pseudoFullscreenRef = useRef(false);
   useEffect(() => {
     const d = document as Document & { webkitFullscreenElement?: Element | null };
@@ -766,6 +771,87 @@ export function ScorePdfPreviewModal({
     }
     setAnnotating(true);
   }, [tool]);
+
+  // The page whose overlay is on screen (set after React has drawn it)
+  useEffect(() => {
+    renderedPageRef.current = currentPage;
+  }, [currentPage]);
+
+  /**
+   * Export the PDF with the visible layers drawn on: the original pages stay
+   * as they are (vector notes), and each page's marks are laid over it as a
+   * high-resolution transparent image, exactly as the viewer draws them.
+   */
+  const exportPdfWithLayers = useCallback(async () => {
+    if (!pdfDoc || exportProgress) return;
+    const startPage = currentPage;
+    const hasMarks = (canon: number) => {
+      const has = (b?: PageDataBucket) => Boolean(b && (b.marks.length || b.strokes.length));
+      if (has(scratchPages[canon])) return true;
+      return layers.some((l) => visibleLayerIds.has(l.id) && has(layerPagesById[l.id]?.[canon]));
+    };
+    const pages = Array.from({ length: numPages }, (_, i) => i + 1).filter((p) =>
+      hasMarks(Math.max(1, p + pageOffset))
+    );
+    setExportProgress({ done: 0, total: pages.length });
+    setSelectedMarkIds(new Set());
+    setHoveredSnapNote(null);
+    try {
+      const { PDFDocument } = await import("pdf-lib");
+      const bytes = await (pdfDoc as unknown as { getData: () => Promise<Uint8Array> }).getData();
+      const out = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const waitForPage = (p: number) =>
+        new Promise<void>((resolve) => {
+          const t0 = performance.now();
+          const tick = () => {
+            if (renderedPageRef.current === p || performance.now() - t0 > 4000) {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            } else {
+              requestAnimationFrame(tick);
+            }
+          };
+          tick();
+        });
+      for (let k = 0; k < pages.length; k++) {
+        const p = pages[k];
+        setCurrentPage(p);
+        await waitForPage(p);
+        const svg = svgRef.current;
+        const page = out.getPage(p - 1);
+        if (svg && page) {
+          const box = page.getCropBox();
+          const scale = Math.min(3, 3200 / Math.max(box.width, box.height));
+          const png = await overlayToPng(svg, Math.round(box.width * scale), Math.round(box.height * scale));
+          if (png) {
+            const img = await out.embedPng(png);
+            page.drawImage(img, { x: box.x, y: box.y, width: box.width, height: box.height });
+          }
+        }
+        setExportProgress({ done: k + 1, total: pages.length });
+      }
+      const saved = await out.save();
+      const blob = new Blob([saved as BlobPart], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${viewerTitle.replace(/[\\/:*?"<>|]+/g, " ").trim() || "score"} (with layers).pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setStatusToast(
+        pages.length
+          ? `Exported with marks on ${pages.length} page${pages.length === 1 ? "" : "s"}.`
+          : "Exported. No visible layer has marks, so the PDF is unchanged."
+      );
+    } catch (err) {
+      setStatusToast(`Couldn't export: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setCurrentPage(startPage);
+      setExportProgress(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfDoc, exportProgress, currentPage, numPages, pageOffset, layers, visibleLayerIds, layerPagesById, scratchPages]);
 
   const viewerTitle =
     matchStatus?.matched && matchStatus.scoreFile?.part_name
@@ -4539,6 +4625,23 @@ export function ScorePdfPreviewModal({
                   >
                     {stampingLandmarkId !== null ? "Cancel placing the mark" : "Place a rehearsal mark…"}
                   </MenuRow>
+                  <div className="my-1 h-px bg-stone-800" />
+                  <MenuRow
+                    icon={
+                      exportProgress ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )
+                    }
+                    hint={exportProgress ? `${exportProgress.done}/${exportProgress.total}` : undefined}
+                    onClick={() => {
+                      setOpenBarMenu(null);
+                      void exportPdfWithLayers();
+                    }}
+                  >
+                    {exportProgress ? "Exporting…" : "Export PDF with layers"}
+                  </MenuRow>
                 </>
               )}
             </div>
@@ -5447,7 +5550,7 @@ export function ScorePdfPreviewModal({
                   >
                     {/* Pass 1 (Bottom): Whiteout Masking Tape — ALWAYS underneath new markings! */}
                     {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
-                      <g key={`whiteout-${key}`}>
+                      <g key={`whiteout-${key}`} data-export="keep">
                         {bucket.marks
                           .filter((m) => m.type === "whiteout")
                           .map((mk) => renderMarkSvg(mk, fallback, key))}
@@ -5456,7 +5559,7 @@ export function ScorePdfPreviewModal({
 
                     {/* Pass 2 (Foreground): Freehand Strokes & Musical Marks */}
                     {visibleLayerBuckets.map(({ key, fallback, bucket }) => (
-                      <g key={`fg-${key}`}>
+                      <g key={`fg-${key}`} data-export="keep">
                         {bucket.strokes.map((st) => renderStrokeSvg(st, key))}
                         {bucket.marks
                           .filter((m) => m.type !== "whiteout")
@@ -6124,7 +6227,14 @@ export function ScorePdfPreviewModal({
                 type="button"
                 onClick={() => setAnnotating(true)}
                 title="Annotate: bowings, fingerings, pen and more"
-                className="absolute bottom-3 left-3 sm:left-1/2 sm:-translate-x-1/2 z-30 h-9 inline-flex items-center gap-1.5 pl-3 pr-3.5 rounded-full bg-[#1c1915]/95 border border-stone-700 text-[12px] font-medium text-stone-200 hover:text-stone-50 hover:border-stone-600 shadow-xl cursor-pointer"
+                className={`absolute bottom-3 z-30 ${
+                  // Step aside from the video when it sits in a bottom corner
+                  videoCorner === "br"
+                    ? "left-3"
+                    : videoCorner === "bl"
+                      ? "right-3"
+                      : "left-3 sm:left-1/2 sm:-translate-x-1/2"
+                } h-9 inline-flex items-center gap-1.5 pl-3 pr-3.5 rounded-full bg-[#1c1915]/95 border border-stone-700 text-[12px] font-medium text-stone-200 hover:text-stone-50 hover:border-stone-600 shadow-xl cursor-pointer`}
               >
                 <PenLine className="w-3.5 h-3.5 text-[#d4af6a]" />
                 Annotate
@@ -6156,7 +6266,13 @@ export function ScorePdfPreviewModal({
           </div>
         )}
 
-        {globalPlayer.track && <ScoreViewerVideoTile boundsRef={scoreAreaRef} />}
+        {globalPlayer.track && (
+          <ScoreViewerVideoTile
+            boundsRef={scoreAreaRef}
+            bottomInset={annotating && pdfDoc ? 60 : 0}
+            onCornerChange={setVideoCorner}
+          />
+        )}
         </div>
       </div>
       </div>
@@ -6236,4 +6352,38 @@ function MenuRow({
       {hint && <span className="shrink-0 font-mono text-[10px] text-stone-500">{hint}</span>}
     </button>
   );
+}
+
+/** Draws the page's mark layers (only them) into a transparent PNG of the given size. */
+async function overlayToPng(svg: SVGSVGElement, width: number, height: number): Promise<Uint8Array | null> {
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  // Only the layer groups: no ghost suggestions, hover dots, selection or drafts
+  Array.from(clone.children).forEach((el) => {
+    if (el.getAttribute("data-export") !== "keep") el.remove();
+  });
+  if (!clone.querySelector("*")) return null;
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", String(width));
+  clone.setAttribute("height", String(height));
+  clone.setAttribute("preserveAspectRatio", "none");
+  clone.removeAttribute("style");
+  clone.removeAttribute("class");
+  // CSS variables don't resolve inside an image: fall back to the next font in the list
+  const xml = new XMLSerializer().serializeToString(clone).replace(/var\(--[^)]*\),?\s*/g, "");
+  const url = URL.createObjectURL(new Blob([xml], { type: "image/svg+xml" }));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
+    return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

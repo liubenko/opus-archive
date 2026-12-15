@@ -14,7 +14,7 @@ import { GripHorizontal } from "lucide-react";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { extractYouTubeId } from "@/lib/streaming";
 
-type Corner = "tl" | "tr" | "bl" | "br";
+export type Corner = "tl" | "tr" | "bl" | "br";
 const CORNERS: Corner[] = ["br", "tr", "bl", "tl"];
 const MARGIN = 12;
 const TAB = 14; // drag tab above the video
@@ -22,7 +22,17 @@ const WIDTH = 192;
 const HEIGHT = 108;
 const STORE_KEY = "opus_viewer_video_tile_v2";
 
-export function ScoreViewerVideoTile({ boundsRef }: { boundsRef: React.RefObject<HTMLElement | null> }) {
+export function ScoreViewerVideoTile({
+  boundsRef,
+  bottomInset = 0,
+  onCornerChange,
+}: {
+  boundsRef: React.RefObject<HTMLElement | null>;
+  /** Space to keep clear along the bottom (the annotation tool pill) */
+  bottomInset?: number;
+  /** Tells the viewer where the tile is (null when it isn't shown), so other controls can step aside */
+  onCornerChange?: (corner: Corner | null) => void;
+}) {
   const { track, setViewerVideoSlot } = useGlobalPlayer();
   const ytId = track?.platform === "youtube" ? extractYouTubeId(track.youtubeUrl) : null;
 
@@ -50,6 +60,12 @@ export function ScoreViewerVideoTile({ boundsRef }: { boundsRef: React.RefObject
     return () => ro.disconnect();
   }, [boundsRef]);
 
+  const shown = Boolean(ytId && bounds.w);
+  useEffect(() => {
+    onCornerChange?.(shown ? corner : null);
+  }, [shown, corner, onCornerChange]);
+  useEffect(() => () => onCornerChange?.(null), [onCornerChange]);
+
   const setSlot = useCallback((el: HTMLDivElement | null) => setViewerVideoSlot(el), [setViewerVideoSlot]);
   useEffect(() => () => setViewerVideoSlot(null), [setViewerVideoSlot]);
 
@@ -57,9 +73,9 @@ export function ScoreViewerVideoTile({ boundsRef }: { boundsRef: React.RefObject
   const posFor = useCallback(
     (c: Corner) => ({
       left: c[1] === "l" ? MARGIN : Math.max(MARGIN, bounds.w - WIDTH - MARGIN),
-      top: c[0] === "t" ? MARGIN : Math.max(MARGIN, bounds.h - height - MARGIN),
+      top: c[0] === "t" ? MARGIN : Math.max(MARGIN, bounds.h - height - MARGIN - bottomInset),
     }),
-    [bounds, height]
+    [bounds, height, bottomInset]
   );
 
   if (!ytId || !bounds.w) return null;
