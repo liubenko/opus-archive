@@ -31,6 +31,9 @@ import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
 import { analyzeAudioFile, estimateOffset, nearestOnset, type LocalAudioAnalysis } from "@/lib/local-audio";
 import {
+  normalizeRests,
+  restGroup,
+  splitRest,
   barAtTime,
   barBoxesFromNotation,
   buildBarTimeline,
@@ -638,7 +641,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setDraft((d) => {
       if (!d) return d;
       const r = fn([...d.boxes], d.start);
-      return r ? { ...d, boxes: r.boxes, start: r.start, dirty: true } : d;
+      return r ? { ...d, boxes: normalizeRests(r.boxes), start: r.start, dirty: true } : d;
     });
   }, []);
 
@@ -776,6 +779,39 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       setSplitArmed(false);
     },
     [editBoxes]
+  );
+
+  /**
+   * A multi-bar rest: the selected printed box (or the rest it is part of)
+   * becomes n bars, cut into n equal slices. n = 1 turns it back into one bar.
+   */
+  const setRestBars = useCallback(
+    (n: number) => {
+      if (selected === null || !draft?.boxes[selected]) return;
+      const count = Math.max(1, Math.min(200, Math.round(n)));
+      const group = restGroup(draft.boxes, selected) ?? [selected, selected];
+      const [from, to] = group;
+      editBoxes((boxes, start) => {
+        const whole = boxes.slice(from, to + 1).reduce<BarBox | null>(
+          (acc, b) => (acc ? { ...acc, x1: Math.max(acc.x1, b.x1), x0: Math.min(acc.x0, b.x0) } : { ...b }),
+          null
+        );
+        if (!whole) return null;
+        const { r: _r, ri: _ri, ...one } = whole;
+        void _r;
+        void _ri;
+        const next = count > 1 ? splitRest(whole, count) : [one];
+        boxes.splice(from, to - from + 1, ...next);
+        const delta = next.length - (to - from + 1);
+        // Boxes before the movement's first bar shift where it starts
+        const shifted = to < start ? start + delta : start;
+        // With pinned bar numbers around, refit so the lines still add up
+        // (the boxes once squeezed in to make up for the rest merge away)
+        return boxes.some((b) => typeof b.a === "number") ? fitToAnchors(boxes, shifted) : { boxes, start: shifted };
+      });
+      setSelected(from);
+    },
+    [selected, draft, editBoxes]
   );
 
   /** A missing bar: halve the selected box and keep the new right half selected. */
@@ -1362,6 +1398,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setHighlight,
     movement,
     setMovement: pickMovement,
+    setRestBars,
     shownMovement,
     maps,
     hasMap: Boolean(savedMap && savedMap.bars.length),
@@ -1655,12 +1692,32 @@ export function BarMapPageOverlay({
           const isSelected = state.selected === index;
           const inMovement = bar !== null;
           const m = bar !== null ? measures[bar] : undefined;
-          const label = bar !== null ? markers(m) || String(bar + 1) : null;
+          const rest = draft ? restGroup(draft.boxes, index) : null;
+          const restFirst = rest ? index === rest[0] : false;
+          const restLast = rest ? index === rest[1] : false;
+          const restEndBar = rest && draft ? draft.measures[rest[1] - draft.start]?.n : undefined;
+          // A multi-bar rest shows one label, "61–64", on its first slice
+          const label =
+            bar === null || (rest && !restFirst)
+              ? null
+              : rest && restEndBar
+                ? `${m?.n ?? bar + 1}–${restEndBar}`
+                : markers(m) || String(bar + 1);
+          const restStyle: React.CSSProperties = rest
+            ? {
+                borderLeftStyle: restFirst ? "solid" : "dotted",
+                borderRightStyle: restLast ? "solid" : "dotted",
+                borderTopLeftRadius: restFirst ? undefined : 0,
+                borderBottomLeftRadius: restFirst ? undefined : 0,
+                borderTopRightRadius: restLast ? undefined : 0,
+                borderBottomRightRadius: restLast ? undefined : 0,
+              }
+            : {};
           return (
             <button
               key={`e-${index}`}
               type="button"
-              style={style}
+              style={{ ...style, ...restStyle }}
               onClick={(e) => {
                 e.stopPropagation();
                 if (state.splitArmed && state.selected === index) {
@@ -1672,7 +1729,11 @@ export function BarMapPageOverlay({
                 state.setSelected(index);
                 state.setSplitArmed(false);
               }}
-              title={label ? `Bar ${m?.n ?? ""}${typeof box.a === "number" ? " (pinned)" : ""}` : "Not part of this movement"}
+              title={
+                inMovement
+                  ? `Bar ${m?.n ?? ""}${rest ? ` (multi-bar rest of ${rest[1] - rest[0] + 1})` : ""}${typeof box.a === "number" ? " (pinned)" : ""}`
+                  : "Not part of this movement"
+              }
               className={`absolute rounded-[3px] border transition-colors ${
                 isSelected
                   ? "border-[#d4af6a] bg-[#d4af6a]/15"
@@ -2492,7 +2553,7 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                         <Kbd>→</Kbd> right edge, <Kbd>⌥</Kbd> + arrows left/bottom edge, <Kbd>↑</Kbd>
                         <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar. <Kbd>⌫</Kbd> deletes a
                         false bar: then <Kbd>←</Kbd> joins it to the bar before, <Kbd>→</Kbd> to the bar after,{" "}
-                        <Kbd>⌫</Kbd> removes it. Drag on empty paper to add a bar.
+                        <Kbd>⌫</Kbd> removes it. Drag on empty paper to add a bar. A multi-bar rest (a number over a long rest): select it and set how many bars the box holds.
                       </p>
                     )}
                     {s.selected !== null && draft.boxes[s.selected] && (
@@ -2510,6 +2571,18 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                           }
                           onPin={s.pinSelected}
                           onUnpin={typeof draft.boxes[s.selected].a === "number" ? s.unpinSelected : undefined}
+                        />
+                        <RestBarsControl
+                          key={`rest-${s.selected}`}
+                          count={restGroup(draft.boxes, s.selected) ? (draft.boxes[s.selected].r ?? 1) : 1}
+                          range={(() => {
+                            const g = restGroup(draft.boxes, s.selected);
+                            if (!g) return null;
+                            const a = draft.measures[g[0] - draft.start]?.n;
+                            const b = draft.measures[g[1] - draft.start]?.n;
+                            return a && b ? `${a}–${b}` : null;
+                          })()}
+                          onChange={s.setRestBars}
                         />
                         <div className="flex flex-wrap gap-1.5">
                           <ActionButton onClick={s.markStart}>Movement starts here</ActionButton>
@@ -2631,6 +2704,68 @@ function StylePicker({
           {o.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** How many bars the selected printed box holds (a multi-bar rest, like "4" over a long rest). */
+function RestBarsControl({
+  count,
+  range,
+  onChange,
+}: {
+  count: number;
+  range: string | null;
+  onChange: (n: number) => void;
+}) {
+  const [text, setText] = useState(String(count));
+  const commit = (v: number) => {
+    if (!Number.isFinite(v) || v < 1) {
+      setText(String(count));
+      return;
+    }
+    setText(String(Math.round(v)));
+    if (Math.round(v) !== count) onChange(v);
+  };
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <span className="block text-[11px] text-stone-300">Bars in this box</span>
+        <span className="block text-[10px] leading-snug text-stone-500">
+          {count > 1 && range ? `Multi-bar rest · bars ${range}` : "Set more than 1 for a multi-bar rest"}
+        </span>
+      </div>
+      <div className="inline-flex h-[26px] shrink-0 items-stretch rounded-md border border-stone-700 bg-stone-900 text-[11px]">
+        <button
+          type="button"
+          aria-label="One bar fewer"
+          disabled={count <= 1}
+          onClick={() => commit(count - 1)}
+          className="px-1.5 text-stone-400 hover:text-stone-100 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+        >
+          <Minus className="w-3 h-3" />
+        </button>
+        <input
+          value={text}
+          inputMode="numeric"
+          aria-label="Bars in this box"
+          onChange={(e) => setText(e.target.value.replace(/\D/g, ""))}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") commit(Number(text));
+          }}
+          onBlur={() => commit(Number(text))}
+          className="w-8 border-x border-stone-700/80 bg-transparent text-center font-mono text-stone-100 outline-none"
+        />
+        <button
+          type="button"
+          aria-label="One bar more"
+          onClick={() => commit(count + 1)}
+          className="px-1.5 text-stone-400 hover:text-stone-100 cursor-pointer"
+        >
+          <Plus className="w-3 h-3" />
+        </button>
+      </div>
     </div>
   );
 }

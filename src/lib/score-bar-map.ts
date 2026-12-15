@@ -32,7 +32,61 @@ export interface BarBox {
   y1: number;
   /** Measure index this box was pinned to by hand (printed bar number at a line start) */
   a?: number;
+  /**
+   * Part of a multi-bar rest (one printed box standing for several bars):
+   * r = how many bars the rest holds, ri = this slice's place in it (0-based).
+   * The printed box is cut into r equal slices, one per bar.
+   */
+  r?: number;
+  ri?: number;
 }
+
+/** Index range [from, to] of the multi-bar rest that box i belongs to, or null. */
+export function restGroup(boxes: BarBox[], i: number): [number, number] | null {
+  const b = boxes[i];
+  if (!b || !b.r || b.r < 2 || typeof b.ri !== "number") return null;
+  const from = i - b.ri;
+  const to = from + b.r - 1;
+  if (from < 0 || to >= boxes.length) return null;
+  for (let k = from; k <= to; k++) {
+    const x = boxes[k];
+    if (x.r !== b.r || x.ri !== k - from || x.p !== b.p) return null;
+  }
+  return [from, to];
+}
+
+/** Drops the rest marks of any rest that edits have broken apart. */
+export function normalizeRests(boxes: BarBox[]): BarBox[] {
+  let changed = false;
+  const out = boxes.map((b, i) => {
+    if (b.r === undefined && b.ri === undefined) return b;
+    if (restGroup(boxes, i)) return b;
+    changed = true;
+    const { r: _r, ri: _ri, ...rest } = b;
+    void _r;
+    void _ri;
+    return rest;
+  });
+  return changed ? out : boxes;
+}
+
+/** Cuts one printed box into a multi-bar rest of n equal slices. */
+export function splitRest(box: BarBox, n: number): BarBox[] {
+  const { r: _r, ri: _ri, ...base } = box;
+  void _r;
+  void _ri;
+  const step = (box.x1 - box.x0) / n;
+  return Array.from({ length: n }, (_, k) => ({
+    ...base,
+    x0: round(box.x0 + step * k),
+    x1: round(k === n - 1 ? box.x1 : box.x0 + step * (k + 1)),
+    a: k === 0 ? box.a : undefined,
+    r: n,
+    ri: k,
+  }));
+}
+
+
 
 export interface BarSyncPoint {
   /** Measure number (BarMeasure.n) whose downbeat was tapped */
@@ -423,7 +477,10 @@ export function splitBox(box: BarBox, x: number): [BarBox, BarBox] | null {
 /** Joins two neighbouring boxes on the same line (a barline that isn't one). */
 export function mergeBoxes(a: BarBox, b: BarBox): BarBox | null {
   if (a.p !== b.p || Math.abs(a.y0 - b.y0) > 0.02) return null;
-  return { ...a, x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1) };
+  const { r: _r, ri: _ri, ...base } = a;
+  void _r;
+  void _ri;
+  return { ...base, x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1) };
 }
 
 /**
@@ -451,7 +508,8 @@ export function fitToAnchors(boxes: BarBox[], start: number): { boxes: BarBox[];
       let best = -1;
       let bestW = Infinity;
       for (let q = i; q < j - 1; q++) {
-        if (!mergeBoxes(out[q], out[q + 1])) continue;
+        // A multi-bar rest was set by hand: its slices are bars, never false barlines
+        if (out[q].r || out[q + 1].r || !mergeBoxes(out[q], out[q + 1])) continue;
         const w = out[q + 1].x1 - out[q].x0;
         if (w < bestW) {
           bestW = w;
@@ -470,8 +528,10 @@ export function fitToAnchors(boxes: BarBox[], start: number): { boxes: BarBox[];
       // becomes evenly spaced bars, which is close enough to fix by eye).
       const pieces = out.slice(i, j).map(() => 1);
       for (let d = want - (j - i); d > 0; d--) {
-        let best = 0;
+        let best = out.slice(i, j).findIndex((b) => !b.r);
+        if (best < 0) break;
         for (let q = 1; q < pieces.length; q++) {
+          if (out[i + q].r) continue;
           const wq = (out[i + q].x1 - out[i + q].x0) / pieces[q];
           const wb = (out[i + best].x1 - out[i + best].x0) / pieces[best];
           if (wq > wb) best = q;
@@ -497,7 +557,7 @@ export function fitToAnchors(boxes: BarBox[], start: number): { boxes: BarBox[];
     i = anchors[k].i;
   }
   const first = pinned()[0];
-  return { boxes: out, start: first ? Math.max(0, first.i - first.a) : start };
+  return { boxes: normalizeRests(out), start: first ? Math.max(0, first.i - first.a) : start };
 }
 
 function round(v: number) {
