@@ -14,15 +14,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
   ChevronDown,
+  FileMusic,
+  Keyboard,
   ListMusic,
   Loader2,
   Minus,
+  MoreHorizontal,
   Pause,
   PenLine,
+  Pin,
   Play,
   Plus,
   Redo2,
+  ScanLine,
+  Scissors,
   Timer,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
@@ -1859,6 +1866,10 @@ export function BarMapPageOverlay({
         <MergeSettle key={settle.id} view={settle} onDone={() => setSettle(null)} />
       )}
 
+      {selectedBox && selectedBox.p === canonicalPage && !state.deleteAsk && !mergePreview && draft && state.selected !== null && (
+        <BarToolbar key={`tb-${state.selected}`} state={state} box={selectedBox} index={state.selected} />
+      )}
+
       {selectedBox && selectedBox.p === canonicalPage && state.deleteAsk && (
         <DeleteChoice
           box={selectedBox}
@@ -1970,6 +1981,299 @@ function MergeSettle({ view, onDone }: { view: MergeView; onDone: () => void }) 
         style={{ left: pct(seam), top: pct(merged.y0), height: pct(merged.y1 - merged.y0), transform: "translateX(-50%)", opacity: 0 }}
       />
     </>
+  );
+}
+
+/**
+ * Floats over the selected bar while editing: everything you can do to one
+ * bar, so the side panel isn't needed for per-bar work.
+ */
+function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box: BarBox; index: number }) {
+  const draft = s.draft;
+  const [more, setMore] = useState(false);
+  if (!draft) return null;
+  const bar = index - draft.start;
+  const m = bar >= 0 && bar < draft.measures.length ? draft.measures[bar] : null;
+  const pinned = typeof box.a === "number";
+  const rest = restGroup(draft.boxes, index);
+  const restCount = rest ? rest[1] - rest[0] + 1 : 1;
+  const hold = m?.hold ?? 0;
+  const ending = m?.e?.join(",") ?? "";
+  const above = box.y0 > 0.14;
+  const anchorRight = box.x0 > 0.55;
+  const style: React.CSSProperties = {
+    ...(anchorRight ? { right: `${(1 - box.x1) * 100}%` } : { left: `${box.x0 * 100}%` }),
+    ...(above ? { bottom: `calc(${(1 - box.y0) * 100}% + 20px)` } : { top: `calc(${box.y1 * 100}% + 8px)` }),
+  };
+  const sep = <span className="mx-0.5 h-4 w-px shrink-0 bg-stone-700/80" aria-hidden />;
+
+  return (
+    <div
+      role="toolbar"
+      aria-label={m ? `Bar ${m.n}` : "Box outside this movement"}
+      className="opus-bar-toolbar absolute z-[4] flex w-max max-w-[min(560px,96%)] flex-col gap-1 rounded-xl border border-stone-700/90 bg-stone-950/95 p-1 text-[11px] text-stone-200 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.7)] backdrop-blur-md"
+      style={style}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Row 1: which bar, and the box itself */}
+      <div className="flex flex-wrap items-center gap-0.5">
+        <PinField
+          key={`pin-${index}-${box.a ?? ""}`}
+          current={m?.n ?? ""}
+          pinned={pinned}
+          onPin={s.pinSelected}
+          onUnpin={s.unpinSelected}
+        />
+        {sep}
+        <RestStepper count={restCount} onChange={s.setRestBars} />
+        {sep}
+        <ToolIcon
+          label={s.splitArmed ? "Click in the box where to split" : "Split this box in two"}
+          active={s.splitArmed}
+          onClick={() => s.setSplitArmed(!s.splitArmed)}
+        >
+          <Scissors className="w-3.5 h-3.5" />
+        </ToolIcon>
+        <ToolIcon label="Add a bar after (halves this box)" onClick={s.insertAfterSelected}>
+          <Plus className="w-3.5 h-3.5" />
+        </ToolIcon>
+        <ToolIcon label="Delete this box… (⌫)" onClick={() => s.setDeleteAsk(true)}>
+          <Trash2 className="w-3.5 h-3.5" />
+        </ToolIcon>
+        <div className="relative">
+          <ToolIcon label="More" active={more} onClick={() => setMore((v) => !v)}>
+            <MoreHorizontal className="w-3.5 h-3.5" />
+          </ToolIcon>
+          {more && (
+            <div className="absolute right-0 top-full z-10 mt-1 w-52 rounded-lg border border-stone-700 bg-stone-950 p-1 shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  s.markStart();
+                  setMore(false);
+                }}
+                className="w-full rounded-md px-2 py-1.5 text-left text-stone-200 hover:bg-white/5 cursor-pointer"
+              >
+                Movement starts here
+              </button>
+              {m && bar >= 0 && (
+                <RenameField
+                  key={`rn-${bar}`}
+                  current={m.n}
+                  onRename={(n) => {
+                    s.updateMeasure(bar, { n });
+                    setMore(false);
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: how the bar is played */}
+      {m && bar >= 0 && (
+        <div className="flex flex-wrap items-center gap-0.5 border-t border-stone-800/80 pt-1">
+          <ToolText label="Repeat starts here" active={Boolean(m.rs)} onClick={() => s.updateMeasure(bar, { rs: !m.rs })}>
+            ‖:
+          </ToolText>
+          <ToolText
+            label="Repeat ends here"
+            active={Boolean(m.re)}
+            onClick={() => s.updateMeasure(bar, { re: m.re ? undefined : 2 })}
+          >
+            :‖
+          </ToolText>
+          {sep}
+          <ToolText
+            label="1st ending"
+            active={ending === "1"}
+            onClick={() => s.updateMeasure(bar, { e: ending === "1" ? undefined : [1] })}
+          >
+            1.
+          </ToolText>
+          <ToolText
+            label="2nd ending"
+            active={ending === "2"}
+            onClick={() => s.updateMeasure(bar, { e: ending === "2" ? undefined : [2] })}
+          >
+            2.
+          </ToolText>
+          {sep}
+          <span className="pl-1 pr-0.5 text-[13px] leading-none text-stone-400" title="Pause: a fermata or rest that holds the music, in beats (used until timings are tapped)">
+            𝄐
+          </span>
+          <ToolIcon
+            label="Shorter pause"
+            disabled={!hold}
+            onClick={() => s.updateMeasure(bar, { hold: Math.max(0, hold - 1) || undefined })}
+          >
+            <Minus className="w-3 h-3" />
+          </ToolIcon>
+          <span className={`min-w-[2.2rem] text-center font-mono text-[10.5px] ${hold ? "text-[#e3c27d]" : "text-stone-500"}`}>
+            {hold ? `+${hold}` : "none"}
+          </span>
+          <ToolIcon label="Longer pause" onClick={() => s.updateMeasure(bar, { hold: hold + 1 })}>
+            <Plus className="w-3 h-3" />
+          </ToolIcon>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolIcon({
+  label,
+  onClick,
+  active,
+  disabled,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className={`flex h-7 min-w-7 items-center justify-center rounded-md px-1 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+        active ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function ToolText({
+  label,
+  onClick,
+  active,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`h-7 min-w-8 rounded-md px-1.5 font-serif text-[13px] leading-none transition-colors cursor-pointer ${
+        active ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** "Bar [61] 📌": type the number printed at a line start and pin it; the line refits. */
+function PinField({
+  current,
+  pinned,
+  onPin,
+  onUnpin,
+}: {
+  current: string;
+  pinned: boolean;
+  onPin: (label: string) => void;
+  onUnpin: () => void;
+}) {
+  const [value, setValue] = useState(current);
+  const changed = value.trim() !== "" && value.trim() !== current;
+  return (
+    <form
+      className="flex h-7 items-center gap-1 pl-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim()) onPin(value);
+      }}
+    >
+      <span className="text-stone-500">Bar</span>
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        inputMode="numeric"
+        aria-label="Bar number printed here"
+        title="Type the number printed at the start of the line and press Enter to pin it"
+        className="h-6 w-11 rounded-md border border-stone-700 bg-stone-900 px-1.5 font-mono text-[11px] text-stone-100 outline-none focus:border-[#d4af6a]/70"
+      />
+      <button
+        type={pinned && !changed ? "button" : "submit"}
+        onClick={pinned && !changed ? onUnpin : undefined}
+        title={
+          pinned && !changed
+            ? "Pinned to the printed number. Click to unpin"
+            : "Pin: this box is the printed bar number (the line refits)"
+        }
+        aria-label={pinned && !changed ? "Unpin" : "Pin"}
+        className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+          pinned && !changed
+            ? "bg-[#d4af6a] text-stone-950 hover:bg-[#e3c27d]"
+            : changed
+              ? "border border-[#d4af6a]/70 text-[#e3c27d] hover:bg-[#d4af6a]/15"
+              : "text-stone-500 hover:bg-white/[0.07] hover:text-stone-200"
+        }`}
+      >
+        <Pin className="w-3 h-3" />
+      </button>
+    </form>
+  );
+}
+
+/** "Rest × [1]": how many bars this printed box holds (multi-bar rests). */
+function RestStepper({ count, onChange }: { count: number; onChange: (n: number) => void }) {
+  return (
+    <div
+      className="flex h-7 items-center gap-0.5 pl-1"
+      title="Bars in this box: more than 1 for a multi-bar rest (a number over one long rest)"
+    >
+      <span className={count > 1 ? "text-[#e3c27d]" : "text-stone-500"}>Bars</span>
+      <ToolIcon label="One bar fewer in this box" disabled={count <= 1} onClick={() => onChange(count - 1)}>
+        <Minus className="w-3 h-3" />
+      </ToolIcon>
+      <span className={`w-4 text-center font-mono ${count > 1 ? "text-[#e3c27d]" : "text-stone-300"}`}>{count}</span>
+      <ToolIcon label="One bar more in this box" onClick={() => onChange(count + 1)}>
+        <Plus className="w-3 h-3" />
+      </ToolIcon>
+    </div>
+  );
+}
+
+function RenameField({ current, onRename }: { current: string; onRename: (n: string) => void }) {
+  const [value, setValue] = useState(current);
+  return (
+    <form
+      className="flex items-center gap-1.5 px-2 py-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (value.trim() && value.trim() !== current) onRename(value.trim());
+      }}
+    >
+      <span className="text-stone-400">Rename to</span>
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        aria-label="New bar number"
+        className="h-6 w-14 rounded-md border border-stone-700 bg-stone-900 px-1.5 font-mono text-[11px] text-stone-100 outline-none focus:border-[#d4af6a]/70"
+      />
+      <button type="submit" className="text-[#e3c27d] hover:underline cursor-pointer">
+        OK
+      </button>
+    </form>
   );
 }
 
@@ -2308,8 +2612,6 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
 // Toolbar button + panel
 
 export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const [countInput, setCountInput] = useState("");
   const [showLook, setShowLook] = useState(false);
   const s = state;
   if (!s.isAdmin && (!s.available || s.unavailable || !s.hasMap)) return null;
@@ -2317,17 +2619,9 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
   const placed = s.bars.length;
   const total = s.measures.length;
   const draft = s.draft;
-  const draftPlaced = draft
-    ? Math.max(0, Math.min(draft.measures.length, draft.boxes.length - draft.start))
-    : 0;
   const options = s.movementOptions.length
     ? s.movementOptions
     : [1, 2, 3, 4].map((n) => ({ number: n, label: `Movement ${n}` }));
-  const selBar =
-    draft && s.selected !== null && s.selected - draft.start >= 0 && s.selected - draft.start < draft.measures.length
-      ? s.selected - draft.start
-      : null;
-
   return (
     <div className="relative shrink-0">
       <div className="h-8 inline-flex items-stretch rounded-lg border border-stone-800 bg-stone-900/60 text-[11px]">
@@ -2476,7 +2770,12 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                     Admin
                   </h4>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <PanelButton onClick={s.beginEdit}>
+                    <PanelButton
+                      onClick={() => {
+                        s.beginEdit();
+                        s.setPanelOpen(false);
+                      }}
+                    >
                       <PenLine className="w-3 h-3" aria-hidden />
                       {s.hasMap ? "Edit bars" : "Map bars"}
                     </PanelButton>
@@ -2491,154 +2790,11 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
                 </p>
               )}
 
-              {s.editing && draft && (
-                <div className="space-y-2.5">
-                  <div className="rounded-lg border border-stone-800 p-2.5">
-                    <p className="text-[11px] font-medium text-stone-300">1. Bars in this movement</p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
-                      {draft.measures.length
-                        ? `${draft.measures.length} bars · ${draft.source ?? ""}`
-                        : "Load its MusicXML (.musicxml or .mxl) or type the bar count."}
-                    </p>
-                    <div className="mt-1.5 flex items-center gap-1.5">
-                      <PanelButton onClick={() => fileRef.current?.click()}>Load MusicXML</PanelButton>
-                      <input
-                        ref={fileRef}
-                        type="file"
-                        accept=".musicxml,.xml,.mxl"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void s.loadMusicXml(f);
-                          e.target.value = "";
-                        }}
-                      />
-                      <span className="text-[11px] text-stone-600">or</span>
-                      <input
-                        inputMode="numeric"
-                        value={countInput}
-                        onChange={(e) => setCountInput(e.target.value.replace(/\D/g, ""))}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") s.setBarCount(Number(countInput));
-                        }}
-                        onBlur={() => countInput && s.setBarCount(Number(countInput))}
-                        placeholder="Bars"
-                        aria-label="Bar count"
-                        className="w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-1 text-[11px] text-stone-200"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-stone-800 p-2.5">
-                    <p className="text-[11px] font-medium text-stone-300">2. Find and fix bars on the PDF</p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
-                      {draft.boxes.length
-                        ? `${draftPlaced} of ${draft.measures.length || "?"} bars placed. Click the first box of a line and pin the number printed there; the line is fitted to the right bar count.`
-                        : "Reads the barlines on every page."}
-                    </p>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <PanelButton onClick={() => void s.detectBars()} disabled={Boolean(s.detecting)}>
-                        {s.detecting && <Loader2 className="w-3 h-3 animate-spin" />}
-                        {s.detecting
-                          ? `Reading page ${s.detecting.done} of ${s.detecting.total}`
-                          : draft.boxes.length
-                            ? "Find bars again"
-                            : "Find bars on all pages"}
-                      </PanelButton>
-                    </div>
-                    {draft.boxes.length > 0 && (
-                      <p className="mt-2 text-[10.5px] leading-relaxed text-stone-500">
-                        Drag a box&apos;s gold handles to move its edges (a shared barline moves both bars). Drag an edge past the middle of the next bar to join the two: the next bar turns gold, and letting go merges them. Keys:{" "}
-                        <Kbd>←</Kbd>
-                        <Kbd>→</Kbd> right edge, <Kbd>⌥</Kbd> + arrows left/bottom edge, <Kbd>↑</Kbd>
-                        <Kbd>↓</Kbd> top, <Kbd>⇧</Kbd> bigger steps, <Kbd>Tab</Kbd> next bar. <Kbd>⌫</Kbd> deletes a
-                        false bar: then <Kbd>←</Kbd> joins it to the bar before, <Kbd>→</Kbd> to the bar after,{" "}
-                        <Kbd>⌫</Kbd> removes it. Drag on empty paper to add a bar. A multi-bar rest (a number over a long rest): select it and set how many bars the box holds.
-                      </p>
-                    )}
-                    {s.selected !== null && draft.boxes[s.selected] && (
-                      <div className="mt-2 space-y-2 border-t border-stone-800 pt-2">
-                        <span className="block text-[10.5px] text-stone-500">
-                          Selected box{" "}
-                          {selBar !== null ? `· bar ${draft.measures[selBar]?.n}` : "· outside the movement"}
-                        </span>
-                        <PinInput
-                          key={`pin-${s.selected}`}
-                          initial={
-                            typeof draft.boxes[s.selected].a === "number"
-                              ? (draft.measures[draft.boxes[s.selected].a as number]?.n ?? "")
-                              : ""
-                          }
-                          onPin={s.pinSelected}
-                          onUnpin={typeof draft.boxes[s.selected].a === "number" ? s.unpinSelected : undefined}
-                        />
-                        <RestBarsControl
-                          key={`rest-${s.selected}`}
-                          count={restGroup(draft.boxes, s.selected) ? (draft.boxes[s.selected].r ?? 1) : 1}
-                          range={(() => {
-                            const g = restGroup(draft.boxes, s.selected);
-                            if (!g) return null;
-                            const a = draft.measures[g[0] - draft.start]?.n;
-                            const b = draft.measures[g[1] - draft.start]?.n;
-                            return a && b ? `${a}–${b}` : null;
-                          })()}
-                          onChange={s.setRestBars}
-                        />
-                        <div className="flex flex-wrap gap-1.5">
-                          <ActionButton onClick={s.markStart}>Movement starts here</ActionButton>
-                          <ActionButton onClick={() => s.setSplitArmed(!s.splitArmed)} active={s.splitArmed}>
-                            {s.splitArmed ? "Click where to split" : "Split"}
-                          </ActionButton>
-                          <ActionButton onClick={s.insertAfterSelected}>Add bar after</ActionButton>
-                          <ActionButton onClick={() => s.setDeleteAsk(!s.deleteAsk)} active={s.deleteAsk}>
-                            Delete bar…
-                          </ActionButton>
-                        </div>
-                        {selBar !== null && draft.measures[selBar] && (
-                          <BarDetails
-                            key={`d-${selBar}`}
-                            measure={draft.measures[selBar]}
-                            onChange={(patch) => s.updateMeasure(selBar, patch)}
-                          />
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-lg border border-stone-800 p-2.5">
-                    <p className="text-[11px] font-medium text-stone-300">3. Repeats</p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-500">
-                      {repeatSections(draft.measures).length
-                        ? repeatSections(draft.measures)
-                            .map((r) => `Bars ${r.from}–${r.to}${r.times > 2 ? ` ×${r.times}` : ""}`)
-                            .join(" · ")
-                        : "None found. Select a bar to mark where a repeat starts or ends."}
-                    </p>
-                    <p className="mt-1 text-[10.5px] leading-relaxed text-stone-600">
-                      Read from the MusicXML. Each recording can leave a repeat out when you sync it.
-                    </p>
-                  </div>
-
-                  {s.error && <p className="text-[11px] text-red-300">{s.error}</p>}
-
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void s.saveMap()}
-                      disabled={s.saving || !draft.measures.length}
-                      className="rounded-md bg-[#d4af6a] px-3 py-1 text-[11px] font-medium text-stone-950 disabled:opacity-40 cursor-pointer"
-                    >
-                      {s.saving ? "Saving…" : "Save bar map"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={s.cancelEdit}
-                      className="rounded-md border border-stone-700 px-3 py-1 text-[11px] text-stone-300 hover:text-stone-100 cursor-pointer"
-                    >
-                      {draft.dirty ? "Discard" : "Done"}
-                    </button>
-                  </div>
-                </div>
+              {s.editing && (
+                <p className="text-[11.5px] leading-relaxed text-stone-400">
+                  Editing bars on the page. Click a bar for its tools; the edit bar under the top bar has Find bars,
+                  MusicXML and Save.
+                </p>
               )}
             </>
           )}
@@ -2708,68 +2864,6 @@ function StylePicker({
   );
 }
 
-/** How many bars the selected printed box holds (a multi-bar rest, like "4" over a long rest). */
-function RestBarsControl({
-  count,
-  range,
-  onChange,
-}: {
-  count: number;
-  range: string | null;
-  onChange: (n: number) => void;
-}) {
-  const [text, setText] = useState(String(count));
-  const commit = (v: number) => {
-    if (!Number.isFinite(v) || v < 1) {
-      setText(String(count));
-      return;
-    }
-    setText(String(Math.round(v)));
-    if (Math.round(v) !== count) onChange(v);
-  };
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <div className="min-w-0">
-        <span className="block text-[11px] text-stone-300">Bars in this box</span>
-        <span className="block text-[10px] leading-snug text-stone-500">
-          {count > 1 && range ? `Multi-bar rest · bars ${range}` : "Set more than 1 for a multi-bar rest"}
-        </span>
-      </div>
-      <div className="inline-flex h-[26px] shrink-0 items-stretch rounded-md border border-stone-700 bg-stone-900 text-[11px]">
-        <button
-          type="button"
-          aria-label="One bar fewer"
-          disabled={count <= 1}
-          onClick={() => commit(count - 1)}
-          className="px-1.5 text-stone-400 hover:text-stone-100 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-        >
-          <Minus className="w-3 h-3" />
-        </button>
-        <input
-          value={text}
-          inputMode="numeric"
-          aria-label="Bars in this box"
-          onChange={(e) => setText(e.target.value.replace(/\D/g, ""))}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter") commit(Number(text));
-          }}
-          onBlur={() => commit(Number(text))}
-          className="w-8 border-x border-stone-700/80 bg-transparent text-center font-mono text-stone-100 outline-none"
-        />
-        <button
-          type="button"
-          aria-label="One bar more"
-          onClick={() => commit(count + 1)}
-          className="px-1.5 text-stone-400 hover:text-stone-100 cursor-pointer"
-        >
-          <Plus className="w-3 h-3" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function SyncStart({ state }: { state: ScorePdfBarMapState }) {
   const s = state;
   const [label, setLabel] = useState("");
@@ -2827,89 +2921,6 @@ function SyncStart({ state }: { state: ScorePdfBarMapState }) {
   );
 }
 
-function BarDetails({
-  measure,
-  onChange,
-}: {
-  measure: BarMeasure;
-  onChange: (patch: Partial<BarMeasure>) => void;
-}) {
-  const [label, setLabel] = useState(measure.n);
-  const hold = measure.hold ?? 0;
-  const ending = measure.e?.join(",") ?? "";
-  return (
-    <div className="space-y-1.5 rounded-md bg-stone-900/70 p-2">
-      <form
-        className="flex items-center gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (label.trim() && label.trim() !== measure.n) onChange({ n: label });
-        }}
-      >
-        <label className="w-14 text-[10.5px] text-stone-400" htmlFor="bar-label-input">
-          Number
-        </label>
-        <input
-          id="bar-label-input"
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          onBlur={() => label.trim() && label.trim() !== measure.n && onChange({ n: label })}
-          className="w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
-        />
-        <span className="text-[10px] text-stone-600">renames this bar</span>
-      </form>
-      <div className="flex items-center gap-1.5">
-        <span className="w-14 text-[10.5px] text-stone-400">Repeat</span>
-        <ActionButton onClick={() => onChange({ rs: !measure.rs })} active={Boolean(measure.rs)}>
-          ‖: starts
-        </ActionButton>
-        <ActionButton onClick={() => onChange({ re: measure.re ? undefined : 2 })} active={Boolean(measure.re)}>
-          ends :‖
-        </ActionButton>
-      </div>
-      <div className="flex items-center gap-1.5">
-        <span className="w-14 text-[10.5px] text-stone-400">Ending</span>
-        {[
-          { v: "", label: "None" },
-          { v: "1", label: "1st" },
-          { v: "2", label: "2nd" },
-        ].map((o) => (
-          <ActionButton
-            key={o.v || "none"}
-            onClick={() => onChange({ e: o.v ? [Number(o.v)] : undefined })}
-            active={ending === o.v}
-          >
-            {o.label}
-          </ActionButton>
-        ))}
-      </div>
-      <div className="flex items-center gap-1.5">
-        <span className="w-14 text-[10.5px] text-stone-400">Pause</span>
-        <button
-          type="button"
-          onClick={() => onChange({ hold: Math.max(0, hold - 1) || undefined })}
-          disabled={!hold}
-          className="rounded border border-stone-700 p-0.5 text-stone-300 disabled:opacity-30 cursor-pointer"
-          aria-label="Shorter pause"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <span className="w-20 text-center font-mono text-[10.5px] text-stone-300">
-          {hold ? `+${hold} beat${hold === 1 ? "" : "s"}` : "none"}
-        </span>
-        <button
-          type="button"
-          onClick={() => onChange({ hold: hold + 1 })}
-          className="rounded border border-stone-700 p-0.5 text-stone-300 cursor-pointer"
-          aria-label="Longer pause"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <span className="text-[10px] leading-tight text-stone-600">fermata or rest, used until timings are tapped</span>
-      </div>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Sync dock: tap the downbeats, then fix them on a timing strip
@@ -2920,6 +2931,181 @@ const fmtTime = (sec: number) => {
   const s1 = s0 - m * 60;
   return `${m}:${s1 < 10 ? "0" : ""}${s1.toFixed(1)}`;
 };
+
+/**
+ * While editing bars: one slim bar under the viewer's top bar with the
+ * movement-wide tools. Per-bar work happens on the page (BarToolbar).
+ */
+export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
+  const s = state;
+  const draft = s.draft;
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [countInput, setCountInput] = useState("");
+  const [sheet, setSheet] = useState<"setup" | "keys" | null>(null);
+  const noBars = Boolean(draft && !draft.measures.length);
+  useEffect(() => {
+    if (noBars) setSheet("setup");
+  }, [noBars]);
+  if (!s.editing || !draft) return null;
+  const placed = Math.max(0, Math.min(draft.measures.length, draft.boxes.length - draft.start));
+  const total = draft.measures.length;
+  const title =
+    s.movementOptions.find((o) => o.number === draft.movement)?.label.replace(/^\s*\d+[.)]\s*/, "") ??
+    `Movement ${draft.movement}`;
+  const reps = repeatSections(draft.measures);
+
+  return (
+    <div className="relative z-20 shrink-0 border-b border-stone-800 bg-[#14120f] px-3 py-1.5 text-[11px] text-stone-300">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[#e3c27d]">
+          <PenLine className="w-3 h-3" aria-hidden />
+          Editing bars
+        </span>
+        <span className="min-w-0 truncate font-serif text-[12.5px] text-stone-100">
+          {toRoman(draft.movement)}. {title}
+        </span>
+        <span
+          className={`font-mono tabular-nums ${total && placed === total ? "text-stone-400" : "text-amber-300/90"}`}
+          title="Boxes placed for the movement's bars"
+        >
+          {total ? `${placed}/${total}` : "no bar list"}
+        </span>
+
+        <span className="flex-1" />
+
+        <DockButton onClick={() => void s.detectBars()} disabled={Boolean(s.detecting)}>
+          {s.detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <ScanLine className="w-3 h-3" />}
+          {s.detecting
+            ? `Page ${s.detecting.done}/${s.detecting.total}`
+            : draft.boxes.length
+              ? "Find bars again"
+              : "Find bars"}
+        </DockButton>
+        <DockButton active={sheet === "setup"} onClick={() => setSheet(sheet === "setup" ? null : "setup")}>
+          <FileMusic className="w-3 h-3" />
+          Bar list
+        </DockButton>
+        <DockButton
+          active={sheet === "keys"}
+          onClick={() => setSheet(sheet === "keys" ? null : "keys")}
+          label="Keys and mouse"
+        >
+          <Keyboard className="w-3 h-3" />
+        </DockButton>
+        <span className="mx-0.5 h-4 w-px bg-stone-700/80" aria-hidden />
+        <button
+          type="button"
+          onClick={s.cancelEdit}
+          className="h-7 rounded-md px-2.5 text-stone-300 hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer"
+        >
+          {draft.dirty ? "Discard" : "Done"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void s.saveMap()}
+          disabled={s.saving || !draft.measures.length || !draft.dirty}
+          className="h-7 rounded-md bg-[#d4af6a] px-3 font-medium text-stone-950 hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+        >
+          {s.saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+
+      {s.error && <p className="mt-1 text-[11px] text-red-300">{s.error}</p>}
+
+      {sheet === "setup" && (
+        <div className="mt-2 grid gap-3 border-t border-stone-800 pt-2 sm:grid-cols-2">
+          <div>
+            <p className="text-stone-200">Bars in this movement</p>
+            <p className="mt-0.5 text-stone-500">
+              {total ? `${total} bars · ${draft.source ?? "typed in"}` : "Load its MusicXML (.musicxml or .mxl) or type the bar count."}
+            </p>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <DockButton onClick={() => fileRef.current?.click()}>Load MusicXML</DockButton>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".musicxml,.xml,.mxl"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void s.loadMusicXml(f);
+                  e.target.value = "";
+                }}
+              />
+              <span className="text-stone-600">or</span>
+              <input
+                inputMode="numeric"
+                value={countInput}
+                onChange={(e) => setCountInput(e.target.value.replace(/\D/g, ""))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") s.setBarCount(Number(countInput));
+                }}
+                onBlur={() => countInput && s.setBarCount(Number(countInput))}
+                placeholder="Bars"
+                aria-label="Bar count"
+                className="h-7 w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 outline-none focus:border-[#d4af6a]/70"
+              />
+            </div>
+          </div>
+          <div>
+            <p className="text-stone-200">Repeats</p>
+            <p className="mt-0.5 text-stone-500">
+              {reps.length
+                ? reps.map((r) => `Bars ${r.from}–${r.to}${r.times > 2 ? ` ×${r.times}` : ""}`).join(" · ")
+                : "None. Click a bar and use ‖: or :‖ to mark one."}
+            </p>
+            <p className="mt-1 text-[10.5px] text-stone-600">Each recording can leave a repeat out when you sync it.</p>
+          </div>
+        </div>
+      )}
+
+      {sheet === "keys" && (
+        <div className="mt-2 grid gap-x-6 gap-y-1 border-t border-stone-800 pt-2 text-[10.5px] text-stone-400 sm:grid-cols-2">
+          <p><b className="font-medium text-stone-200">Click a bar</b> for its tools: pin the printed number, bars in a multi-bar rest, split, add, delete, repeats, endings, pause.</p>
+          <p><b className="font-medium text-stone-200">Drag a gold handle</b> to move an edge; past the middle of the next bar it joins the two.</p>
+          <p><b className="font-medium text-stone-200">Drag on empty paper</b> to add a bar.</p>
+          <p>
+            <Kbd>←</Kbd><Kbd>→</Kbd> right edge · <Kbd>⌥</Kbd>+arrows left/bottom · <Kbd>↑</Kbd><Kbd>↓</Kbd> top ·{" "}
+            <Kbd>⇧</Kbd> bigger steps · <Kbd>Tab</Kbd> next bar
+          </p>
+          <p>
+            <Kbd>⌫</Kbd> delete, then <Kbd>←</Kbd> join before · <Kbd>→</Kbd> join after · <Kbd>⌫</Kbd> remove
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DockButton({
+  children,
+  onClick,
+  disabled,
+  active,
+  label,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      className={`inline-flex h-7 items-center gap-1 rounded-md px-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        active ? "bg-white/[0.08] text-stone-50" : "text-stone-300 hover:bg-white/[0.06] hover:text-stone-100"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 export function BarMapSyncDock({ state }: { state: ScorePdfBarMapState }) {
   const s = state;
@@ -3533,74 +3719,4 @@ function PanelButton({
   );
 }
 
-function PinInput({
-  initial,
-  onPin,
-  onUnpin,
-}: {
-  initial: string;
-  onPin: (label: string) => void;
-  onUnpin?: () => void;
-}) {
-  const [value, setValue] = useState(initial);
-  return (
-    <form
-      className="flex w-full items-center gap-1.5"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (value.trim()) onPin(value);
-      }}
-    >
-      <label className="text-[10.5px] text-stone-400" htmlFor="bar-pin-input">
-        This box is printed bar
-      </label>
-      <input
-        id="bar-pin-input"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        inputMode="numeric"
-        className="w-14 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200"
-      />
-      <button
-        type="submit"
-        className="rounded-md border border-[#d4af6a]/60 bg-[#d4af6a]/10 px-2 py-0.5 text-[10.5px] text-[#e3c27d] hover:bg-[#d4af6a]/20 cursor-pointer"
-      >
-        Pin
-      </button>
-      {onUnpin && (
-        <button
-          type="button"
-          onClick={onUnpin}
-          className="text-[10.5px] text-stone-500 hover:text-stone-300 cursor-pointer"
-        >
-          Unpin
-        </button>
-      )}
-    </form>
-  );
-}
 
-function ActionButton({
-  children,
-  onClick,
-  active,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  active?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`rounded-md border px-2 py-0.5 text-[10.5px] transition cursor-pointer ${
-        active
-          ? "border-[#d4af6a] bg-[#d4af6a]/15 text-[#e3c27d]"
-          : "border-stone-700 bg-stone-900 text-stone-300 hover:border-[#d4af6a]/60"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}

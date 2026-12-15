@@ -504,3 +504,18 @@ body {
     transform: none;
   }
 }
+
+/* Score viewer: the bar toolbar fades in over the selected bar */
+@media (prefers-reduced-motion: no-preference) {
+  .opus-bar-toolbar {
+    animation: opus-bar-toolbar-in 140ms ease-out;
+  }
+}
+@keyframes opus-bar-toolbar-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
