@@ -41,6 +41,7 @@ import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { ScoreViewerVideoTile } from "@/components/ScoreViewerVideoTile";
 import {
   BarMapControl,
+  BarMapEditDock,
   BarMapPageOverlay,
   BarMapSyncDock,
   useScorePdfBarMap,
@@ -4738,6 +4739,7 @@ export function ScorePdfPreviewModal({
       )}
 
       <BarMapSyncDock state={barMap} />
+      <BarMapEditDock state={barMap} />
 
       {/* Main Split Workspace */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
