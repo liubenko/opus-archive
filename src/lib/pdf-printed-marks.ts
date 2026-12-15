@@ -850,6 +850,95 @@ export function detectPrintedMarks(
     };
   };
 
+  /** The connected ink around a pixel, without barlines and stems. Null when it is too big to be a sign. */
+  const flood = (start: number) => {
+    const own = new Set<number>([start]);
+    const todo = [start];
+    const b = { x0: W, y0: H, x1: 0, y1: 0 };
+    let touching = 0;
+    while (todo.length > 0) {
+      const p = todo.pop() as number;
+      const px = p % W;
+      const py = (p - px) / W;
+      b.x0 = Math.min(b.x0, px);
+      b.x1 = Math.max(b.x1, px);
+      b.y0 = Math.min(b.y0, py);
+      b.y1 = Math.max(b.y1, py);
+      if (b.x1 - b.x0 > SP * 34 || b.y1 - b.y0 > SP * 6) return null;
+      if (upright[p - 1] || upright[p + 1]) touching++;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = px + dx;
+          const yy = py + dy;
+          if (xx < 1 || yy < 0 || xx >= W - 1 || yy >= H) continue;
+          const q = yy * W + xx;
+          if (bare[q] && !upright[q] && !own.has(q)) {
+            own.add(q);
+            todo.push(q);
+          }
+        }
+      }
+    }
+    return { own, ...b, touching };
+  };
+
+  type Inked = NonNullable<ReturnType<typeof flood>>;
+  /** Top and bottom of some ink in one column. */
+  const spanAt = (f: Inked, x: number): Run | null => {
+    let a = -1;
+    let b = -1;
+    for (let y = f.y0; y <= f.y1; y++) {
+      if (!f.own.has(y * W + x)) continue;
+      if (a < 0) a = y;
+      b = y;
+    }
+    return a < 0 ? null : { a, b };
+  };
+  const isThin = (f: Inked) => {
+    for (let x = f.x0; x <= f.x1; x++) {
+      const r = spanAt(f, x);
+      if (r && r.b - r.a > SP * 0.5 + 2) return false;
+    }
+    return true;
+  };
+  /** The last bit of a curve's tip, when a staff line runs between it and the rest. */
+  const withTips = (c: Curve): Curve => {
+    let { xs, runs } = c;
+    for (const dir of [-1, 1] as const) {
+      const k = dir === 1 ? xs.length - 1 : 0;
+      const ex = xs[k];
+      const ey = (runs[k].a + runs[k].b) / 2;
+      const near = LT + 3;
+      let tip: Inked | null = null;
+      for (let dx = 1; dx <= near && !tip; dx++) {
+        for (let dy = -near - 1; dy <= near + 1 && !tip; dy++) {
+          const x = ex + dir * dx;
+          const i = Math.round(ey + dy) * W + x;
+          if (x < 1 || x >= W - 1 || !bare[i] || upright[i]) continue;
+          const f = flood(i);
+          if (!f || f.own.size > SP * SP * 0.3 || f.x1 - f.x0 > SP * 1.2 || f.y1 - f.y0 > SP * 0.8 || !isThin(f)) continue;
+          // A round spot is a dot, not a tip
+          const w = f.x1 - f.x0 + 1;
+          const h = f.y1 - f.y0 + 1;
+          if (w > SP * 0.22 && h > SP * 0.22 && f.own.size > w * h * 0.68 && Math.max(w, h) < Math.min(w, h) * 1.5) continue;
+          tip = f;
+        }
+      }
+      if (!tip) continue;
+      const more: { x: number; r: Run }[] = [];
+      for (let x = tip.x0; x <= tip.x1; x++) {
+        const r = spanAt(tip, x);
+        if (r && (x - ex) * dir > 0) more.push({ x, r });
+      }
+      xs = dir === 1 ? xs.concat(more.map((m) => m.x)) : more.map((m) => m.x).concat(xs);
+      runs = dir === 1 ? runs.concat(more.map((m) => m.r)) : more.map((m) => m.r).concat(runs);
+    }
+    return { xs, runs };
+  };
+
+  /** Outlines of the marks found, for telling which one a click means */
+  const found: { mark: PrintedMark; polys: [number, number][][] }[] = [];
+
   // --- Slurs and ties ---
   const outlineOf = (traced: Curve) => {
     // Dashes and worn spots: cover straight across gaps that hold no other ink
@@ -928,7 +1017,11 @@ export function detectPrintedMarks(
   };
 
   for (let pi = 0; pi < pieces.length; pi++) {
-    const { c, polys, byX } = outlineOf(pieces[pi]);
+    for (let k = 0; k < pieces[pi].xs.length; k++) {
+      const { a, b } = pieces[pi].runs[k];
+      for (let y = a; y <= b; y++) if (!upright[y * W + pieces[pi].xs[k]]) bare[y * W + pieces[pi].xs[k]] = 0;
+    }
+    const { c, polys, byX } = outlineOf(withTips(pieces[pi]));
     const n = c.xs.length;
     if (polys.length === 0) continue;
 
@@ -980,7 +1073,9 @@ export function detectPrintedMarks(
       else tie = g.w < SP * 11 && Math.abs(g.yb - g.ya) < SP * 0.25;
     }
     const covers = (x: number) => byX.get(x) ?? null;
-    marks.push(emit(tie ? "tie" : "slur", polys, staffPieces(covers, xa, xb)));
+    const mark = emit(tie ? "tie" : "slur", polys, staffPieces(covers, xa, xb));
+    marks.push(mark);
+    found.push({ mark, polys });
     for (let k = 0; k < n; k++) for (let y = c.runs[k].a; y <= c.runs[k].b; y++) bare[y * W + c.xs[k]] = 0;
   }
 
@@ -1230,63 +1325,25 @@ export function detectPrintedMarks(
       // Keep a numeral that has a dynamic or a fingering of its own note beside it
       if (!signs.some((o) => o !== q && Math.abs(o.x - q.x) < SP && Math.abs(o.y - q.y) < SP * 9)) continue;
     }
-    marks.push(emitBlobs(kind, q.group));
+    const mark = emitBlobs(kind, q.group);
+    marks.push(mark);
+    const [l, t, r, b] = [mark.x * W, mark.y * H, mark.x2 * W, mark.y2 * H];
+    found.push({
+      mark,
+      polys: [
+        [
+          [l, t],
+          [r, t],
+          [r, b],
+          [l, b],
+        ],
+      ],
+    });
   }
 
   // --- One sign at a time, for the reader's own clicks ---
   const curves = loose.map((c) => outlineOf(extend(c))).filter((o) => o.polys.length > 0);
   label = new Int32Array(0); // 30 MB a page: not needed once the marks are written out
-  /** The connected ink around a pixel, without barlines and stems. Null when it is too big to be a sign. */
-  const flood = (start: number) => {
-    const own = new Set<number>([start]);
-    const todo = [start];
-    const b = { x0: W, y0: H, x1: 0, y1: 0 };
-    let touching = 0;
-    while (todo.length > 0) {
-      const p = todo.pop() as number;
-      const px = p % W;
-      const py = (p - px) / W;
-      b.x0 = Math.min(b.x0, px);
-      b.x1 = Math.max(b.x1, px);
-      b.y0 = Math.min(b.y0, py);
-      b.y1 = Math.max(b.y1, py);
-      if (b.x1 - b.x0 > SP * 14 || b.y1 - b.y0 > SP * 6) return null;
-      if (upright[p - 1] || upright[p + 1]) touching++;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = px + dx;
-          const yy = py + dy;
-          if (xx < 1 || yy < 0 || xx >= W - 1 || yy >= H) continue;
-          const q = yy * W + xx;
-          if (bare[q] && !upright[q] && !own.has(q)) {
-            own.add(q);
-            todo.push(q);
-          }
-        }
-      }
-    }
-    return { own, ...b, touching };
-  };
-
-  type Inked = NonNullable<ReturnType<typeof flood>>;
-  /** Top and bottom of some ink in one column. */
-  const spanAt = (f: Inked, x: number): Run | null => {
-    let a = -1;
-    let b = -1;
-    for (let y = f.y0; y <= f.y1; y++) {
-      if (!f.own.has(y * W + x)) continue;
-      if (a < 0) a = y;
-      b = y;
-    }
-    return a < 0 ? null : { a, b };
-  };
-  const isThin = (f: Inked) => {
-    for (let x = f.x0; x <= f.x1; x++) {
-      const r = spanAt(f, x);
-      if (r && r.b - r.a > SP * 0.5 + 2) return false;
-    }
-    return true;
-  };
   /** A curve cut by barlines or stems goes on behind them: collect the parts on either side. */
   const acrossStrokes = (first: Inked): Inked[] => {
     const parts = [first];
@@ -1331,6 +1388,21 @@ export function detectPrintedMarks(
     return parts;
   };
 
+  /** Distance from a point to an outline; 0 inside it. */
+  const distanceTo = (poly: [number, number][], x: number, y: number) => {
+    let inside = false;
+    let d = Infinity;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xa, ya] = poly[i];
+      const [xb, yb] = poly[j];
+      if (ya > y !== yb > y && x < ((xb - xa) * (y - ya)) / (yb - ya) + xa) inside = !inside;
+      const len = (xb - xa) ** 2 + (yb - ya) ** 2;
+      const t = len > 0 ? Math.max(0, Math.min(1, ((x - xa) * (xb - xa) + (y - ya) * (yb - ya)) / len)) : 0;
+      d = Math.min(d, Math.hypot(x - xa - t * (xb - xa), y - ya - t * (yb - ya)));
+    }
+    return inside ? 0 : d;
+  };
+
   const pickAt = (nx: number, ny: number): PrintedMark | null => {
     const cx = Math.round(nx * W);
     const cy = Math.round(ny * H);
@@ -1367,6 +1439,20 @@ export function detectPrintedMarks(
       bestD = Infinity;
     }
 
+    // A mark that was already found, unless other ink is closer to the click
+    let known: PrintedMark | null = null;
+    let knownD = Math.min(reach, Math.sqrt(bestD) + 1);
+    for (const f of found) {
+      for (const poly of f.polys) {
+        const d = distanceTo(poly, cx, cy);
+        if (d < knownD) {
+          knownD = d;
+          known = f.mark;
+        }
+      }
+    }
+    if (known) return known;
+
     // A curve first: it often touches notes and barlines, so its connected ink is no guide
     let curve: (typeof curves)[number] | null = null;
     let curveD = Math.min(reach, Math.sqrt(bestD) + SP * 0.15);
@@ -1396,6 +1482,62 @@ export function detectPrintedMarks(
       }
     }
     if (!ink1) return null;
+    // Part of a notehead, cut off by its stem or a staff line
+    const nearNote = notes.some(
+      (q) => q.x > ink1.x0 - SP * 0.3 && q.x < ink1.x1 + SP * 0.3 && q.y > ink1.y0 - SP * 0.3 && q.y < ink1.y1 + SP * 0.3
+    );
+    if (nearNote && ink1.touching > 0 && joined.length < 2 && ink1.x1 - ink1.x0 < SP * 1.7 && ink1.y1 - ink1.y0 < SP * 1.5) return null;
+    // Worn print leaves pieces of the staff lines themselves
+    let onLine = 0;
+    let columns = 0;
+    for (const f of joined) {
+      const lines = staves.flatMap((s) => s.lineYs).filter((ys) => ys[f.x0] > f.y0 - SP && ys[f.x0] < f.y1 + SP);
+      // Every few columns is plenty, and keeps hovering quick over long shapes
+      const step = Math.max(1, Math.floor((f.x1 - f.x0) / 40));
+      for (let x = f.x0; x <= f.x1; x += step) {
+        const r = spanAt(f, x);
+        if (!r) continue;
+        columns++;
+        const y = (r.a + r.b) / 2;
+        if (r.b - r.a < LT * 2.5 && lines.some((ys) => Math.abs(y - ys[x]) <= LT * 0.5 + 1)) onLine++;
+      }
+    }
+    const onStaffLine = columns > 0 && onLine > columns * 0.75;
+    if (onStaffLine) return null;
+    // ...also where the line has drifted from where it should be: long, straight and along the
+    // staff for most of its length (a rest hanging from it or a crumb of ink doesn't change that)
+    if (joined.length > 0) {
+      const left = Math.min(...joined.map((f) => f.x0));
+      const right = Math.max(...joined.map((f) => f.x1));
+      const w = right - left;
+      if (w > SP * 3) {
+        const pts: [number, number, number][] = [];
+        for (let k = 0; k <= 90; k++) {
+          const x = Math.round(left + (w * k) / 90);
+          const f = joined.find((q) => x >= q.x0 && x <= q.x1);
+          const r = f ? spanAt(f, x) : null;
+          if (r) pts.push([x, (r.a + r.b) / 2, r.b - r.a]);
+        }
+        const middle = (q: number[]) => [...q].sort((u, v) => u - v)[q.length >> 1];
+        const third = Math.floor(pts.length / 3);
+        if (third > 2) {
+          const [p, q] = [pts.slice(0, third), pts.slice(-third)];
+          const [xa, ya] = [middle(p.map((v) => v[0])), middle(p.map((v) => v[1]))];
+          const [xb, yb] = [middle(q.map((v) => v[0])), middle(q.map((v) => v[1]))];
+          const straight = pts.filter(
+            ([x, y, h]) => h < LT * 2.5 && Math.abs(y - ya - ((yb - ya) * (x - xa)) / (xb - xa)) < SP * 0.15
+          ).length;
+          const xm = (xa + xb) / 2;
+          const along = staves.some((s) => {
+            const k = ((ya + yb) / 2 - s.top(xm)) / s.sp;
+            // Where ledger lines were read as a staff line, the real one lies a step outside
+            const spare = w > SP * 6 && Math.abs(yb - ya) < SP * 0.15 ? 1 : 0;
+            return k > -0.4 - spare && k < 4.4 + spare && Math.abs(k - Math.round(k)) < 0.4;
+          });
+          if (along && straight > pts.length * 0.8) return null;
+        }
+      }
+    }
     // A short level line on a stem is a ledger line
     if (word < 0 && ink1.touching > 0) {
       const left = Math.min(...joined.map((f) => f.x0));
@@ -1421,6 +1563,20 @@ export function detectPrintedMarks(
       if (joined.some((f) => f.touching > SP * 0.9 || (f.touching > SP * 0.5 && !isThin(f)))) return null;
       const note = notes.some((q) => joined.some((f) => q.x > f.x0 && q.x < f.x1 && q.y > f.y0 && q.y < f.y1 && !isThin(f)));
       if (note) return null;
+      const x0 = Math.min(...joined.map((f) => f.x0));
+      const x1 = Math.max(...joined.map((f) => f.x1));
+      if (x1 - x0 > SP * 1.3 && joined.every(isThin)) {
+        // A curve: outline it as one, not row by row
+        const c: Curve = { xs: [], runs: [] };
+        for (let x = x0; x <= x1; x++) {
+          const r = joined.map((f) => (x >= f.x0 && x <= f.x1 ? spanAt(f, x) : null)).find((v) => v !== null);
+          if (!r) continue;
+          c.xs.push(x);
+          c.runs.push(r);
+        }
+        const o = outlineOf(c);
+        if (o.polys.length > 0) return emit("picked", o.polys, staffPieces((x) => o.byX.get(x) ?? null, x0, x1));
+      }
       return emitInk("picked", joined, (i) => joined.some((f) => f.own.has(i)));
     }
     if (ink1.touching > SP * 0.5) return null;

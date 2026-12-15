@@ -561,7 +561,7 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
       </div>
       <p className="px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
         {hand
-          ? "Click each mark you want gone; click again to keep it. Barlines, stems and notes can't be picked."
+          ? "Click each mark you want gone; click again to keep it. Barlines and stems always stay."
           : "Red comes off. Click a mark to keep it, or any other sign to add it."}
       </p>
     </div>
