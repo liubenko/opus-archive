@@ -1430,6 +1430,7 @@ function PlayheadMark({
 
   return (
     <div
+      data-avoid
       className="opus-bar-mark pointer-events-none absolute"
       style={{
         left: `${box.x0 * 100}%`,
@@ -1641,6 +1642,7 @@ export function BarMapPageOverlay({
         return (
           <div
             key={`b-${index}`}
+            data-avoid={isCursor ? "" : undefined}
             style={style}
             onClick={
               clickable
@@ -2228,17 +2230,17 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
 
   return (
     <div className="relative shrink-0">
-      <div className="inline-flex items-stretch rounded-md border border-stone-700 bg-stone-900 text-[11px]">
+      <div className="h-8 inline-flex items-stretch rounded-lg border border-stone-800 bg-stone-900/60 text-[11px]">
         <button
           type="button"
           onClick={() => s.setPanelOpen(!s.panelOpen)}
-          className={`inline-flex items-center gap-1 px-2.5 py-1 font-medium transition cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-2 font-medium transition cursor-pointer ${
             s.panelOpen ? "text-[#e3c27d]" : "text-stone-300 hover:text-[#e3c27d]"
           }`}
           aria-expanded={s.panelOpen}
         >
-          <ListMusic className="w-3 h-3" />
-          <span>Bars</span>
+          <ListMusic className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden />
+          <span className="sr-only sm:not-sr-only">Bars</span>
           {s.hasMap && s.active && (
             <span className="font-mono text-[10px] text-[#e3c27d]">{s.measures[s.active.index]?.n}</span>
           )}
@@ -2250,17 +2252,19 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
             aria-checked={s.followBars}
             onClick={() => s.setFollowBars(!s.followBars)}
             title="Click a bar to play from there"
-            className={`border-l border-stone-700 px-2 py-1 transition cursor-pointer ${
+            aria-label="Click a bar to play from there"
+            className={`inline-flex items-center gap-1 border-l border-stone-800 px-2 rounded-r-lg transition cursor-pointer ${
               s.followBars ? "bg-[#d4af6a] text-stone-950" : "text-stone-400 hover:text-stone-200"
             }`}
           >
-            Click to play
+            <Play className="w-3 h-3" />
+            <span className="hidden lg:inline">Click to play</span>
           </button>
         )}
       </div>
 
       {s.panelOpen && (
-        <div className="absolute right-0 top-full z-50 mt-1.5 max-h-[min(74vh,680px)] w-[22rem] overflow-y-auto rounded-xl border border-stone-700/90 bg-stone-950 p-3 text-left shadow-2xl">
+        <div className="absolute right-0 top-full z-50 mt-1.5 max-h-[min(74vh,680px)] w-[22rem] max-sm:fixed max-sm:inset-x-2 max-sm:top-12 max-sm:w-auto overflow-y-auto rounded-xl border border-stone-700/90 bg-stone-950 p-3 text-left shadow-2xl">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#d4af6a]">Bar map</span>
             <button
