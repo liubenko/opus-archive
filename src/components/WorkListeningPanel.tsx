@@ -639,7 +639,7 @@ export function WorkListeningPanel({
   const openRecordingInPlayer = (
     rec: WorkRecording,
     preferredPlatform?: StreamingPlatform,
-    options?: { toggleIfActive?: boolean }
+    options?: { toggleIfActive?: boolean; startSeconds?: number }
   ) => {
     const targetId = `rec-${rec.id}`;
     const plat =
@@ -689,9 +689,23 @@ export function WorkListeningPanel({
         landmarks: initialLandmarks,
         recordingLandmarkTimes: recordingLandmarkTimesByRecId[rec.id] ?? {},
       },
-      { startSeconds: 0, autoPlay: true }
+      { startSeconds: Math.max(0, Math.floor(options?.startSeconds ?? 0)), autoPlay: true }
     );
   };
+
+  // Let the score viewer start one of these recordings (click a bar to play)
+  const launchRef = useRef<(recordingId: number, startSeconds?: number) => boolean>(() => false);
+  launchRef.current = (recordingId: number, startSeconds?: number) => {
+    const rec = recordings.find((r) => r.id === recordingId);
+    if (!rec) return false;
+    openRecordingInPlayer(rec, rec.youtube_url ? "youtube" : undefined, { startSeconds });
+    return true;
+  };
+  const { registerRecordingLauncher } = globalPlayer;
+  useEffect(() => {
+    registerRecordingLauncher(workId, (id, start) => launchRef.current(id, start));
+    return () => registerRecordingLauncher(workId, null);
+  }, [workId, registerRecordingLauncher]);
 
   const openWorkDefaultInPlayer = (preferredPlatform?: StreamingPlatform) => {
     const plat = preferredPlatform ?? workDefaultPlatform;

@@ -786,16 +786,22 @@ export function SitePlayerDock() {
       </div>
 
       {/* ======= Dock ======= */}
-      <div data-dock-bar className="pointer-events-auto bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] text-[#f3efe6] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+      <div
+        data-dock-bar
+        className={`pointer-events-auto text-[#f3efe6] ${
+          dockCompact && !compactOpen
+            ? ""
+            : "bg-[#12110f]/95 backdrop-blur-xl border-t border-white/[0.06] shadow-[0_-10px_40px_rgba(0,0,0,0.5)]"
+        }`}
+      >
         {dockCompact && !compactOpen ? (
-          <SlimDockRow
+          <HairlineDock
             isYt={isYt}
             isPlaying={isPlaying}
             onTogglePlay={togglePlay}
-            title={live.seg && isYt ? live.seg.title : track.label}
-            label={live.seg && isYt ? live.seg.label : ""}
-            color={live.seg?.color ?? "#d4af6a"}
+            trackLabel={track.label}
             segments={hasTimeline ? segments : []}
+            infoAt={infoAt}
             time={currentTimeSeconds}
             dur={dur}
             onSeek={(sec) => seekTo(sec, true)}
@@ -1719,15 +1725,18 @@ export function SitePlayerDock() {
   );
 }
 
-/** One thin row for the dock while a full-screen viewer is open. */
-function SlimDockRow({
+/**
+ * The dock while the score viewer is open: a hairline timeline along the
+ * bottom edge with a small play button. Hover (or tap) reveals what's playing
+ * and, under the cursor, where that point of the timeline is.
+ */
+function HairlineDock({
   isYt,
   isPlaying,
   onTogglePlay,
-  title,
-  label,
-  color,
+  trackLabel,
   segments,
+  infoAt,
   time,
   dur,
   onSeek,
@@ -1736,81 +1745,139 @@ function SlimDockRow({
   isYt: boolean;
   isPlaying: boolean;
   onTogglePlay: () => void;
-  title: string;
-  label: string;
-  color: string;
+  trackLabel: string;
   segments: Segment[];
+  infoAt: (sec: number) => { seg: Segment | null; section: TimedLandmark | null; letter: TimedLandmark | null };
   time: number;
   dur: number;
   onSeek: (sec: number) => void;
   onExpand: () => void;
 }) {
+  const [peek, setPeek] = useState(false);
+  const [hover, setHover] = useState<{ x: number; sec: number } | null>(null);
+  useEffect(() => {
+    if (!peek) return;
+    const t = window.setTimeout(() => setPeek(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [peek]);
   const progress = dur > 0 ? Math.min(1, Math.max(0, time / dur)) : 0;
+  const now = infoAt(time);
+  const at = hover ? infoAt(hover.sec) : null;
+  const color = now.seg?.color ?? "#d4af6a";
+  const describe = (i: ReturnType<typeof infoAt>) =>
+    [
+      i.seg ? `${i.seg.label ? `${i.seg.label} ` : ""}${i.seg.title}` : null,
+      i.section ? i.section.lm.label : null,
+      i.letter?.lm.rehearsal_mark ? `[${i.letter.lm.rehearsal_mark}]` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
   return (
-    <div className="max-w-7xl mx-auto h-11 px-3 flex items-center gap-3">
-      {isYt && (
+    <div
+      className="group relative h-9"
+      data-peek={peek || undefined}
+    >
+      {/* Details: fade in on hover, focus or tap */}
+      <div
+        className={`pointer-events-none absolute inset-x-0 bottom-full flex justify-start pl-2.5 pr-3 pb-1 opacity-0 translate-y-1 transition-[opacity,transform] duration-200 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 group-data-[peek]:opacity-100 group-data-[peek]:translate-y-0 ${
+          hover ? "!opacity-0" : ""
+        }`}
+      >
+        <div className="max-w-[min(640px,100%)] flex items-center gap-2 rounded-full bg-[#12110f]/92 backdrop-blur-md ring-1 ring-white/[0.08] px-3 py-1 text-[11.5px] shadow-xl">
+          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+          <span className="truncate text-stone-200">{describe(now) || trackLabel}</span>
+          <span className="hidden sm:inline truncate text-stone-500">{trackLabel}</span>
+          {isYt && dur > 0 && (
+            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-stone-400">
+              {formatClock(time)} <span className="text-stone-600">/ {formatClock(dur)}</span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Quiet fade so the controls read over the score */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
+
+      <div className="relative h-full flex items-center gap-2.5 pl-2.5 pr-1.5">
+        {isYt && (
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label={isPlaying ? "Pause" : "Play"}
+            className="w-6 h-6 shrink-0 rounded-full bg-[#f3efe6]/90 hover:bg-[#f3efe6] text-[#11100e] flex items-center justify-center shadow-md cursor-pointer"
+          >
+            {isPlaying ? <Pause className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current ml-px" />}
+          </button>
+        )}
+
+        {isYt && dur > 0 ? (
+          <div
+            role="slider"
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(dur)}
+            aria-valuenow={Math.round(time)}
+            aria-valuetext={`${formatClock(time)}${describe(now) ? ` · ${describe(now)}` : ""}`}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") onSeek(Math.min(dur, time + 5));
+              if (e.key === "ArrowLeft") onSeek(Math.max(0, time - 5));
+            }}
+            onMouseLeave={() => setHover(null)}
+            onMouseMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+              setHover({ x: ratio, sec: ratio * dur });
+            }}
+            onClick={(e) => {
+              // First tap on a touch screen only reveals the details
+              if (!peek && e.nativeEvent instanceof PointerEvent && e.nativeEvent.pointerType === "touch") {
+                setPeek(true);
+                return;
+              }
+              const r = e.currentTarget.getBoundingClientRect();
+              onSeek(Math.round(((e.clientX - r.left) / r.width) * dur));
+            }}
+            className="relative flex-1 min-w-0 h-full flex items-center cursor-pointer"
+          >
+            <div className="relative w-full h-[3px] group-hover:h-[5px] rounded-full overflow-hidden bg-white/[0.12] transition-[height] duration-150">
+              {segments.map((sg) => (
+                <div
+                  key={sg.key}
+                  className="absolute inset-y-0 opacity-45"
+                  style={{ left: `${(sg.start / dur) * 100}%`, width: `${((sg.end - sg.start) / dur) * 100}%`, backgroundColor: sg.color }}
+                />
+              ))}
+              <div className="absolute inset-y-0 left-0 bg-[#f3efe6]/85" style={{ width: `${progress * 100}%` }} />
+            </div>
+            {hover && at && (
+              <div
+                className="pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md bg-[#1c1a17]/95 ring-1 ring-white/10 px-2 py-1 text-[10.5px] shadow-xl"
+                style={{
+                  left: `${hover.x * 100}%`,
+                  transform: `translateX(${hover.x < 0.15 ? "0" : hover.x > 0.85 ? "-100%" : "-50%"})`,
+                }}
+              >
+                <span className="font-mono tabular-nums text-[#e3c27d]">{formatClock(hover.sec)}</span>
+                {describe(at) && <span className="ml-1.5 text-stone-300">{describe(at)}</span>}
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="flex-1 min-w-0 truncate text-[11px] text-stone-400">{trackLabel}</span>
+        )}
+
         <button
           type="button"
-          onClick={onTogglePlay}
-          aria-label={isPlaying ? "Pause" : "Play"}
-          className="w-7 h-7 shrink-0 rounded-full bg-[#f3efe6] text-[#11100e] flex items-center justify-center cursor-pointer"
+          onClick={onExpand}
+          title="Show the full player"
+          aria-label="Show the full player"
+          className="w-6 h-6 shrink-0 rounded-full text-stone-400 hover:text-stone-100 hover:bg-white/10 flex items-center justify-center opacity-60 group-hover:opacity-100 cursor-pointer"
         >
-          {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+          <ChevronUp className="w-3.5 h-3.5" />
         </button>
-      )}
-      <div className="min-w-0 max-w-[38%] sm:max-w-[240px] flex items-center gap-1.5 text-[12px]">
-        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
-        {label && (
-          <span className="font-serif font-bold shrink-0" style={{ color }}>
-            {label}
-          </span>
-        )}
-        <span className="truncate text-stone-300">{title}</span>
       </div>
-      {isYt && dur > 0 ? (
-        <div
-          role="slider"
-          aria-label="Seek"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(dur)}
-          aria-valuenow={Math.round(time)}
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowRight") onSeek(Math.min(dur, time + 5));
-            if (e.key === "ArrowLeft") onSeek(Math.max(0, time - 5));
-          }}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            onSeek(Math.round(((e.clientX - r.left) / r.width) * dur));
-          }}
-          className="relative flex-1 min-w-0 h-5 flex items-center cursor-pointer group"
-        >
-          <div className="relative w-full h-1 rounded-full overflow-hidden bg-white/[0.07]">
-            {segments.map((sg) => (
-              <div
-                key={sg.key}
-                className="absolute inset-y-0 opacity-35"
-                style={{ left: `${(sg.start / dur) * 100}%`, width: `${((sg.end - sg.start) / dur) * 100}%`, backgroundColor: sg.color }}
-              />
-            ))}
-            <div className="absolute inset-y-0 left-0 bg-[#f3efe6]/80" style={{ width: `${progress * 100}%` }} />
-          </div>
-          <span
-            className="absolute top-1/2 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#f3efe6] opacity-0 group-hover:opacity-100 transition-opacity"
-            style={{ left: `${progress * 100}%` }}
-          />
-        </div>
-      ) : (
-        <div className="flex-1" />
-      )}
-      {isYt && dur > 0 && (
-        <span className="hidden sm:block font-mono text-[11px] text-stone-400 tabular-nums shrink-0">
-          {formatClock(time)} <span className="text-stone-600">/ {formatClock(dur)}</span>
-        </span>
-      )}
-      <IconBtn title="Show the full player" onClick={onExpand}>
-        <ChevronUp className="w-4 h-4" />
-      </IconBtn>
     </div>
   );
 }

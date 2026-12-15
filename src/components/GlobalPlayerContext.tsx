@@ -115,6 +115,16 @@ interface GlobalPlayerContextValue {
    */
   viewerVideoSlot: HTMLElement | null;
   setViewerVideoSlot: (el: HTMLElement | null) => void;
+  /**
+   * A work page's recording list can start one of its recordings by id (with
+   * the full track details it holds). The score viewer uses this to start the
+   * recording that has bar timings when a bar is clicked.
+   */
+  registerRecordingLauncher: (
+    workId: number,
+    launch: ((recordingId: number, startSeconds?: number) => boolean) | null
+  ) => void;
+  launchRecording: (workId: number, recordingId: number, startSeconds?: number) => boolean;
   /** Shrinks the dock to one slim row (while the score viewer is open). */
   dockCompact: boolean;
   setDockCompact: (compact: boolean) => void;
@@ -143,6 +153,19 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const [videoAnchors, setVideoAnchors] = useState<Record<string, HTMLElement>>({});
   const [viewerVideoSlot, setViewerVideoSlot] = useState<HTMLElement | null>(null);
   const [dockCompact, setDockCompact] = useState(false);
+  const launchersRef = useRef(new Map<number, (recordingId: number, startSeconds?: number) => boolean>());
+  const registerRecordingLauncher = useCallback(
+    (workId: number, launch: ((recordingId: number, startSeconds?: number) => boolean) | null) => {
+      if (launch) launchersRef.current.set(workId, launch);
+      else launchersRef.current.delete(workId);
+    },
+    []
+  );
+  const launchRecording = useCallback(
+    (workId: number, recordingId: number, startSeconds?: number) =>
+      launchersRef.current.get(workId)?.(recordingId, startSeconds) ?? false,
+    []
+  );
   const registerVideoAnchor = useCallback((youtubeId: string, el: HTMLElement | null) => {
     setVideoAnchors((prev) => {
       if (el) {
@@ -678,6 +701,8 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
         setViewerVideoSlot,
         dockCompact,
         setDockCompact,
+        registerRecordingLauncher,
+        launchRecording,
         track,
         isPlaying,
         currentTimeSeconds,

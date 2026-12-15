@@ -446,11 +446,45 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     [liveBars, pageOffset, numPages, currentPage, setCurrentPage]
   );
 
+  /**
+   * Nothing of this work is playing: start the recording with the most bar
+   * timings for this movement, right at the clicked bar.
+   */
+  const startSyncedRecording = useCallback(
+    async (index: number, label: string) => {
+      const measures = maps[shownMovement]?.measures ?? [];
+      const { data: recs } = await supabase.from("work_recordings").select("id").eq("work_id", workId);
+      const ids = ((recs ?? []) as { id: number }[]).map((r) => r.id);
+      const { data: rows } = ids.length
+        ? await supabase
+            .from("recording_bar_syncs" as never)
+            .select("*")
+            .in("recording_id", ids)
+            .eq("movement_number", shownMovement)
+        : { data: [] };
+      const best = ((rows ?? []) as unknown as RecordingBarSyncRow[])
+        .filter((r) => Array.isArray(r.points) && r.points.length > 0)
+        .sort((a, b) => b.points.length - a.points.length)[0];
+      if (!best) {
+        toast("No recording of this movement has bar timings yet, so it can't start from a bar.");
+        return;
+      }
+      const tl = buildBarTimeline(measures, best.points, null, best.settings?.skipRepeats ?? []);
+      const t = tl ? timeAtBar(tl, index, 0) : null;
+      // A second or two early, so the bar isn't clipped
+      const start = t === null ? 0 : Math.max(0, t - 1);
+      if (!player.launchRecording(workId, best.recording_id, start)) {
+        toast(`Open the work page's Listen section to play from bar ${label}.`);
+      }
+    },
+    [maps, shownMovement, workId, player, toast]
+  );
+
   const seekToBar = useCallback(
     (index: number) => {
       const label = liveMeasures[index]?.n ?? String(index + 1);
       if (!playingThisWork) {
-        toast(`Play a recording of this work to jump to bar ${label}.`);
+        void startSyncedRecording(index, label);
         return;
       }
       const t = timeline ? timeAtBar(timeline, index, getTime()) : null;
@@ -460,7 +494,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       }
       seekClock(Math.max(0, t), true);
     },
-    [liveMeasures, playingThisWork, timeline, seekClock, toast, getTime]
+    [liveMeasures, playingThisWork, timeline, seekClock, toast, getTime, startSyncedRecording]
   );
 
   // ---- Admin: building the map ----
@@ -1430,7 +1464,6 @@ function PlayheadMark({
 
   return (
     <div
-      data-avoid
       className="opus-bar-mark pointer-events-none absolute"
       style={{
         left: `${box.x0 * 100}%`,
@@ -1642,7 +1675,6 @@ export function BarMapPageOverlay({
         return (
           <div
             key={`b-${index}`}
-            data-avoid={isCursor ? "" : undefined}
             style={style}
             onClick={
               clickable

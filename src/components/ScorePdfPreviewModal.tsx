@@ -445,7 +445,62 @@ export function ScorePdfPreviewModal({
   const [overlayOpacity, setOverlayOpacity] = useState(0.95);
   const [markScale, setMarkScale] = useState(1.0);
   const [showSidebar, setShowSidebar] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  // Real browser full screen (the whole page, so the docked video stays visible)
+  const [isFullscreen, setIsFullscreenState] = useState(false);
+  const pseudoFullscreenRef = useRef(false);
+  useEffect(() => {
+    const d = document as Document & { webkitFullscreenElement?: Element | null };
+    const sync = () => {
+      const real = Boolean(d.fullscreenElement || d.webkitFullscreenElement);
+      if (real) pseudoFullscreenRef.current = false;
+      setIsFullscreenState(real || pseudoFullscreenRef.current);
+    };
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("webkitfullscreenchange", sync);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("webkitfullscreenchange", sync);
+    };
+  }, []);
+  const setIsFullscreen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    const d = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => void;
+    };
+    const root = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    const real = Boolean(d.fullscreenElement || d.webkitFullscreenElement);
+    const on = real || pseudoFullscreenRef.current;
+    const want = typeof next === "function" ? next(on) : next;
+    if (want === on) return;
+    // Where the browser refuses (an embedded view, a strict policy), the viewer
+    // just drops its margins and fills the window instead
+    const fallback = (v: boolean) => {
+      pseudoFullscreenRef.current = v;
+      setIsFullscreenState(v);
+    };
+    if (!want && pseudoFullscreenRef.current) {
+      fallback(false);
+      return;
+    }
+    if (want) {
+      if (root.requestFullscreen) void root.requestFullscreen().catch(() => fallback(true));
+      else root.webkitRequestFullscreen?.();
+      // Some embedded views neither grant nor refuse: give up after a second
+      window.setTimeout(() => {
+        if (!(d.fullscreenElement || d.webkitFullscreenElement)) fallback(true);
+      }, 1000);
+    } else if (d.exitFullscreen) {
+      void d.exitFullscreen().catch(() => {});
+    } else {
+      d.webkitExitFullscreen?.();
+    }
+  }, []);
+  // Leaving the score leaves full screen too
+  useEffect(() => {
+    if (!isOpen) setIsFullscreen(false);
+    return () => setIsFullscreen(false);
+  }, [isOpen, setIsFullscreen]);
   const [showOtherEditions, setShowOtherEditions] = useState(false);
 
   // Phase 20: Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Follower
@@ -4191,8 +4246,8 @@ export function ScorePdfPreviewModal({
       className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center ${
         isFullscreen ? "p-0" : "p-0 sm:p-4 md:p-6"
       }`}
-      // The slim player dock (44 px) sits over the bottom of the window
-      style={{ paddingBottom: globalPlayer.track ? (isFullscreen || isPhone ? 44 : 60) : undefined }}
+      // The hairline player (36 px) sits along the bottom of the window
+      style={{ paddingBottom: globalPlayer.track ? (isFullscreen || isPhone ? 36 : 40) : undefined }}
       onClick={(e) => {
         if (!isFullscreen && e.target === e.currentTarget) {
           onClose();
