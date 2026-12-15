@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  BrushCleaning,
   Hand,
   MousePointer2,
   PenTool,
@@ -114,9 +115,13 @@ interface ScorePdfToolbarProps {
   canSavePage: boolean;
   savingPage: boolean;
   canonicalPage: number;
+  /** Unsaved pages on the layer; more than one are saved together */
+  unsavedPages: number;
   onSavePage: () => void;
   selectedCount: number;
   selectedHasBowings: boolean;
+  /** Opens the finder for printed slurs, fingerings and bowings */
+  onCleanUp: () => void;
   onFlipSelectedBowings: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
@@ -291,9 +296,11 @@ export function ScorePdfToolbar({
   canSavePage,
   savingPage,
   canonicalPage,
+  unsavedPages,
   onSavePage,
   selectedCount,
   selectedHasBowings,
+  onCleanUp,
   onFlipSelectedBowings,
   onDuplicateSelected,
   onDeleteSelected,
@@ -561,6 +568,19 @@ export function ScorePdfToolbar({
               <Square className="w-3.5 h-3.5" />
               <span className="hidden @min-[940px]:inline">Mask</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpenPopover(null);
+                onCleanUp();
+              }}
+              title="Clean up: find the printed slurs, fingerings and bowings and take them off"
+              className={toolClass(false, "rounded-md")}
+            >
+              <BrushCleaning className="w-3.5 h-3.5" />
+              <span className="hidden @min-[940px]:inline">Clean up</span>
+            </button>
           </div>
         </div>
 
@@ -725,7 +745,7 @@ export function ScorePdfToolbar({
               className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer ${FOCUS_RING}`}
             >
               {savingPage ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-              Save p.{canonicalPage}
+              {unsavedPages > 1 ? `Save ${unsavedPages} pages` : `Save p.${canonicalPage}`}
             </button>
           )}
 
