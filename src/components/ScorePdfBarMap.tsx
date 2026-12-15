@@ -11,7 +11,21 @@
  * recording down, drag bar edges on a timing strip); everyone else sees the result.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, ListMusic, Loader2, Minus, Pause, Play, Plus, Redo2, Undo2, X } from "lucide-react";
+import {
+  AudioLines,
+  ChevronDown,
+  ListMusic,
+  Loader2,
+  Minus,
+  Pause,
+  PenLine,
+  Play,
+  Plus,
+  Redo2,
+  Timer,
+  Undo2,
+  X,
+} from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
@@ -289,8 +303,20 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   // ---- The movement in view: the playing chapter when following, else the picker ----
   const playingMovement =
     playingThisWork && player.activeChapter ? player.activeChapter.movementNumber : null;
-  const shownMovement =
-    !editing && !sync && playingMovement !== null && maps[playingMovement] ? playingMovement : movement;
+  // A movement picked by hand while another one plays holds until the music
+  // moves on to the next movement
+  const [manualPick, setManualPick] = useState<{ movement: number; whilePlaying: number } | null>(null);
+  const followPlaying =
+    !editing && !sync && playingMovement !== null && Boolean(maps[playingMovement]) &&
+    !(manualPick && manualPick.whilePlaying === playingMovement);
+  const shownMovement = followPlaying && playingMovement !== null ? playingMovement : movement;
+  const pickMovement = useCallback(
+    (n: number) => {
+      setMovement(n);
+      setManualPick(playingMovement !== null ? { movement: n, whilePlaying: playingMovement } : null);
+    },
+    [playingMovement]
+  );
 
   const savedMap = maps[shownMovement] ?? null;
   const liveMeasures = useMemo(
@@ -1335,7 +1361,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     highlight,
     setHighlight,
     movement,
-    setMovement,
+    setMovement: pickMovement,
     shownMovement,
     maps,
     hasMap: Boolean(savedMap && savedMap.bars.length),
@@ -2099,25 +2125,6 @@ function HighlightSettingsPanel({
   return (
     <div className="space-y-2.5">
       <HighlightPreview settings={settings} />
-      <div className="grid grid-cols-5 gap-1" role="radiogroup" aria-label="Highlight style">
-        {STYLE_OPTIONS.map((o) => (
-          <button
-            key={o.id}
-            type="button"
-            role="radio"
-            aria-checked={settings.style === o.id}
-            onClick={() => onChange({ style: o.id })}
-            className={`flex flex-col items-center gap-0.5 rounded-md border px-0.5 py-1 text-[9.5px] leading-tight transition cursor-pointer ${
-              settings.style === o.id
-                ? "border-[#d4af6a]/80 bg-[#d4af6a]/10 text-[#e3c27d]"
-                : "border-stone-800 text-stone-400 hover:border-stone-600 hover:text-stone-200"
-            }`}
-          >
-            <StyleGlyph id={o.id} />
-            {o.label}
-          </button>
-        ))}
-      </div>
       <div className="flex items-center justify-between gap-2 text-[11px] text-stone-400">
         <span>Colour</span>
         <Segmented
@@ -2296,19 +2303,53 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
       </div>
 
       {s.panelOpen && (
-        <div className="absolute right-0 top-full z-50 mt-1.5 max-h-[min(74vh,680px)] w-[22rem] max-sm:fixed max-sm:inset-x-2 max-sm:top-12 max-sm:w-auto overflow-y-auto rounded-xl border border-stone-700/90 bg-stone-950 p-3 text-left shadow-2xl">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#d4af6a]">Bar map</span>
+        <div className="absolute right-0 top-full z-50 mt-1.5 max-h-[min(74vh,680px)] w-[21rem] max-sm:fixed max-sm:inset-x-2 max-sm:top-12 max-sm:w-auto overflow-y-auto rounded-xl border border-stone-700/90 bg-stone-950 text-left shadow-2xl">
+          {/* Movement tabs + close */}
+          <div className="flex items-center gap-1 border-b border-stone-800/80 px-2 pt-2">
+            <div
+              role="tablist"
+              aria-label="Movement"
+              className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto [scrollbar-width:none]"
+            >
+              {options.map((o) => {
+                const current = (s.editing ? (draft?.movement ?? s.movement) : s.shownMovement) === o.number;
+                const locked = s.editing || Boolean(s.sync);
+                return (
+                  <button
+                    key={o.number}
+                    type="button"
+                    role="tab"
+                    aria-selected={current}
+                    disabled={locked && !current}
+                    title={movementTitle(o.label)}
+                    onClick={() => s.setMovement(o.number)}
+                    className={`relative shrink-0 rounded-t-md px-2.5 pb-2 pt-1 font-serif text-[13px] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 ${
+                      current ? "text-[#f3efe6]" : "text-stone-500 hover:text-stone-200"
+                    }`}
+                  >
+                    {toRoman(o.number)}
+                    {s.maps[o.number] && (
+                      <span
+                        aria-label="mapped"
+                        className={`absolute right-1 top-1 h-1 w-1 rounded-full ${current ? "bg-[#d4af6a]" : "bg-stone-500"}`}
+                      />
+                    )}
+                    {current && <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-[#d4af6a]" />}
+                  </button>
+                );
+              })}
+            </div>
             <button
               type="button"
               onClick={() => s.setPanelOpen(false)}
-              className="rounded p-0.5 text-stone-500 hover:text-stone-200 cursor-pointer"
-              aria-label="Close"
+              className="mb-1.5 rounded-md p-1 text-stone-500 hover:bg-white/5 hover:text-stone-200 cursor-pointer"
+              aria-label="Close bar map"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
+          <div className="p-3">
           {s.unavailable && (
             <p className="mb-2 rounded-md border border-amber-700/50 bg-amber-950/30 px-2 py-1.5 text-[11px] leading-relaxed text-amber-200/90">
               {s.unavailable} You can map bars, but saving will fail until the tables exist.
@@ -2320,69 +2361,67 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
             </p>
           ) : (
             <>
-              <label className="mb-2 flex items-center justify-between gap-2 text-[11.5px] text-stone-300">
-                <span>Movement</span>
-                <select
-                  value={s.editing ? (draft?.movement ?? s.movement) : s.shownMovement}
-                  disabled={s.editing || Boolean(s.sync)}
-                  onChange={(e) => s.setMovement(Number(e.target.value))}
-                  className="max-w-[200px] rounded-md border border-stone-700 bg-stone-900 px-1.5 py-1 text-[11.5px] text-stone-200"
-                >
-                  {options.map((o) => (
-                    <option key={o.number} value={o.number}>
-                      {o.label}
-                      {s.maps[o.number] ? " ✓" : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
               {!s.editing && (
-                <p className="text-[11.5px] leading-relaxed text-stone-400">
+                <div>
+                  <h3 className="font-serif text-[15px] leading-snug text-[#f3efe6]">
+                    {movementTitle(
+                      options.find((o) => o.number === s.shownMovement)?.label ?? `Movement ${s.shownMovement}`
+                    )}
+                  </h3>
                   {s.hasMap ? (
-                    <>
-                      {placed} of {total} bars placed
-                      {s.repeats.length ? ` · ${s.repeats.length} repeat${s.repeats.length > 1 ? "s" : ""}` : ""}.{" "}
-                      {!s.playingThisWork
-                        ? "Play a recording of this work to follow along."
-                        : s.synced
-                          ? "Following bar timings tapped for this recording."
-                          : "Following an estimate from the movement's length. Sync it to the recording for bar accuracy."}
-                    </>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-stone-400">
+                      <span className="font-mono tabular-nums">
+                        {placed === total ? total : `${placed}/${total}`} bars
+                        {s.repeats.length ? ` · ${s.repeats.length} repeat${s.repeats.length > 1 ? "s" : ""}` : ""}
+                      </span>
+                      <SyncStatus state={s} />
+                    </div>
                   ) : (
-                    "This movement isn't mapped on this edition yet."
+                    <p className="mt-1 text-[11px] text-stone-500">Not mapped on this edition yet.</p>
                   )}
-                </p>
+                </div>
               )}
 
               {s.hasMap && !s.editing && (
-                <div className="mt-3 rounded-lg border border-stone-800">
-                  <button
-                    type="button"
-                    onClick={() => setShowLook((v) => !v)}
-                    aria-expanded={showLook}
-                    className="flex w-full items-center justify-between px-2.5 py-2 text-[11px] font-medium text-stone-300 hover:text-stone-100 cursor-pointer"
-                  >
-                    Highlight while playing
-                    <span className="text-[10px] font-normal text-stone-500">
-                      {STYLE_OPTIONS.find((o) => o.id === s.highlight.style)?.label} · {showLook ? "Hide" : "Adjust"}
-                    </span>
-                  </button>
+                <section className="mt-3.5" aria-labelledby="bar-map-look">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <h4 id="bar-map-look" className="text-[10px] font-medium uppercase tracking-[0.12em] text-stone-500">
+                      Highlight
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setShowLook((v) => !v)}
+                      aria-expanded={showLook}
+                      className="inline-flex items-center gap-0.5 text-[10.5px] text-stone-500 hover:text-stone-200 cursor-pointer"
+                    >
+                      {showLook ? "Less" : "Fine-tune"}
+                      <ChevronDown
+                        className={`w-3 h-3 transition-transform motion-reduce:transition-none ${showLook ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </div>
+                  <StylePicker settings={s.highlight} onChange={s.setHighlight} />
                   {showLook && (
-                    <div className="border-t border-stone-800 p-2.5">
+                    <div className="mt-2.5">
                       <HighlightSettingsPanel settings={s.highlight} onChange={s.setHighlight} />
                     </div>
                   )}
-                </div>
+                </section>
               )}
 
               {s.isAdmin && !s.editing && !s.sync && (
-                <div className="mt-3 space-y-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    <PanelButton onClick={s.beginEdit}>{s.hasMap ? "Edit bars" : "Map bars"}</PanelButton>
+                <section className="mt-3.5 border-t border-stone-800/80 pt-3" aria-labelledby="bar-map-admin">
+                  <h4 id="bar-map-admin" className="mb-2 text-[10px] font-medium uppercase tracking-[0.12em] text-stone-500">
+                    Admin
+                  </h4>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <PanelButton onClick={s.beginEdit}>
+                      <PenLine className="w-3 h-3" aria-hidden />
+                      {s.hasMap ? "Edit bars" : "Map bars"}
+                    </PanelButton>
+                    {s.hasMap && <SyncStart state={s} />}
                   </div>
-                  {s.hasMap && <SyncStart state={s} />}
-                </div>
+                </section>
               )}
 
               {s.sync && (
@@ -2530,8 +2569,68 @@ export function BarMapControl({ state }: { state: ScorePdfBarMapState }) {
               )}
             </>
           )}
+          </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function movementTitle(label: string) {
+  return label.replace(/^\s*\d+[.)]\s*/, "");
+}
+
+function toRoman(n: number) {
+  if (n < 1 || n > 39) return String(n);
+  const tens = ["", "X", "XX", "XXX"][Math.floor(n / 10)];
+  const ones = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][n % 10];
+  return tens + ones;
+}
+
+function SyncStatus({ state: s }: { state: ScorePdfBarMapState }) {
+  const [dot, text, hint] = !s.playingThisWork
+    ? ["bg-stone-600", "Not playing", "Click a bar to start the recording there."]
+    : s.synced
+      ? ["bg-emerald-400", "Synced to this recording", "Bar timings were tapped for this recording."]
+      : [
+          "bg-amber-400",
+          "Estimated timing",
+          "Spread over the movement's length; sync the recording for bar accuracy.",
+        ];
+  return (
+    <span className="inline-flex items-center gap-1.5" title={hint}>
+      <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden />
+      {text}
+    </span>
+  );
+}
+
+function StylePicker({
+  settings,
+  onChange,
+}: {
+  settings: HighlightSettings;
+  onChange: (patch: Partial<HighlightSettings>) => void;
+}) {
+  return (
+    <div className="grid grid-cols-5 gap-1" role="radiogroup" aria-label="Highlight style">
+      {STYLE_OPTIONS.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          role="radio"
+          aria-checked={settings.style === o.id}
+          onClick={() => onChange({ style: o.id })}
+          className={`flex flex-col items-center gap-0.5 rounded-md border px-0.5 py-1.5 text-[9.5px] leading-tight transition-colors cursor-pointer ${
+            settings.style === o.id
+              ? "border-[#d4af6a]/70 bg-[#d4af6a]/10 text-[#e3c27d]"
+              : "border-stone-800 text-stone-400 hover:border-stone-600 hover:text-stone-200"
+          }`}
+        >
+          <StyleGlyph id={o.id} />
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -2545,7 +2644,8 @@ function SyncStart({ state }: { state: ScorePdfBarMapState }) {
   const fallback = s.measures[s.firstBarOnPage]?.n ?? "1";
   return (
     <form
-      className="flex flex-wrap items-center gap-1.5 text-[11px] text-stone-400"
+      aria-label="Sync bar timings to the recording"
+      className="inline-flex h-[26px] items-stretch rounded-md border border-stone-700 bg-stone-900 text-[11px] focus-within:border-[#d4af6a]/60"
       onSubmit={(e) => {
         e.preventDefault();
         if (label.trim() && index < 0) return;
@@ -2555,26 +2655,31 @@ function SyncStart({ state }: { state: ScorePdfBarMapState }) {
       <button
         type="submit"
         disabled={!s.hasRecording || (Boolean(label.trim()) && index < 0)}
-        title={s.hasRecording ? undefined : "Play one of this work's recordings first"}
-        className="inline-flex items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+        title={s.hasRecording ? "Tap along with the recording to time each bar" : "Play one of this work's recordings first"}
+        className="inline-flex items-center gap-1 rounded-l-md px-2.5 text-stone-200 hover:text-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
       >
-        Sync to recording
+        <Timer className="w-3 h-3" aria-hidden />
+        Sync timings
       </button>
-      <span>from bar</span>
-      <input
-        value={label}
-        onChange={(e) => setLabel(e.target.value)}
-        placeholder={fallback}
-        inputMode="numeric"
-        aria-label="Bar to start syncing from"
-        className="w-12 rounded-md border border-stone-700 bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-stone-200 placeholder:text-stone-500"
-      />
+      <label className="flex items-center gap-1 border-l border-stone-700/80 pl-2 pr-1 text-stone-500">
+        bar
+        <input
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          placeholder={fallback}
+          inputMode="numeric"
+          aria-label="Bar to start syncing from"
+          className={`w-9 bg-transparent font-mono text-[11px] text-stone-200 placeholder:text-stone-500 outline-none ${
+            label.trim() && index < 0 ? "text-red-300" : ""
+          }`}
+        />
+      </label>
       {passes > 1 && (
         <select
           value={pass}
           onChange={(e) => setPass(Number(e.target.value))}
           aria-label="Which time through"
-          className="rounded-md border border-stone-700 bg-stone-900 px-1 py-0.5 text-[11px] text-stone-200"
+          className="border-l border-stone-700/80 bg-transparent px-1 text-[11px] text-stone-200 outline-none"
         >
           {Array.from({ length: passes }, (_, i) => (
             <option key={i} value={i + 1}>
@@ -3286,7 +3391,7 @@ function PanelButton({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className="inline-flex items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 py-1 text-[11px] text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+      className="inline-flex h-[26px] items-center gap-1 rounded-md border border-stone-700 bg-stone-900 px-2.5 text-[11px] text-stone-200 hover:border-[#d4af6a]/70 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
     >
       {children}
     </button>
