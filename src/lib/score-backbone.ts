@@ -46,6 +46,7 @@ export type OverlayMarkType =
   | "cut"
   | "cut_box"
   | "whiteout"
+  | "pencil"
   | "rehearsal"
   | "text"
   | "comment"
@@ -80,12 +81,14 @@ export interface OverlayMark {
   anchorY?: number;
   anchorY2?: number;
   anchorOffset?: number;
-  /** Whiteout only: outline of the covered ink as SVG path data, in thousandths of the box (omitted = whole box) */
+  /** Whiteout: outline of the covered ink; pencil: outline of the handwriting. SVG path data, in thousandths of the box (whiteout without it = whole box) */
   mask?: string;
   /** Whiteout only: staff-line pieces drawn back over the mask, their thickness (of page width) and colour */
   lines?: string;
   lineWidth?: number;
   lineColor?: string;
+  /** Pencil only: day the paper part was photographed, YYYY-MM-DD */
+  takenOn?: string;
   /** Optional Opus Archive music_terms slug for interactive definitions */
   termSlug?: string;
 }
