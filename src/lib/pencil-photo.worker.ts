@@ -7,6 +7,7 @@ import {
   preparePhoto,
   type PageFeatures,
   type PencilMark,
+  type PencilTrace,
   type PreparedPhoto,
 } from "./pencil-photo";
 
@@ -29,7 +30,7 @@ export interface PencilReplies {
   knows: boolean;
   /** Corner matches that agree */
   match: number;
-  extract: { marks: PencilMark[]; flat: Pixels; error: number } | null;
+  extract: { marks: PencilMark[]; trace: PencilTrace; flat: Pixels; error: number } | null;
 }
 
 export type PencilResponse = { id: number; result?: PencilReplies[keyof PencilReplies]; error?: string };
@@ -63,7 +64,7 @@ function handle(req: PencilRequest): { result: PencilReplies[keyof PencilReplies
       const H = placed.get(req.page);
       if (!photo || !H) return { result: null };
       const out = extractPencil(photo, pageInk(req.image.data, req.image.w, req.image.h), H);
-      return { result: out, transfer: out ? [out.flat.data.buffer] : [] };
+      return { result: out, transfer: out ? [out.flat.data.buffer, out.trace.data.buffer] : [] };
     }
   }
 }

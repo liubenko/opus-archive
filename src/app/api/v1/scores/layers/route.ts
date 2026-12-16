@@ -6,6 +6,7 @@ import {
   createUserScopedSupabase,
   parsePagination,
 } from "@/lib/api";
+import { countMarks } from "@/lib/score-backbone";
 import type { Json } from "@/types/database";
 
 export const dynamic = "force-dynamic";
@@ -177,7 +178,7 @@ export async function POST(request: Request) {
     if (!Number.isInteger(pageNum) || pageNum < 1) continue;
     const marks = Array.isArray(obj.marks) ? obj.marks : [];
     const strokes = Array.isArray(obj.strokes) ? obj.strokes : [];
-    const cnt = marks.length + strokes.length;
+    const cnt = countMarks(marks) + strokes.length;
     totalMarks += cnt;
     parsedPages.push({
       page_number: pageNum,
@@ -216,6 +217,7 @@ export async function POST(request: Request) {
       ensemble_id: ensembleId,
       is_locked: Boolean(body.is_locked),
       coordinate_space: coordinateSpace,
+      ...(typeof body.color === "string" && /^#[0-9a-f]{6}$/i.test(body.color) ? { color: body.color } : {}),
       page_count_annotated: parsedPages.length,
       mark_count: totalMarks,
     })

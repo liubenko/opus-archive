@@ -53,6 +53,33 @@ export type OverlayMarkType =
   | "line"
   | "arrow";
 
+/** Marks that are on the page; what a photo layer keeps for its history doesn't count */
+export const countMarks = (marks: unknown[]): number =>
+  marks.filter((m) => {
+    const o = m as Partial<OverlayMark> | null;
+    return !o?.erasedOn && !o?.leftOut;
+  }).length;
+
+/** A bow sign (its centre) or a slur (both ends and its curve), as read from handwriting */
+export interface PrintedSign {
+  type: "down_bow" | "up_bow" | "slur";
+  x: number;
+  y: number;
+  x2?: number;
+  y2?: number;
+  curveHeight?: number;
+}
+
+/** The handwriting a printed sign was made from: its box, outline and colour */
+export interface WrittenInk {
+  x: number;
+  y: number;
+  x2: number;
+  y2: number;
+  mask: string;
+  color?: string;
+}
+
 /**
  * Structured musical marking in normalized 0..1 page coordinates.
  */
@@ -87,8 +114,18 @@ export interface OverlayMark {
   lines?: string;
   lineWidth?: number;
   lineColor?: string;
-  /** Pencil only: day the paper part was photographed, YYYY-MM-DD */
+  /** From a photo of the paper part: when that photo was taken (ISO time; older marks have YYYY-MM-DD) */
   takenOn?: string;
+  /** Kept for the history only, not part of the page any more: the photo in which it was gone (always `pencil`) */
+  erasedOn?: string;
+  /** The reader said this is not a marking (a stamp, a crease), so later photos leave it out too (always `pencil`) */
+  leftOut?: boolean;
+  /** Pencil that was recognised as a sign, so it can be shown as a printed one */
+  printed?: PrintedSign;
+  /** Erased pencil that was shown as its printed sign */
+  wasPrinted?: boolean;
+  /** Printed sign that stands for handwriting: the handwriting itself, kept but not drawn */
+  written?: WrittenInk;
   /** Optional Opus Archive music_terms slug for interactive definitions */
   termSlug?: string;
 }
