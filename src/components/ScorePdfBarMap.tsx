@@ -33,6 +33,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { partLabel } from "@/lib/score-parts";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
@@ -547,7 +548,27 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setEditing(true);
     setSelected(null);
     setError(null);
-  }, [maps, movement]);
+    if (saved) return;
+    // Another part of this work has the movement mapped: its bars have the same numbers and repeats
+    void (async () => {
+      const { data } = await supabase
+        .from("score_file_bar_maps" as never)
+        .select("measures, musicxml_source, score_files!inner(work_id, part_name, imslp_filename)")
+        .eq("score_files.work_id", workId)
+        .eq("movement_number", movement)
+        .limit(1);
+      const row = (data ?? [])[0] as unknown as
+        | { measures: BarMeasure[]; musicxml_source: string | null; score_files: { part_name: string | null; imslp_filename: string | null } }
+        | undefined;
+      if (!row?.measures?.length) return;
+      setDraft((d) =>
+        d && d.movement === movement && d.measures.length === 0
+          ? { ...d, measures: row.measures.map((m) => ({ ...m })), source: row.musicxml_source }
+          : d
+      );
+      toast(`Using the bar list of ${partLabel(row.score_files)}: ${row.measures.length} bars. Find bars places them on this part.`);
+    })();
+  }, [maps, movement, workId, toast]);
 
   const cancelEdit = useCallback(() => {
     setEditing(false);
@@ -1591,9 +1612,12 @@ function PlayheadMark({
 export function BarMapPageOverlay({
   state,
   canonicalPage,
+  pick,
 }: {
   state: ScorePdfBarMapState;
   canonicalPage: number;
+  /** Comparing parts: a click chooses the bar, and the bars on show are tinted */
+  pick?: { onPick: (bar: number) => void; from: number; to: number } | null;
 }) {
   const { editing, draft, bars, measures, active, followBars, sync, cursorStep, timeline, getTime } = state;
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -1614,7 +1638,8 @@ export function BarMapPageOverlay({
     setMergePreview(v);
   };
 
-  const interactive = editing || followBars || Boolean(sync);
+  const picking = pick && !editing && !sync ? pick : null;
+  const interactive = editing || followBars || Boolean(sync) || Boolean(picking);
 
   // In edit mode show every candidate; otherwise only the movement's bars
   const shown = useMemo(() => {
@@ -1765,7 +1790,8 @@ export function BarMapPageOverlay({
         }
         const label = bar !== null ? (measures[bar]?.n ?? String(bar + 1)) : null;
         const isCursor = Boolean(sync) && bar !== null && cursorStep?.i === bar;
-        const clickable = (followBars || Boolean(sync)) && bar !== null;
+        const clickable = (followBars || Boolean(sync) || Boolean(picking)) && bar !== null;
+        const compared = Boolean(picking && bar !== null && bar >= picking.from && bar <= picking.to);
         return (
           <div
             key={`b-${index}`}
@@ -1774,6 +1800,10 @@ export function BarMapPageOverlay({
               clickable
                 ? (e) => {
                     e.stopPropagation();
+                    if (picking) {
+                      picking.onPick(bar as number);
+                      return;
+                    }
                     if (sync && timeline) {
                       const now = getTime();
                       let best = -1;
@@ -1792,12 +1822,14 @@ export function BarMapPageOverlay({
               clickable && label
                 ? sync
                   ? `Re-tap from bar ${label}`
-                  : `Play from bar ${label}`
+                  : picking
+                    ? `Compare bar ${label}`
+                    : `Play from bar ${label}`
                 : undefined
             }
             className={`absolute rounded-[3px] ${
               clickable ? "cursor-pointer hover:bg-[#d4af6a]/[0.07]" : ""
-            } ${isCursor ? "outline-1 outline-dashed outline-[#d4af6a]/70 outline-offset-0" : ""}`}
+            } ${compared ? "bg-[#d4af6a]/15" : ""} ${isCursor ? "outline-1 outline-dashed outline-[#d4af6a]/70 outline-offset-0" : ""}`}
           />
         );
       })}

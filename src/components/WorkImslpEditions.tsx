@@ -393,6 +393,17 @@ export function WorkImslpEditions({
     [workId, newScoreFileId]
   );
 
+  // A sign-in lasts about an hour before it is renewed: an old token can't save anything. This also
+  // picks up signing in from another tab.
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserId(session?.user?.id ?? null);
+      setAccessToken(session?.access_token ?? null);
+      setIsAdmin(session?.user?.app_metadata?.role === "admin");
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     refreshVault();
@@ -439,6 +450,15 @@ export function WorkImslpEditions({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workId, imslpUrl]);
+
+  // Signed in or out since the lists were read: private layers come and go with it
+  const listedForRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (loading) return;
+    if (listedForRef.current !== undefined && listedForRef.current !== userId) void refreshBackboneData(accessToken);
+    listedForRef.current = userId;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, userId]);
 
   // ---- Correlate ScoreFiles, Shared Layers & Local Vault Entries ----
   const registeredByFilename = useMemo(() => {

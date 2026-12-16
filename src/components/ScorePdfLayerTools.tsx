@@ -121,10 +121,12 @@ export function ChangeCount({ added, erased }: { added: number; erased: number }
 }
 
 export function PhotoHistory({
+  label = "Photos",
   versions,
   open,
   onOpen,
 }: {
+  label?: string | null;
   /** Newest first */
   versions: PhotoVersion[];
   /** Stamp of the version on the page */
@@ -133,7 +135,7 @@ export function PhotoHistory({
 }) {
   return (
     <div>
-      <div className="text-[11px] text-stone-400">Photos</div>
+      {label && <div className="text-[11px] text-stone-400">{label}</div>}
       <ul className="-mx-1.5 mt-0.5 max-h-40 overflow-y-auto">
         {versions.map((v) => (
           <li key={v.stamp}>
