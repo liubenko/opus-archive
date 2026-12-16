@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Image as ImageIcon, Loader2, X } from "lucide-react";
+import { Camera, Check, Image as ImageIcon, Loader2, X } from "lucide-react";
 import { placeMaskPath } from "@/components/ScorePdfCleanup";
 import { ADDED, ChangeCount, ERASED, InkPicker, shortDate } from "@/components/ScorePdfLayerTools";
 import {
@@ -69,6 +69,7 @@ export interface PageFit {
 }
 
 const NO_MARKS: OverlayMark[] = [];
+const NOTHING: ReadonlyMap<number, OverlayMark[]> = new Map();
 
 async function photoPixels(file: File) {
   let bitmap: ImageBitmap;
@@ -179,6 +180,10 @@ export function usePencilPhoto({
   const [showPhoto, setShowPhoto] = useState(false);
   const [picked, setTarget] = useState<PencilTarget | null>(null);
   const [printChoice, setPrint] = useState<boolean | null>(null);
+  /** The pages as they were before this photo was saved on them: what it is compared with, and what undo puts back */
+  const [before, setBefore] = useState<ReadonlyMap<number, OverlayMark[]>>(NOTHING);
+  /** The layer these marks are saved on */
+  const [savedTo, setSavedTo] = useState<number | null>(null);
   const workerRef = useRef<PencilWorker | null>(null);
   const runRef = useRef(0);
   const reviews = useRef(new Map<number, { fresh: OverlayMark[]; taken: string; saved: OverlayMark[]; review: PhotoReview }>());
@@ -198,6 +203,8 @@ export function usePencilPhoto({
     setShowPhoto(false);
     setTarget(null);
     setPrint(null);
+    setBefore(NOTHING);
+    setSavedTo(null);
     reviews.current.clear();
   }, [stop]);
   // Another score: nothing here belongs to it
@@ -367,7 +374,7 @@ export function usePencilPhoto({
   const dateToday = () => change(() => ({ taken: new Date().toISOString() }));
 
   const target = picked ?? defaultTarget;
-  const savedOn = (page: number) => (pages.length ? savedMarks(target, page) : NO_MARKS);
+  const savedOn = (page: number) => before.get(page) ?? (pages.length ? savedMarks(target, page) : NO_MARKS);
   const reviewOf = (page: number): PhotoReview => {
     const { fresh, trace, aspect, taken } = sheets[page];
     const now = savedOn(page);
@@ -389,6 +396,10 @@ export function usePencilPhoto({
   // A layer that already shows printed signs goes on doing so
   const print = printChoice ?? pages.some((p) => savedOn(p).some((m) => m.written));
   const choicesOf = (page: number): ReviewChoices => ({ flipped: sheets[page].flipped, signs: sheets[page].signs, print });
+
+  /** A new object whenever there is something new to save */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const version = useMemo(() => ({}), [sheets, print]);
 
   const all = pages.map((page) => {
     const review = reviewOf(page);
@@ -436,8 +447,28 @@ export function usePencilPhoto({
     older: all.filter((a) => a.review.older).map((a) => a.page),
     /** Pages with an earlier photo to compare with */
     compared: all.filter((a) => a.review.since).length,
-    /** The pages to store, by open PDF page */
-    compose: () => new Map(all.map((a) => [a.page, composePage(savedOn(a.page), a.review, a.choices, a.aspect)])),
+    /** The pages to store, by open PDF page. One dated before its last saved photo waits for a decision. */
+    compose: () =>
+      new Map(
+        all.filter((a) => !a.review.older).map((a) => [a.page, composePage(savedOn(a.page), a.review, a.choices, a.aspect)])
+      ),
+    version,
+    savedTo,
+    /** Call with what was just stored: later corrections are still compared with the pages from before */
+    markSaved: (layerId: number, stored: Iterable<number>) => {
+      const old = new Map(before);
+      for (const p of stored) if (!old.has(p)) old.set(p, savedOn(p));
+      setBefore(old);
+      setTarget(layerId);
+      setSavedTo(layerId);
+    },
+    before,
+    /** After the saved marks were taken off their layer again */
+    forget: (next: PencilTarget | null = null) => {
+      setBefore(NOTHING);
+      setSavedTo(null);
+      setTarget(next);
+    },
     stop,
     close,
   };
@@ -697,34 +728,48 @@ export function PencilBar({
   state,
   layers,
   defaultTitle,
+  signedOut,
   cannotSave,
   note,
   saving,
+  failed,
   ink,
   onInk,
-  onSave,
+  onKeepForNow,
+  onRetry,
+  onMove,
+  onUndo,
+  onDone,
   onAddPhotos,
 }: {
   state: PencilPhotoState;
   /** The reader's own layers for this part */
   layers: { id: number; title: string }[];
   defaultTitle: string;
+  signedOut: boolean;
   /** Why this can't be stored on a layer (signed out, unknown edition), if it can't */
   cannotSave: string | null;
   /** Something else saving will do */
   note: string | null;
   saving: boolean;
+  /** Why the last save didn't work */
+  failed: string | null;
   /** The colour of the chosen layer; null = as written */
   ink: string | null;
   onInk: (color: string | null) => void;
-  onSave: (title: string) => void;
+  onKeepForNow: () => void;
+  onRetry: () => void;
+  /** Keep the marks on another layer */
+  onMove: (target: PencilTarget) => void;
+  onUndo: () => void;
+  onDone: () => void;
   onAddPhotos: () => void;
 }) {
-  const [title, setTitle] = useState(defaultTitle);
   const [inks, setInks] = useState(false);
-  const { sheet, here, busy, pages, currentPage, kept, target, print, signs, older } = state;
+  const { sheet, here, busy, pages, currentPage, kept, target, print, signs, older, savedTo } = state;
   const review = here?.review;
   const compared = Boolean(review?.since);
+  const layerName = layers.find((l) => l.id === savedTo)?.title ?? defaultTitle;
 
   return (
     <div
@@ -780,40 +825,23 @@ export function PencilBar({
               <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
 
               {cannotSave ? (
-                <button
-                  type="button"
-                  disabled={kept === 0 || older.length > 0}
-                  onClick={() => onSave(title)}
-                  className={`h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
-                >
-                  Keep for now
-                </button>
+                <>
+                  {signedOut && (
+                    <a
+                      href="/studio"
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex items-center h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] ${FOCUS}`}
+                    >
+                      Sign in to save
+                    </a>
+                  )}
+                  <button type="button" disabled={kept === 0 || older.length > 0} onClick={onKeepForNow} className={QUIET}>
+                    Keep until I close
+                  </button>
+                </>
               ) : (
                 <>
-                  {layers.length > 0 && (
-                    <select
-                      aria-label="Save to"
-                      value={String(target)}
-                      onChange={(e) => state.setTarget(e.target.value === "new" ? "new" : Number(e.target.value))}
-                      className={`h-8 sm:h-7 max-w-36 sm:max-w-44 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
-                    >
-                      <option value="new">New layer</option>
-                      {layers.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.title}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {target === "new" && (
-                    <input
-                      aria-label="Layer name"
-                      value={title}
-                      maxLength={140}
-                      onChange={(e) => setTitle(e.target.value)}
-                      className={`h-8 sm:h-7 w-52 min-w-0 rounded-md border border-stone-700 bg-stone-900 px-2 text-stone-100 ${FOCUS}`}
-                    />
-                  )}
                   <button
                     type="button"
                     aria-expanded={inks}
@@ -828,21 +856,27 @@ export function PencilBar({
                     />
                     Colour
                   </button>
-                  <button
-                    type="button"
-                    disabled={saving || (kept === 0 && state.erased === 0) || older.length > 0 || (target === "new" && !title.trim())}
-                    onClick={() => onSave(title.trim())}
-                    className={`inline-flex items-center gap-1.5 h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
-                  >
-                    {saving && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
-                    Save
-                  </button>
+                  {savedTo !== null && (
+                    <button type="button" disabled={saving} onClick={onUndo} className={QUIET}>
+                      Undo
+                    </button>
+                  )}
+                  {savedTo !== null && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={onDone}
+                      className={`h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-60 cursor-pointer disabled:cursor-default ${FOCUS}`}
+                    >
+                      Done
+                    </button>
+                  )}
                 </>
               )}
             </>
           )}
         </div>
-        {!busy && (
+        {!busy && savedTo === null && !saving && (
           <button
             type="button"
             onClick={state.close}
@@ -854,6 +888,48 @@ export function PencilBar({
           </button>
         )}
       </div>
+      {!busy && !cannotSave && (failed || saving || savedTo !== null) && (
+        <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+          {failed ? (
+            <>
+              <span className="text-amber-200">Not saved: {failed}</span>
+              <button type="button" onClick={onRetry} className={QUIET}>
+                Try again
+              </button>
+            </>
+          ) : saving ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[#d4af6a]" aria-hidden />
+              Saving…
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden />
+              Saved{review ? `, ${shortDate(review.stamp)}` : ""}
+            </span>
+          )}
+          {!failed && savedTo !== null && (
+            <label className="inline-flex min-w-0 items-center gap-1.5 text-stone-400">
+              in
+              <select
+                aria-label="Layer it is saved in"
+                value={String(target)}
+                disabled={saving}
+                onChange={(e) => onMove(e.target.value === "new" ? "new" : Number(e.target.value))}
+                className={`h-8 sm:h-7 max-w-48 sm:max-w-64 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
+              >
+                {!layers.some((l) => l.id === savedTo) && <option value={savedTo}>{layerName}</option>}
+                {layers.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.title}
+                  </option>
+                ))}
+                <option value="new">A new layer</option>
+              </select>
+            </label>
+          )}
+        </div>
+      )}
       {!busy && inks && !cannotSave && (
         <div className="pt-1.5">
           <InkPicker value={ink} onChange={onInk} label="Colour of this layer" />
@@ -900,6 +976,7 @@ export function PencilBar({
                   .filter(Boolean)
                   .join(" ")}
           {cannotSave || note ? ` ${cannotSave ?? note}` : ""}
+          {savedTo !== null && " Corrections save themselves."}
         </p>
       )}
     </div>
