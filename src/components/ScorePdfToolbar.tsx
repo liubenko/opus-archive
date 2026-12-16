@@ -1,37 +1,46 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
-  BrushCleaning,
-  Hand,
-  MousePointer2,
-  PenTool,
-  Highlighter,
-  Eraser,
-  Magnet,
-  Undo2,
-  Redo2,
-  Save,
-  Loader2,
-  ChevronDown,
-  Square,
-  Sparkles,
-  Stamp,
-  MoveHorizontal,
-  Copy,
-  Trash2,
+  ArrowDown,
+  ArrowLeft,
   ArrowLeftRight,
-  Wand2,
-  Volume2,
-  VolumeX,
-  Check,
-  Brain,
-  ScanSearch,
-  Paintbrush,
+  ArrowRight,
+  ArrowUp,
+  BrushCleaning,
+  ChevronDown,
+  Copy,
+  Eraser,
+  Glasses,
+  Highlighter,
   Keyboard,
   Layers as LayersIcon,
-  Glasses,
+  Loader2,
+  Magnet,
+  MousePointer2,
+  PenTool,
+  Pipette,
+  Redo2,
+  ScanSearch,
+  Square,
+  Trash2,
+  Undo2,
+  Wand2,
 } from "lucide-react";
+import {
+  CAPSULE,
+  FLOAT,
+  VButton,
+  VFloatBar,
+  VFOCUS,
+  VIcon,
+  VKey,
+  VSegmented,
+  VSep,
+  VSwitch,
+  WELL,
+} from "@/components/ScoreViewerUi";
 import {
   DYNAMIC_FONT_FAMILY,
   MARK_CATEGORIES,
@@ -86,8 +95,17 @@ interface OwnedLayerOption {
 }
 
 interface ScorePdfToolbarProps {
-  /** Shown as a floating pill over the score instead of a full-width row. */
-  floating?: boolean;
+  /** Where the layer, undo, save and done controls go (the capsule at the top) */
+  capsuleSlot: HTMLElement | null;
+  /** Where the options of the tool in hand go (over the foot of the page) */
+  optionsSlot: HTMLElement | null;
+  onDone: () => void;
+  /** The clean-up finder is open: it brings its own bar */
+  cleaningUp: boolean;
+  layersOpen: boolean;
+  onToggleLayers: () => void;
+  /** A menu of the palette opened or closed */
+  onFlyout?: (open: boolean) => void;
   tool: PdfToolMode;
   onSelectTool: (t: PdfToolMode) => void;
   gestureProfile: PdfGestureProfile;
@@ -114,7 +132,6 @@ interface ScorePdfToolbarProps {
   onChangeActiveEditLayer: (val: number | "scratch") => void;
   canSavePage: boolean;
   savingPage: boolean;
-  canonicalPage: number;
   /** Unsaved pages on the layer; more than one are saved together */
   unsavedPages: number;
   onSavePage: () => void;
@@ -145,92 +162,111 @@ interface ScorePdfToolbarProps {
   onAiVerifyPassage: () => void;
 }
 
-const SWEEP_MODES: { id: PdfSweepMode; label: string; hint: string }[] = [
-  { id: "flip", label: "Flip", hint: "Drag across bowings to reverse each ⊓ ↔ ∨" },
-  { id: "paint_down", label: "Paint ⊓∨", hint: "Drag across notes to add alternating bowings, down-bow first" },
-  { id: "paint_up", label: "Paint ∨⊓", hint: "Drag across notes to add alternating bowings, up-bow first" },
-];
-
-const GESTURE_PROFILES: { id: PdfGestureProfile; label: string; hint: string }[] = [
-  { id: "strings", label: "Strings", hint: "Drag ↓ down-bow ⊓ · ↑ up-bow ∨ · → fingers 1–4 · ← thumb ϙ" },
-  { id: "piano", label: "Piano", hint: "Drag → right-hand 1–5 · ← left-hand 1–5 · ↓ Ped. · ↑ release ✳" },
-];
-
 /** Keyboard shortcuts handled by ScorePdfPreviewModal (and "?" here). */
 const SHORTCUTS: { keys: string; label: string; beta?: boolean }[] = [
-  { keys: "V", label: "Select" },
+  { keys: "V", label: "Select and move" },
   { keys: "P", label: "Pen" },
   { keys: "H", label: "Highlighter" },
   { keys: "E", label: "Eraser" },
-  { keys: "G", label: "Gesture: bowings & fingerings" },
-  { keys: "W", label: "Bowing sweep (flip / paint)" },
+  { keys: "G", label: "Bowings and fingerings" },
+  { keys: "W", label: "Bowing sweep" },
   { keys: "S", label: "Slur" },
-  { keys: "M", label: "Mask printed marks" },
-  { keys: "N", label: "Snap to notes on/off" },
-  { keys: "L", label: "Layers panel" },
-  { keys: "⌘Z / ⌘⇧Z", label: "Undo / redo" },
-  { keys: "⌘D", label: "Duplicate selection" },
-  { keys: "⌫", label: "Delete selection" },
-  { keys: "← →", label: "Previous / next page" },
-  { keys: "⌘+ / ⌘− / ⌘0", label: "Zoom in / out / reset" },
-  { keys: "F", label: "Whole-page fingering suggestions", beta: true },
-  { keys: "A", label: "Hear note pitches", beta: true },
-  { keys: "?", label: "Show this list" },
+  { keys: "M", label: "Cover print" },
+  { keys: "N", label: "Snap to notes on or off" },
+  { keys: "L", label: "Layers" },
+  { keys: "⌘ Z", label: "Undo, with ⇧ redo" },
+  { keys: "⌘ D", label: "Duplicate the selection" },
+  { keys: "⌫", label: "Delete the selection" },
+  { keys: "← →", label: "Previous or next page" },
+  { keys: "⌘ +", label: "Zoom in, with − out, with 0 back" },
+  { keys: "F", label: "Fingerings for the whole page", beta: true },
+  { keys: "A", label: "Hear a note's pitch", beta: true },
+  { keys: "Esc", label: "Put the tools away" },
+  { keys: "?", label: "This list" },
 ];
 
-/** Small authored slur arc (no Lucide equivalent). */
-function SlurIcon({ className }: { className?: string }) {
+type BowSignProps = { className?: string };
+
+/** Down-bow and up-bow, as engraved */
+function DownBow({ className = "h-4 w-4" }: BowSignProps) {
   return (
-    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" aria-hidden="true">
-      <path d="M2 11.5C4.5 5.5 11.5 5.5 14 11.5" />
+    <svg viewBox="0 0 16 16" className={className} aria-hidden>
+      <path d="M2.5 14V2.5H13.5V14H12V7H4V14Z" fill="currentColor" />
     </svg>
   );
 }
-
-const FOCUS_RING =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d4af6a]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#1c1915]";
-
-/** One visual rule for every tool: only the active tool is filled gold. */
-function toolClass(active: boolean, extra = "") {
-  return `inline-flex items-center justify-center gap-1.5 h-7 min-w-7 px-1.5 text-xs font-medium cursor-pointer transition-colors ${FOCUS_RING} ${
-    active ? "bg-[#d4af6a] text-stone-950" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-  } ${extra}`;
+function UpBow({ className = "h-4 w-4" }: BowSignProps) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" aria-hidden>
+      <path d="M3.5 2.5L8 13.5L12.5 2.5" />
+    </svg>
+  );
 }
+const GestureIcon = () => (
+  <svg viewBox="0 0 24 20" className="h-5 w-6" aria-hidden>
+    <path d="M1.5 16V4.5H10.5V16H9.2V8.5H2.8V16Z" fill="currentColor" />
+    <path d="M14 4.5L18 15.5L22 4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const SweepIcon = () => (
+  <svg viewBox="0 0 24 20" className="h-5 w-6" aria-hidden>
+    <path d="M2 10V2.5H8.4V10H7.3V5.2H3.1V10Z" fill="currentColor" />
+    <path d="M15.4 2.8L18.2 10L21 2.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3 15.5H21M6 12.8L3 15.5L6 18.2M18 12.8L21 15.5L18 18.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const SlurIcon = () => (
+  <svg viewBox="0 0 24 20" className="h-5 w-6" aria-hidden>
+    <path d="M3.5 9.5C7 2 17 2 20.5 9.5C16.6 4.4 7.4 4.4 3.5 9.5Z" fill="currentColor" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+    <ellipse cx="4.6" cy="15" rx="2.9" ry="2.1" transform="rotate(-18 4.6 15)" fill="currentColor" />
+    <ellipse cx="19.4" cy="15" rx="2.9" ry="2.1" transform="rotate(-18 19.4 15)" fill="currentColor" />
+  </svg>
+);
+const HairpinIcon = () => (
+  <svg viewBox="0 0 24 20" className="h-5 w-6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M21.5 4.5L2.5 10L21.5 15.5" />
+  </svg>
+);
+const DynamicIcon = () => (
+  <span aria-hidden className="text-[19px] font-bold italic leading-none" style={{ fontFamily: DYNAMIC_FONT_FAMILY }}>
+    mf
+  </span>
+);
 
-/** Chevron half of a split tool button: opens that tool's options. */
-function chevronClass(active: boolean, open: boolean) {
-  return `inline-flex items-center justify-center h-7 w-5 cursor-pointer transition-colors ${FOCUS_RING} ${
-    active
-      ? "bg-[#d4af6a] text-stone-950 border-l border-stone-950/20 hover:bg-[#c19c55]"
-      : open
-        ? "bg-stone-800 text-stone-50"
-        : "text-stone-400 hover:bg-stone-800 hover:text-stone-50"
-  }`;
-}
+const LINE_TOOLS: { id: PdfToolMode; label: string; hint: string; glyph: React.ReactNode }[] = [
+  { id: "crescendo", label: "Crescendo", hint: "Drag left to right under the staff", glyph: <path d="M42 3L4 10L42 17" /> },
+  { id: "decrescendo", label: "Diminuendo", hint: "Drag left to right under the staff", glyph: <path d="M4 3L42 10L4 17" /> },
+  {
+    id: "string_span",
+    label: "String or position",
+    hint: "Drag over the notes it lasts for",
+    glyph: <path d="M4 6H36M42 6V14" strokeDasharray="5 3.5" />,
+  },
+  { id: "shift", label: "Shift", hint: "Drag from one notehead to the next", glyph: <path d="M6 16L40 4" /> },
+  { id: "cut_box", label: "Cut", hint: "Drag over the bars to leave out", glyph: <path d="M6 3H40V17H6ZM6 3L40 17M40 3L6 17" /> },
+];
+const isLine = (t: PdfToolMode) => LINE_TOOLS.some((l) => l.id === t);
 
-/** Settings toggles (snap, pitch audio): outlined, never filled, so they don't read as the active tool. */
-function toggleClass(on: boolean) {
-  return `inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium cursor-pointer transition-colors ${FOCUS_RING} ${
-    on
-      ? "border-[#d4af6a]/60 bg-[#d4af6a]/10 text-[#e3c27d] hover:bg-[#d4af6a]/15"
-      : "border-stone-700 text-stone-500 hover:text-stone-200 hover:border-stone-600"
-  }`;
-}
+const LineGlyph = ({ children, className = "h-5 w-11" }: { children: React.ReactNode; className?: string }) => (
+  <svg viewBox="0 0 46 20" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    {children}
+  </svg>
+);
 
-/** A stamp drawn on a paper chip, in the colour and font it will have on the score. */
-function StampPreview({ preset, color, font }: { preset: ScoreStampPreset; color: string; font: string }) {
-  const base = "h-9 rounded-md bg-[#f3efe6] flex items-center justify-center overflow-hidden";
+/** A stamp drawn on paper, in the colour and font it will have on the score. */
+function StampPreview({ preset, color, font, small = false }: { preset: ScoreStampPreset; color: string; font: string; small?: boolean }) {
+  const base = `flex items-center justify-center overflow-hidden rounded-lg bg-[#f3efe6] ${small ? "h-8 min-w-9 px-1.5" : "h-10"}`;
   if (preset.type === "eyeglasses") {
     return (
       <span className={base} aria-hidden="true">
-        <Glasses className="w-5 h-5" style={{ color }} />
+        <Glasses className="h-5 w-5" style={{ color }} />
       </span>
     );
   }
   if (preset.type === "rehearsal") {
     return (
       <span className={base} aria-hidden="true">
-        <span className="px-1.5 border-[1.5px] rounded-sm text-[13px] font-bold leading-5" style={{ color, borderColor: color, fontFamily: font }}>
+        <span className="rounded-sm border-[1.5px] px-1.5 text-[13px] font-bold leading-5" style={{ color, borderColor: color, fontFamily: font }}>
           {preset.symbol}
         </span>
       </span>
@@ -243,12 +279,12 @@ function StampPreview({ preset, color, font }: { preset: ScoreStampPreset; color
   return (
     <span className={base} aria-hidden="true">
       <span
-        className="font-bold leading-none whitespace-nowrap"
+        className="whitespace-nowrap font-bold leading-none"
         style={{
           color,
           fontFamily: isDynamic ? DYNAMIC_FONT_FAMILY : isAccidental ? "Georgia, Cambria, serif" : font,
           fontStyle: italic ? "italic" : "normal",
-          fontSize: isDynamic ? 19 : isAccidental ? 18 : long ? 11.5 : 14,
+          fontSize: isDynamic ? 19 : isAccidental ? 18 : long ? 12 : 15,
         }}
       >
         {preset.symbol}
@@ -257,20 +293,49 @@ function StampPreview({ preset, color, font }: { preset: ScoreStampPreset; color
   );
 }
 
-const SPANNER_TOOLS: {
-  id: PdfToolMode;
-  short: string;
-  label: string;
-  hint: string;
-}[] = [
-  { id: "crescendo", short: "< Cresc.", label: "Crescendo Hairpin (<)", hint: "Drag left → right" },
-  { id: "decrescendo", short: "> Dim.", label: "Decrescendo Hairpin (>)", hint: "Drag left → right" },
-  { id: "string_span", short: "sul —┐", label: "String / Position Line", hint: "Dashed continuation bracket" },
-  { id: "shift", short: "↗ Shift", label: "Shift / Glissando Guide", hint: "Snaps between 2 noteheads" },
-  { id: "cut_box", short: "✕ Cut Box", label: "Orchestral Cut Box", hint: "Drag over cut bars" },
-];
+function InkDots({ value, onChange, label, size = "h-6 w-6" }: { value: string; onChange: (hex: string) => void; label: string; size?: string }) {
+  return (
+    <span role="radiogroup" aria-label={label} className="inline-flex items-center">
+      {INK_PALETTE.map((c) => (
+        <button
+          key={c.hex}
+          type="button"
+          role="radio"
+          title={c.label}
+          aria-label={c.label}
+          aria-checked={value === c.hex}
+          onClick={() => onChange(c.hex)}
+          className={`inline-flex h-9 w-9 items-center justify-center rounded-full cursor-pointer ${VFOCUS}`}
+        >
+          <span
+            className={`${size} rounded-full transition-shadow duration-150 ${
+              value === c.hex
+                ? "shadow-[0_0_0_2px_#1c1915,0_0_0_4px_#f3efe6]"
+                : "shadow-[0_0_0_1.5px_rgba(255,255,255,0.28)] hover:shadow-[0_0_0_2px_rgba(255,255,255,0.6)]"
+            }`}
+            style={{ backgroundColor: c.hex }}
+          />
+        </button>
+      ))}
+    </span>
+  );
+}
 
+type FlyoutId = "stamps" | "lines" | "ink" | "fingerings" | "shortcuts";
+
+/**
+ * Writing on the score. Three parts in three places: the tools down the rail,
+ * the options of the tool in hand in a bar over the foot of the page, and
+ * "which layer, undo, save, done" in the capsule at the top.
+ */
 export function ScorePdfToolbar({
+  capsuleSlot,
+  optionsSlot,
+  onDone,
+  cleaningUp,
+  layersOpen,
+  onToggleLayers,
+  onFlyout,
   tool,
   onSelectTool,
   gestureProfile,
@@ -297,7 +362,6 @@ export function ScorePdfToolbar({
   onChangeActiveEditLayer,
   canSavePage,
   savingPage,
-  canonicalPage,
   unsavedPages,
   onSavePage,
   selectedCount,
@@ -322,1038 +386,864 @@ export function ScorePdfToolbar({
   aiReadingPassage,
   canAiVerifySelection,
   onAiVerifyPassage,
-  floating = false,
 }: ScorePdfToolbarProps) {
-  type PopoverId = "stamps" | "spanners" | "color" | "fingerings" | "gesture" | "bowings" | "shortcuts";
-  const [openPopover, setOpenPopover] = useState<PopoverId | null>(null);
-  // Popovers live outside the horizontally-scrollable row (so they aren't clipped);
-  // anchor each one under the control that opened it.
-  const [popoverLeft, setPopoverLeft] = useState(16);
-  const [popoverAlignRight, setPopoverAlignRight] = useState(false);
-  function togglePopover(id: PopoverId, e: React.MouseEvent<HTMLElement>) {
-    if (openPopover === id) {
-      setOpenPopover(null);
-      return;
-    }
-    const bar = barRef.current?.getBoundingClientRect();
-    const btn = e.currentTarget.getBoundingClientRect();
-    if (bar) {
-      const fromLeft = btn.left - bar.left;
-      // Right-hand controls open their popover right-aligned to the control
-      const alignRight = fromLeft > bar.width * 0.55;
-      setPopoverAlignRight(alignRight);
-      setPopoverLeft(alignRight ? Math.max(8, bar.right - btn.right) : Math.max(8, fromLeft));
-    }
-    setOpenPopover(id);
-  }
-  const popoverPos = popoverAlignRight ? { right: popoverLeft } : { left: popoverLeft };
-  const markFont = markFontFamily(markStyle);
-  const activeSweep = SWEEP_MODES.find((m) => m.id === sweepMode) ?? SWEEP_MODES[0];
-  const activeProfile = GESTURE_PROFILES.find((g) => g.id === gestureProfile) ?? GESTURE_PROFILES[0];
+  const [flyout, setFlyout] = useState<{ id: FlyoutId; at: number } | null>(null);
+  const [flyTop, setFlyTop] = useState(0);
+  const [tip, setTip] = useState<{ label: string; keys?: string; at: number } | null>(null);
+  const tipTimer = useRef<number | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const flyRef = useRef<HTMLDivElement | null>(null);
   const [stampTab, setStampTab] = useState<StampCategory>("strings");
   const [customStampText, setCustomStampText] = useState("");
   const [customRehearsal, setCustomRehearsal] = useState("A");
-  const barRef = useRef<HTMLDivElement | null>(null);
+  /** The symbols used last, for the options bar */
+  const [recent, setRecent] = useState<ScoreStampPreset[]>([]);
+  const markFont = markFontFamily(markStyle);
+  const flyoutOpen = flyout !== null;
+  useEffect(() => {
+    onFlyout?.(flyoutOpen);
+    return () => onFlyout?.(false);
+  }, [flyoutOpen, onFlyout]);
+
+  const close = () => setFlyout(null);
+
+  const toggleFlyout = (id: FlyoutId, e: React.MouseEvent<HTMLElement>) => {
+    const root = rootRef.current?.getBoundingClientRect();
+    const at = root ? e.currentTarget.getBoundingClientRect().top - root.top : 0;
+    setTip(null);
+    setFlyout((f) => (f?.id === id ? null : { id, at }));
+  };
+  // Open beside its button, but never past the foot of the rail
+  useLayoutEffect(() => {
+    if (!flyout || !rootRef.current || !flyRef.current) return;
+    setFlyTop(Math.max(0, Math.min(flyout.at, rootRef.current.clientHeight - flyRef.current.offsetHeight - 12)));
+  }, [flyout, stampTab, markStyle.colorMode]);
 
   useEffect(() => {
-    if (!openPopover) return;
-    function onDown(e: MouseEvent) {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
-      }
-    }
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [openPopover]);
+    if (!flyout) return;
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setFlyout(null);
+    };
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
+  }, [flyout]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && flyout) {
+        // Close just the menu; don't let the viewer treat this Escape as its own
+        e.stopPropagation();
+        setFlyout(null);
+        return;
+      }
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
-      if (e.key === "?") {
-        setPopoverAlignRight(true);
-        setPopoverLeft(8);
-        setOpenPopover((p) => (p === "shortcuts" ? null : "shortcuts"));
-      } else if (e.key === "Escape" && openPopover) {
-        // Close just the menu; don't let the viewer treat this Escape as "close score"
-        e.stopPropagation();
-        setOpenPopover(null);
-      }
+      if (e.key === "?") setFlyout((f) => (f?.id === "shortcuts" ? null : { id: "shortcuts", at: 9999 }));
     }
     // Capture phase so this runs before the viewer's own window keydown handler
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [openPopover]);
+  }, [flyout]);
+  useEffect(() => () => window.clearTimeout(tipTimer.current), []);
 
-  const isSpannerActive = SPANNER_TOOLS.some((s) => s.id === tool);
-  const activeSpanner = SPANNER_TOOLS.find((s) => s.id === tool);
+  const pick = (t: PdfToolMode) => {
+    onSelectTool(t);
+    close();
+  };
+  const pickStamp = (preset: ScoreStampPreset) => {
+    onSelectStamp(preset);
+    setRecent((r) => [preset, ...r.filter((x) => x.id !== preset.id)].slice(0, 6));
+    pick("stamp");
+  };
 
-  const visibleStamps = SCORE_STAMP_PRESETS.filter((s) => s.category === stampTab);
+  const toolButton = (p: {
+    id: string;
+    label: string;
+    keys?: string;
+    icon: React.ReactNode;
+    on: boolean;
+    open?: boolean;
+    menu?: boolean;
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  }) => (
+    <button
+      key={p.id}
+      type="button"
+      aria-label={p.label}
+      aria-pressed={p.on}
+      aria-haspopup={p.menu ? "dialog" : undefined}
+      aria-expanded={p.menu ? Boolean(p.open) : undefined}
+      onClick={p.onClick}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "mouse" || flyout) return;
+        const root = rootRef.current?.getBoundingClientRect();
+        const r = e.currentTarget.getBoundingClientRect();
+        const next = { label: p.label, keys: p.keys, at: r.top - (root?.top ?? 0) + r.height / 2 };
+        window.clearTimeout(tipTimer.current);
+        tipTimer.current = window.setTimeout(() => setTip(next), tip ? 0 : 350);
+      }}
+      onPointerLeave={() => {
+        window.clearTimeout(tipTimer.current);
+        tipTimer.current = window.setTimeout(() => setTip(null), 80);
+      }}
+      className={`relative inline-flex h-10 w-12 shrink-0 items-center justify-center rounded-2xl transition-colors duration-150 cursor-pointer pointer-coarse:h-11 sm:[@media(min-height:641px)_and_(max-height:800px)]:h-[34px] sm:[@media(max-height:640px)]:h-7 ${VFOCUS} ${
+        p.on
+          ? "bg-[#d4af6a] text-[#161411]"
+          : p.open
+            ? "bg-white/[0.12] text-stone-50"
+            : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
+      }`}
+    >
+      {p.icon}
+      {p.menu && (
+        <svg viewBox="0 0 6 6" className="absolute bottom-1.5 right-1.5 h-1.5 w-1.5 opacity-70" aria-hidden>
+          <path d="M6 0V6H0Z" fill="currentColor" />
+        </svg>
+      )}
+    </button>
+  );
+  const gap = <span className="h-px w-6 shrink-0 bg-white/10 max-sm:h-6 max-sm:w-px sm:my-1" aria-hidden />;
+  const held = cleaningUp ? null : tool;
+
+  const snap = (
+    <VButton
+      size="sm"
+      active={snapToNote}
+      onClick={onToggleSnap}
+      title={`${snapToNote ? "Marks jump to the nearest notehead" : "Marks stay exactly where you put them"} (N)${
+        snapToNote && detectedNoteCount !== null ? `. ${detectedNoteCount} noteheads found on this page` : ""
+      }`}
+    >
+      <Magnet className="h-3.5 w-3.5" aria-hidden />
+      Snap
+    </VButton>
+  );
+  const hint = (text: string) => <span className="px-2 text-[13px] text-stone-300 max-sm:text-xs">{text}</span>;
+  const sideHint = (text: string) => <span className="px-2 text-[13px] text-stone-400 max-lg:hidden">{text}</span>;
+
+  /** What the tool in hand can be told */
+  const options = (): React.ReactNode => {
+    switch (tool) {
+      case "select":
+        return selectedCount ? (
+          <>
+            <span className="px-3 font-medium tabular-nums text-stone-100">{selectedCount} selected</span>
+            {selectedHasBowings && (
+              <VButton size="sm" onClick={onFlipSelectedBowings} title="Turn every selected down-bow into an up-bow and back">
+                <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden />
+                Flip bowings
+              </VButton>
+            )}
+            {onSelectedToPencil && (
+              <VButton size="sm" onClick={onSelectedToPencil} title="Show the handwriting this sign was made from instead">
+                Back to pencil
+              </VButton>
+            )}
+            <VButton size="sm" onClick={onDuplicateSelected} title="Duplicate (⌘D)">
+              <Copy className="h-3.5 w-3.5" aria-hidden />
+              Duplicate
+            </VButton>
+            <VButton size="sm" kind="danger" onClick={onDeleteSelected} title="Delete (⌫)">
+              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+              Delete
+            </VButton>
+          </>
+        ) : (
+          hint("Click a mark to move it, or drag around several")
+        );
+      case "pen":
+      case "highlighter":
+        return (
+          <>
+            <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
+            {sideHint(tool === "pen" ? "Draw anywhere on the page" : "Drag across what should stand out")}
+          </>
+        );
+      case "eraser":
+        return hint("Click a mark to rub it out");
+      case "gesture":
+        return (
+          <>
+            <VSegmented
+              label="Instrument"
+              value={gestureProfile}
+              options={[
+                { value: "strings", label: "Strings" },
+                { value: "piano", label: "Piano" },
+              ]}
+              onChange={onChangeGestureProfile}
+            />
+            <span className="inline-flex items-center gap-4 px-3 text-[13px] text-stone-300 max-md:hidden">
+              <span className="text-stone-400">Drag from a note</span>
+              {(gestureProfile === "strings"
+                ? ([
+                    [ArrowDown, <DownBow key="d" className="h-3.5 w-3.5" />, "down-bow"],
+                    [ArrowUp, <UpBow key="u" className="h-3.5 w-3.5" />, "up-bow"],
+                    [ArrowRight, "1–4", "fingers"],
+                    [ArrowLeft, "Thumb", "thumb"],
+                  ] as const)
+                : ([
+                    [ArrowRight, "Right 1–5", "right hand"],
+                    [ArrowLeft, "Left 1–5", "left hand"],
+                    [ArrowDown, "Ped.", "pedal"],
+                    [ArrowUp, "Release", "release"],
+                  ] as const)
+              ).map(([Arrow, what, name]) => (
+                <span key={name} className="inline-flex items-center gap-1" title={name}>
+                  <Arrow className="h-3.5 w-3.5 text-[#d4af6a]" aria-hidden />
+                  <span className="sr-only">{name}</span>
+                  {what}
+                </span>
+              ))}
+            </span>
+            {snap}
+          </>
+        );
+      case "sweep_bow":
+        return (
+          <>
+            <VSegmented
+              label="What a sweep does"
+              value={sweepMode}
+              options={[
+                { value: "flip", label: "Flip" },
+                {
+                  value: "paint_down",
+                  name: "Write alternating bowings, down-bow first",
+                  label: (
+                    <span className="inline-flex gap-1">
+                      <DownBow className="h-3.5 w-3.5" />
+                      <UpBow className="h-3.5 w-3.5" />
+                    </span>
+                  ),
+                },
+                {
+                  value: "paint_up",
+                  name: "Write alternating bowings, up-bow first",
+                  label: (
+                    <span className="inline-flex gap-1">
+                      <UpBow className="h-3.5 w-3.5" />
+                      <DownBow className="h-3.5 w-3.5" />
+                    </span>
+                  ),
+                },
+              ]}
+              onChange={onChangeSweepMode}
+            />
+            {sideHint(sweepMode === "flip" ? "Drag across bowings to turn each one round" : "Drag across notes to write one on each")}
+            {snap}
+          </>
+        );
+      case "slur":
+        return (
+          <>
+            {hint("Drag from note to note. Click a slur to bend or flip it")}
+            {snap}
+          </>
+        );
+      case "stamp": {
+        const quick = [activeStamp, ...recent.filter((r) => r.id !== activeStamp.id)].slice(0, 6);
+        return (
+          <>
+            <span role="radiogroup" aria-label="Symbol" className="inline-flex items-center gap-1 pl-0.5">
+              {quick.map((p) => {
+                const on = p.id === activeStamp.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    aria-label={p.label}
+                    title={p.label}
+                    onClick={() => pickStamp(p)}
+                    className={`rounded-xl p-0.5 transition-colors duration-150 cursor-pointer ${VFOCUS} ${on ? "bg-[#d4af6a]" : "opacity-75 hover:opacity-100"}`}
+                  >
+                    <StampPreview small preset={p} color={newMarkColor(p.type, markStyle, inkColor)} font={markFont} />
+                  </button>
+                );
+              })}
+            </span>
+            {sideHint("Click a note to place it")}
+            {snap}
+          </>
+        );
+      }
+      case "whiteout":
+        return hint("Drag over print you don't want. It is covered, never deleted");
+      case "suggest_range":
+        return (
+          <>
+            {hint("Drag a box over the bars you want fingerings for")}
+            <VButton size="sm" onClick={() => pick("gesture")}>
+              Cancel
+            </VButton>
+          </>
+        );
+      default: {
+        const line = LINE_TOOLS.find((l) => l.id === tool);
+        return (
+          <>
+            {tool === "string_span" && (
+              <select
+                aria-label="What the line says"
+                value={stringSpanLabel}
+                onChange={(e) => onChangeStringSpanLabel(e.target.value)}
+                className={`h-9 rounded-full px-3 text-[13px] font-medium text-stone-100 cursor-pointer ${WELL} ${VFOCUS}`}
+              >
+                {STRING_SPAN_LABELS.map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
+              </select>
+            )}
+            {hint(line?.hint ?? "Drag on the page")}
+            {tool === "shift" && snap}
+          </>
+        );
+      }
+    }
+  };
+
+  const dirty = activeEditLayerId !== "scratch" && canSavePage;
+  const layerName = activeEditLayerId === "scratch" ? "Scratch layer" : (ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "Layer");
 
   return (
     <div
-      ref={barRef}
-      className={
-        floating
-          ? "@container relative w-[920px] max-w-full px-2 py-1.5 rounded-2xl bg-[#1c1915]/95 backdrop-blur-md border border-stone-700/90 shadow-[0_14px_40px_-10px_rgba(0,0,0,0.8)]"
-          : "@container relative px-3 py-1.5 bg-[#1c1915] border-b border-stone-800/90 shrink-0"
-      }
+      ref={rootRef}
+      className="opus-viewer-fade relative z-40 shrink-0 max-sm:h-[60px] sm:w-[76px]"
     >
       <div
         role="toolbar"
-        aria-label="Score markup tools"
-        className="flex items-center justify-between gap-3 overflow-x-auto no-scrollbar"
+        aria-label="Writing tools"
+        aria-orientation="vertical"
+        className="flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:pb-3 sm:pt-1"
       >
-        {/* Left: tools. Generic drawing tools (icons everyone knows), then notation tools (labelled). */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-stone-900/80 border border-stone-800">
-            {(
-              [
-                { id: "select", label: "Select, move & duplicate", key: "V", Icon: MousePointer2 },
-                { id: "pen", label: "Pen", key: "P", Icon: PenTool },
-                { id: "highlighter", label: "Highlighter", key: "H", Icon: Highlighter },
-              ] as const
-            ).map(({ id, label, key, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  onSelectTool(id);
-                  setOpenPopover(null);
-                }}
-                title={`${label} (${key})`}
-                aria-label={label}
-                aria-pressed={tool === id}
-                className={toolClass(tool === id, "rounded-md")}
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                onSelectTool("eraser");
-                setOpenPopover(null);
-              }}
-              title="Eraser (E)"
-              aria-label="Eraser"
-              aria-pressed={tool === "eraser"}
-              className={`inline-flex items-center justify-center h-7 min-w-7 px-1.5 rounded-md cursor-pointer transition-colors ${FOCUS_RING} ${
-                tool === "eraser"
-                  ? "bg-rose-500 text-white"
-                  : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-              }`}
-            >
-              <Eraser className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-stone-900/80 border border-stone-800">
-            {/* Gesture: one drag places a bowing or fingering; chevron picks Strings / Piano */}
-            <div className="inline-flex items-center rounded-md overflow-hidden">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTool("gesture");
-                  setOpenPopover(null);
-                }}
-                title={`Gesture (G): ${activeProfile.hint}`}
-                aria-pressed={tool === "gesture"}
-                className={toolClass(tool === "gesture")}
-              >
-                <Hand className="w-3.5 h-3.5" />
-                <span className="hidden @min-[940px]:inline">Gesture</span>
-                {gestureProfile === "piano" && <span className="text-[10px] opacity-75">Piano</span>}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => togglePopover("gesture", e)}
-                title="Gesture options: Strings or Piano"
-                aria-label="Gesture options"
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "gesture"}
-                className={chevronClass(tool === "gesture", openPopover === "gesture")}
-              >
-                <ChevronDown className="w-3 h-3" />
-              </button>
-            </div>
-
-            {/* Bowing sweep: flip existing or paint alternating; chevron shows the modes */}
-            <div className="inline-flex items-center rounded-md overflow-hidden">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTool("sweep_bow");
-                  setOpenPopover(null);
-                }}
-                title={`Bowing sweep (W): ${activeSweep.hint}`}
-                aria-pressed={tool === "sweep_bow"}
-                className={toolClass(tool === "sweep_bow")}
-              >
-                {sweepMode === "flip" ? (
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                ) : (
-                  <Paintbrush className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden @min-[940px]:inline">{activeSweep.label}</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => togglePopover("bowings", e)}
-                title="Bowing sweep modes"
-                aria-label="Bowing sweep modes"
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "bowings"}
-                className={chevronClass(tool === "sweep_bow", openPopover === "bowings")}
-              >
-                <ChevronDown className="w-3 h-3" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectTool("slur");
-                setOpenPopover(null);
-              }}
-              title="Slur (S): drag between noteheads; click a slur to bend or flip it"
-              aria-pressed={tool === "slur"}
-              className={toolClass(tool === "slur", "rounded-md")}
-            >
-              <SlurIcon className="w-3.5 h-3.5" />
-              <span className="hidden @min-[940px]:inline">Slur</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => togglePopover("spanners", e)}
-              title="Lines: hairpins, string / position lines, shifts, cut boxes"
-              aria-pressed={isSpannerActive}
-              aria-haspopup="menu"
-              aria-expanded={openPopover === "spanners"}
-              className={toolClass(
-                isSpannerActive,
-                `rounded-md ${!isSpannerActive && openPopover === "spanners" ? "bg-stone-800 text-stone-50" : ""}`
-              )}
-            >
-              <MoveHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden @min-[940px]:inline">{activeSpanner ? activeSpanner.short : "Lines"}</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => togglePopover("stamps", e)}
-              title="Symbols: string & bow marks, dynamics, accidentals, rehearsal boxes"
-              aria-pressed={tool === "stamp"}
-              aria-haspopup="menu"
-              aria-expanded={openPopover === "stamps"}
-              className={toolClass(
-                tool === "stamp",
-                `rounded-md ${tool !== "stamp" && openPopover === "stamps" ? "bg-stone-800 text-stone-50" : ""}`
-              )}
-            >
-              <Stamp className="w-3.5 h-3.5" />
-              <span className="hidden @min-[940px]:inline">{tool === "stamp" ? activeStamp.symbol : "Symbols"}</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectTool("whiteout");
-                setOpenPopover(null);
-              }}
-              title="Mask (M): drag to cover printed bowings or fingerings you don't want"
-              aria-pressed={tool === "whiteout"}
-              className={toolClass(tool === "whiteout", "rounded-md")}
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span className="hidden @min-[940px]:inline">Mask</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOpenPopover(null);
-                onCleanUp();
-              }}
-              title="Clean up: find the printed slurs, fingerings and bowings and take them off"
-              className={toolClass(false, "rounded-md")}
-            >
-              <BrushCleaning className="w-3.5 h-3.5" />
-              <span className="hidden @min-[940px]:inline">Clean up</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Right: selection actions, settings, history, target layer */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {selectedCount > 0 && (
-            <div className="inline-flex items-center gap-0.5 h-7 pl-2 pr-0.5 rounded-md border border-stone-700 bg-stone-900 text-[11px] text-stone-300">
-              <span className="pr-1 tabular-nums">{selectedCount} selected</span>
-              {selectedHasBowings && (
-                <button
-                  type="button"
-                  onClick={onFlipSelectedBowings}
-                  title="Reverse every selected bowing (⊓ ↔ ∨)"
-                  className={`inline-flex items-center gap-1 h-6 px-1.5 rounded text-stone-200 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
-                >
-                  <ArrowLeftRight className="w-3 h-3" />
-                  Flip
-                </button>
-              )}
-              {onSelectedToPencil && (
-                <button
-                  type="button"
-                  onClick={onSelectedToPencil}
-                  title="Show the handwriting this sign was made from instead"
-                  className={`inline-flex items-center h-6 px-1.5 rounded text-stone-200 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
-                >
-                  Back to pencil
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onDuplicateSelected}
-                title="Duplicate selection (⌘D)"
-                aria-label="Duplicate selection"
-                className={`inline-flex items-center justify-center h-6 w-6 rounded text-stone-200 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
-              >
-                <Copy className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={onDeleteSelected}
-                title="Delete selection (⌫)"
-                aria-label="Delete selection"
-                className={`inline-flex items-center justify-center h-6 w-6 rounded text-rose-300 hover:bg-rose-900/60 cursor-pointer ${FOCUS_RING}`}
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
-          {/* Fingering suggestions + pitch audio (admin-only beta) */}
-          {noteRecognitionBetaEnabled && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => togglePopover("fingerings", e)}
-                title="Cello fingering suggestions (F): for a passage or the whole page"
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "fingerings"}
-                className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium cursor-pointer transition-colors ${FOCUS_RING} ${
-                  showWholePageSuggestions || tool === "suggest_range" || activeSuggestionCount > 0 || openPopover === "fingerings"
-                    ? "bg-emerald-950/80 border-emerald-600/70 text-emerald-300"
-                    : "border-stone-700 text-stone-300 hover:bg-stone-800"
-                }`}
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span className="hidden @min-[940px]:inline">Suggest</span>
+        {toolButton({ id: "select", label: "Select and move", keys: "V", icon: <MousePointer2 className="h-5 w-5" aria-hidden />, on: held === "select", onClick: () => pick("select") })}
+        {toolButton({ id: "pen", label: "Pen", keys: "P", icon: <PenTool className="h-5 w-5" aria-hidden />, on: held === "pen", onClick: () => pick("pen") })}
+        {toolButton({ id: "highlighter", label: "Highlighter", keys: "H", icon: <Highlighter className="h-5 w-5" aria-hidden />, on: held === "highlighter", onClick: () => pick("highlighter") })}
+        {toolButton({ id: "eraser", label: "Eraser", keys: "E", icon: <Eraser className="h-5 w-5" aria-hidden />, on: held === "eraser", onClick: () => pick("eraser") })}
+        {gap}
+        {toolButton({ id: "gesture", label: "Bowings and fingerings", keys: "G", icon: <GestureIcon />, on: held === "gesture", onClick: () => pick("gesture") })}
+        {toolButton({ id: "sweep", label: "Bowing sweep", keys: "W", icon: <SweepIcon />, on: held === "sweep_bow", onClick: () => pick("sweep_bow") })}
+        {toolButton({ id: "slur", label: "Slur", keys: "S", icon: <SlurIcon />, on: held === "slur", onClick: () => pick("slur") })}
+        {toolButton({
+          id: "lines",
+          label: "Lines",
+          icon: held && isLine(held) ? <LineGlyph className="h-4 w-8">{LINE_TOOLS.find((l) => l.id === held)?.glyph}</LineGlyph> : <HairpinIcon />,
+          on: Boolean(held && isLine(held)),
+          menu: true,
+          open: flyout?.id === "lines",
+          onClick: (e) => toggleFlyout("lines", e),
+        })}
+        {toolButton({ id: "stamps", label: "Symbols", icon: <DynamicIcon />, on: held === "stamp", menu: true, open: flyout?.id === "stamps", onClick: (e) => toggleFlyout("stamps", e) })}
+        {gap}
+        {toolButton({ id: "mask", label: "Cover print", keys: "M", icon: <Square className="h-5 w-5" aria-hidden />, on: held === "whiteout", onClick: () => pick("whiteout") })}
+        {toolButton({
+          id: "cleanup",
+          label: "Clean up printed markings",
+          icon: <BrushCleaning className="h-5 w-5" aria-hidden />,
+          on: cleaningUp,
+          onClick: () => {
+            close();
+            onCleanUp();
+          },
+        })}
+        {gap}
+        {toolButton({
+          id: "ink",
+          label: "Ink, colours and font",
+          icon: <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: inkColor }} />,
+          on: false,
+          menu: true,
+          open: flyout?.id === "ink",
+          onClick: (e) => toggleFlyout("ink", e),
+        })}
+        {noteRecognitionBetaEnabled &&
+          toolButton({
+            id: "fingerings",
+            label: "Fingering suggestions",
+            keys: "F",
+            icon: (
+              <span className="relative">
+                <Wand2 className="h-5 w-5" aria-hidden />
                 {activeSuggestionCount > 0 && (
-                  <span className="text-[10px] px-1 rounded bg-emerald-500/25 text-emerald-200 tabular-nums">
+                  <span className="absolute -right-3 -top-2 rounded-full bg-[#d4af6a] px-1 text-[10px] font-semibold leading-4 tabular-nums text-[#161411]">
                     {activeSuggestionCount}
                   </span>
                 )}
-                <ChevronDown className="w-3 h-3 opacity-70" />
-              </button>
-              <button
-                type="button"
-                onClick={onToggleAudioPitchPreview}
-                title={audioPitchPreview ? "Note pitches play on hover (A) — click to mute" : "Hear note pitches on hover (A)"}
-                aria-label="Hear note pitches"
-                aria-pressed={audioPitchPreview}
-                className={`${toggleClass(audioPitchPreview)} px-1.5`}
-              >
-                {audioPitchPreview ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleSnap}
-            title={`${snapToNote ? "Snapping marks to noteheads" : "Snap to notes is off"} (N)${
-              snapToNote && detectedNoteCount !== null
-                ? ` · ${detectedNoteCount} noteheads found on this page`
-                : ""
-            }`}
-            aria-pressed={snapToNote}
-            className={toggleClass(snapToNote)}
-          >
-            <Magnet className="w-3.5 h-3.5" />
-            <span>Snap</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => togglePopover("color", e)}
-            title="Ink, colours & font"
-            aria-label="Ink, colours and font"
-            aria-haspopup="menu"
-            aria-expanded={openPopover === "color"}
-            className={`inline-flex items-center gap-1 h-7 px-1.5 rounded-md border border-stone-700 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
-          >
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-white/60"
-              style={{ backgroundColor: inkColor }}
-            />
-            <ChevronDown className="w-3 h-3 text-stone-400" />
-          </button>
-
-          <div className="inline-flex items-center h-7 rounded-md overflow-hidden border border-stone-700">
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              title="Undo (⌘Z)"
-              aria-label="Undo"
-              className={`inline-flex items-center justify-center h-full w-7 text-stone-300 hover:bg-stone-800 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default ${FOCUS_RING}`}
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onRedo}
-              disabled={!canRedo}
-              title="Redo (⌘⇧Z)"
-              aria-label="Redo"
-              className={`inline-flex items-center justify-center h-full w-7 text-stone-300 hover:bg-stone-800 border-l border-stone-700 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default ${FOCUS_RING}`}
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Where new marks go */}
-          <label
-            className="inline-flex items-center gap-1.5 h-7 pl-2 rounded-md border border-stone-700 text-xs text-stone-400 focus-within:ring-2 focus-within:ring-[#d4af6a]/70"
-            title="Layer your new marks are drawn on"
-          >
-            <LayersIcon className="w-3.5 h-3.5 text-stone-500" aria-hidden="true" />
-            <span className="sr-only">Drawing on layer</span>
-            <select
-              value={activeEditLayerId}
-              onChange={(e) =>
-                onChangeActiveEditLayer(
-                  e.target.value === "scratch" ? "scratch" : Number(e.target.value)
-                )
-              }
-              className="h-full pr-1.5 max-w-[150px] bg-transparent text-xs text-stone-200 truncate cursor-pointer focus:outline-none"
-            >
-              <option value="scratch">Scratch layer</option>
-              {ownedLayers.map((ol) => (
-                <option key={ol.id} value={ol.id}>
-                  {ol.title}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {activeEditLayerId !== "scratch" && (
-            <button
-              type="button"
-              onClick={onSavePage}
-              disabled={savingPage || !canSavePage}
-              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer ${FOCUS_RING}`}
-            >
-              {savingPage ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-              {unsavedPages > 1 ? `Save ${unsavedPages} pages` : `Save p.${canonicalPage}`}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={(e) => togglePopover("shortcuts", e)}
-            title="Keyboard shortcuts (?)"
-            aria-label="Keyboard shortcuts"
-            aria-expanded={openPopover === "shortcuts"}
-            className={`inline-flex items-center justify-center h-7 w-7 rounded-md cursor-pointer transition-colors ${FOCUS_RING} ${
-              openPopover === "shortcuts" ? "bg-stone-800 text-stone-50" : "text-stone-400 hover:bg-stone-800 hover:text-stone-50"
-            }`}
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
-        </div>
+              </span>
+            ),
+            on: held === "suggest_range" || showWholePageSuggestions,
+            menu: true,
+            open: flyout?.id === "fingerings",
+            onClick: (e) => toggleFlyout("fingerings", e),
+          })}
+        <span className="sm:mt-auto" />
+        {toolButton({
+          id: "layers",
+          label: layersOpen ? "Hide layers" : "Layers",
+          keys: "L",
+          icon: <LayersIcon className="h-5 w-5" aria-hidden />,
+          on: false,
+          open: layersOpen,
+          onClick: () => {
+            close();
+            onToggleLayers();
+          },
+        })}
+        <span className="max-sm:hidden">
+          {toolButton({
+            id: "shortcuts",
+            label: "Keyboard shortcuts",
+            keys: "?",
+            icon: <Keyboard className="h-5 w-5" aria-hidden />,
+            on: false,
+            open: flyout?.id === "shortcuts",
+            onClick: (e) => toggleFlyout("shortcuts", e),
+          })}
+        </span>
       </div>
 
-      {/* ---- Floating Popover: Gesture profile ---- */}
-      {openPopover === "gesture" && (
-        <div role="menu" style={popoverPos} className="absolute top-full mt-1.5 z-50 w-80 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-1.5">
-          {GESTURE_PROFILES.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={gestureProfile === g.id}
-              onClick={() => {
-                onChangeGestureProfile(g.id);
-                onSelectTool("gesture");
-                setOpenPopover(null);
-              }}
-              className={`w-full flex items-start gap-2 px-2.5 py-2 rounded-lg text-left cursor-pointer transition-colors ${FOCUS_RING} ${
-                gestureProfile === g.id ? "bg-[#d4af6a]/15 text-[#f3efe6]" : "text-stone-200 hover:bg-stone-800"
-              }`}
-            >
-              <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${gestureProfile === g.id ? "text-[#d4af6a]" : "opacity-0"}`} />
-              <span>
-                <span className="block text-xs font-semibold">{g.label}</span>
-                <span className="block text-[11px] text-stone-400 leading-snug">{g.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
+      {tip && !flyout && (
+        <span
+          role="presentation"
+          className={`opus-viewer-fade pointer-events-none absolute left-full z-50 ml-1 inline-flex -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-full py-1.5 pl-3 pr-2 text-xs font-medium text-stone-100 max-sm:hidden ${FLOAT}`}
+          style={{ top: tip.at }}
+        >
+          {tip.label}
+          {tip.keys ? <VKey>{tip.keys}</VKey> : <span className="w-1" />}
+        </span>
       )}
 
-      {/* ---- Floating Popover: Bowing sweep modes ---- */}
-      {openPopover === "bowings" && (
-        <div role="menu" style={popoverPos} className="absolute top-full mt-1.5 z-50 w-80 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-1.5">
-          {SWEEP_MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              role="menuitemradio"
-              aria-checked={sweepMode === m.id}
-              onClick={() => {
-                onChangeSweepMode(m.id);
-                onSelectTool("sweep_bow");
-                setOpenPopover(null);
-              }}
-              className={`w-full flex items-start gap-2 px-2.5 py-2 rounded-lg text-left cursor-pointer transition-colors ${FOCUS_RING} ${
-                sweepMode === m.id ? "bg-[#d4af6a]/15 text-[#f3efe6]" : "text-stone-200 hover:bg-stone-800"
-              }`}
-            >
-              <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${sweepMode === m.id ? "text-[#d4af6a]" : "opacity-0"}`} />
-              <span>
-                <span className="block text-xs font-semibold">{m.label}</span>
-                <span className="block text-[11px] text-stone-400 leading-snug">{m.hint}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* ---- Floating Popover: Keyboard shortcuts ---- */}
-      {openPopover === "shortcuts" && (
-        <div style={popoverPos} className="absolute top-full mt-1.5 z-50 w-72 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3">
-          <div className="text-xs font-semibold text-[#f3efe6] mb-2">Keyboard shortcuts</div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px]">
-            {SHORTCUTS.filter((sc) => !sc.beta || noteRecognitionBetaEnabled).map((sc) => (
-              <div key={sc.keys} className="contents">
-                <dt>
-                  <kbd className="inline-block min-w-5 px-1.5 py-0.5 rounded bg-stone-800 border border-stone-700 text-stone-200 text-center font-sans">
-                    {sc.keys}
-                  </kbd>
-                </dt>
-                <dd className="text-stone-300 self-center">{sc.label}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      )}
-
-      {/* ---- Floating Popover: Spanners ---- */}
-      {openPopover === "spanners" && (
-        <div role="menu" style={popoverPos} className="absolute top-full mt-1.5 z-50 w-80 rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-            Lines — drag on the score to draw
-          </div>
-          <div className="space-y-1">
-            {SPANNER_TOOLS.map((sp) => (
+      {flyout && (
+        <div
+          ref={flyRef}
+          role="dialog"
+          aria-label={
+            { stamps: "Symbols", lines: "Lines", ink: "Ink, colours and font", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
+          }
+          style={{ ["--fly-top" as string]: `${flyTop}px` }}
+          className={`opus-viewer-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:inset-x-2 max-sm:bottom-full max-sm:mb-2 max-sm:max-h-[60vh] sm:left-full sm:top-[var(--fly-top)] sm:ml-1 ${FLOAT} ${
+            flyout.id === "stamps" ? "p-4 sm:w-[430px]" : flyout.id === "lines" ? "p-2 sm:w-80" : "p-4 sm:w-[340px]"
+          }`}
+        >
+          {flyout.id === "lines" &&
+            LINE_TOOLS.map((l) => (
               <button
-                key={sp.id}
+                key={l.id}
                 type="button"
-                onClick={() => {
-                  onSelectTool(sp.id);
-                  if (sp.id !== "string_span") setOpenPopover(null);
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
-                  tool === sp.id
-                    ? "bg-[#d4af6a]/20 border border-[#d4af6a]/60 text-[#f3efe6]"
-                    : "bg-stone-900/70 border border-transparent hover:border-stone-700 text-stone-200"
+                aria-pressed={tool === l.id}
+                onClick={() => pick(l.id)}
+                className={`flex w-full items-center gap-4 rounded-2xl px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                  tool === l.id ? "bg-[#d4af6a]/15 text-[#e3c27d]" : "text-stone-200 hover:bg-white/[0.07]"
                 }`}
               >
-                <div>
-                  <div className="font-semibold">{sp.label}</div>
-                  <div className="text-[10px] text-stone-400">{sp.hint}</div>
-                </div>
-                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-stone-800 text-[#e3c27d]">
-                  {sp.short}
+                <LineGlyph>{l.glyph}</LineGlyph>
+                <span>
+                  <span className="block font-medium">{l.label}</span>
+                  <span className="block text-xs text-stone-400">{l.hint}</span>
                 </span>
               </button>
             ))}
-          </div>
 
-          {tool === "string_span" && (
-            <div className="pt-2 border-t border-stone-800 space-y-1.5">
-              <div className="text-[10px] font-medium text-stone-400">
-                String / Position Line Label
+          {flyout.id === "stamps" && (
+            <div className="space-y-4">
+              <VSegmented
+                grow
+                label="Kind of symbol"
+                value={stampTab}
+                options={[
+                  { value: "strings", label: "Strings" },
+                  { value: "dynamics", label: "Dynamics" },
+                  { value: "accidentals", label: "Accidentals" },
+                  { value: "rehearsal", label: "Rehearsal" },
+                ]}
+                onChange={setStampTab}
+              />
+              <div className="-mx-1 grid max-h-[340px] grid-cols-4 gap-x-1 gap-y-2 overflow-y-auto sm:grid-cols-5">
+                {SCORE_STAMP_PRESETS.filter((p) => p.category === stampTab).map((preset) => {
+                  const on = tool === "stamp" && activeStamp.id === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={on}
+                      title={preset.label}
+                      onClick={() => pickStamp(preset)}
+                      className={`flex flex-col items-stretch gap-1 rounded-xl p-1 text-center transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                        on ? "bg-[#d4af6a]/25" : "hover:bg-white/[0.07]"
+                      }`}
+                    >
+                      <StampPreview preset={preset} color={newMarkColor(preset.type, markStyle, inkColor)} font={markFont} />
+                      <span className={`line-clamp-2 min-h-[2lh] text-[11px] leading-tight ${on ? "text-[#f3efe6]" : "text-stone-400"}`}>
+                        {preset.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex flex-wrap gap-1">
-                {STRING_SPAN_LABELS.map((lbl) => (
-                  <button
-                    key={lbl}
-                    type="button"
-                    onClick={() => {
-                      onChangeStringSpanLabel(lbl);
-                      setOpenPopover(null);
-                    }}
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
-                      stringSpanLabel === lbl
-                        ? "bg-[#d4af6a] text-stone-950"
-                        : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                    }`}
-                  >
-                    {lbl}
-                  </button>
+              <div className="grid grid-cols-2 gap-2 border-t border-white/[0.08] pt-4">
+                <form
+                  className={`flex h-10 items-center rounded-full pl-4 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const text = customStampText.trim();
+                    if (!text) return;
+                    pickStamp({ id: `custom-${text}`, category: "rehearsal", type: "text", symbol: text, label: text, defaultColor: inkColor, placement: "exact" });
+                  }}
+                >
+                  <input
+                    value={customStampText}
+                    onChange={(e) => setCustomStampText(e.target.value)}
+                    placeholder="Your own words"
+                    aria-label="Your own words"
+                    className="min-w-0 flex-1 bg-transparent text-stone-100 outline-none placeholder:text-stone-400"
+                  />
+                  <VButton type="submit" size="sm" disabled={!customStampText.trim()}>
+                    Use
+                  </VButton>
+                </form>
+                <form
+                  className={`flex h-10 items-center rounded-full pl-4 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const val = customRehearsal.trim() || "A";
+                    pickStamp({ id: `reh-box-${val}`, category: "rehearsal", type: "rehearsal", symbol: val, label: `Rehearsal mark ${val}`, defaultColor: "#1c1917", placement: "exact" });
+                  }}
+                >
+                  <span className="pr-2 text-stone-400">Boxed</span>
+                  <input
+                    value={customRehearsal}
+                    onChange={(e) => setCustomRehearsal(e.target.value)}
+                    aria-label="Letter or number in a box"
+                    className="min-w-0 flex-1 bg-transparent font-semibold text-stone-100 outline-none"
+                  />
+                  <VButton type="submit" size="sm">
+                    Use
+                  </VButton>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {flyout.id === "ink" && (
+            <div className="space-y-5">
+              <section>
+                <h3 className="font-medium text-stone-100">Ink</h3>
+                <p className="text-xs leading-relaxed text-stone-400">For the pen and highlighter.</p>
+                <div className="-ml-1.5 mt-1">
+                  <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
+                </div>
+              </section>
+
+              <section>
+                <h3 className="mb-1 font-medium text-stone-100">Colour of signs</h3>
+                <div role="radiogroup" aria-label="Colour of signs" className="-mx-2">
+                  {MARK_COLOR_MODES.map((m) => {
+                    const on = markStyle.colorMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        onClick={() => onChangeMarkStyle({ ...markStyle, colorMode: m.id })}
+                        className={`flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors duration-150 hover:bg-white/[0.06] cursor-pointer ${VFOCUS}`}
+                      >
+                        <span
+                          className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${on ? "bg-[#d4af6a]" : "shadow-[inset_0_0_0_1.5px_rgba(255,255,255,0.35)]"}`}
+                          aria-hidden
+                        >
+                          {on && <span className="h-1.5 w-1.5 rounded-full bg-[#161411]" />}
+                        </span>
+                        <span>
+                          <span className="block text-stone-100">{m.label}</span>
+                          <span className="block text-xs leading-relaxed text-stone-400">{m.hint}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {markStyle.colorMode === "custom" && (
+                  <div className="mt-2 space-y-1">
+                    {MARK_CATEGORIES.map((cat) => {
+                      const current = markStyle.customPalette[cat.id];
+                      const setColor = (hex: string) =>
+                        onChangeMarkStyle({ ...markStyle, customPalette: { ...markStyle.customPalette, [cat.id]: hex } });
+                      return (
+                        <div key={cat.id} className="flex items-center gap-2">
+                          <span
+                            className="flex h-7 w-12 shrink-0 items-center justify-center rounded-lg bg-[#f3efe6] text-sm font-bold"
+                            style={{
+                              color: current,
+                              fontFamily: cat.id === "dynamics" ? DYNAMIC_FONT_FAMILY : markFont,
+                              fontStyle: cat.id === "dynamics" ? "italic" : undefined,
+                            }}
+                            aria-hidden="true"
+                          >
+                            {cat.example}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-xs text-stone-300">{cat.label}</span>
+                          <span className="flex items-center">
+                            {INK_PALETTE.map((c) => (
+                              <button
+                                key={c.hex}
+                                type="button"
+                                title={c.label}
+                                aria-label={`${cat.label}: ${c.label}`}
+                                aria-pressed={current === c.hex}
+                                onClick={() => setColor(c.hex)}
+                                className={`flex h-7 w-6 items-center justify-center rounded-full cursor-pointer ${VFOCUS}`}
+                              >
+                                <span
+                                  className={`h-4 w-4 rounded-full ${current === c.hex ? "shadow-[0_0_0_1.5px_#1c1915,0_0_0_3px_#f3efe6]" : "shadow-[0_0_0_1px_rgba(255,255,255,0.3)]"}`}
+                                  style={{ backgroundColor: c.hex }}
+                                />
+                              </button>
+                            ))}
+                            <label
+                              title="Any colour"
+                              className="relative flex h-7 w-6 items-center justify-center rounded-full focus-within:ring-2 focus-within:ring-[#d4af6a]/80"
+                            >
+                              <Pipette className="h-3.5 w-3.5 text-stone-400" aria-hidden />
+                              <input
+                                type="color"
+                                aria-label={`${cat.label}: any colour`}
+                                value={current}
+                                onChange={(e) => setColor(e.target.value)}
+                                className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+                              />
+                            </label>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section>
+                <h3 className="mb-2 font-medium text-stone-100">Fingerings and text</h3>
+                <div role="radiogroup" aria-label="Font of fingerings and text" className="grid grid-cols-3 gap-2">
+                  {MARK_FONTS.map((f) => {
+                    const on = markStyle.font === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        title={f.hint}
+                        onClick={() => onChangeMarkStyle({ ...markStyle, font: f.id })}
+                        className={`flex flex-col items-stretch gap-1.5 rounded-xl p-1 text-center transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                          on ? "bg-[#d4af6a]/25 text-[#f3efe6]" : "text-stone-400 hover:bg-white/[0.07]"
+                        }`}
+                      >
+                        <span
+                          className="flex h-10 items-center justify-center rounded-lg bg-[#f3efe6] text-base font-bold text-[#1c1917]"
+                          style={{ fontFamily: f.family }}
+                          aria-hidden="true"
+                        >
+                          1 2 4
+                        </span>
+                        <span className="text-[11px]">{f.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-stone-400">
+                  Kept in this browser. It changes how you see shared layers, not the layers themselves.
+                </p>
+              </section>
+            </div>
+          )}
+
+          {flyout.id === "shortcuts" && (
+            <>
+              <h3 className="mb-3 font-medium text-stone-100">Keyboard shortcuts</h3>
+              <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
+                {SHORTCUTS.filter((sc) => !sc.beta || noteRecognitionBetaEnabled).map((sc) => (
+                  <div key={sc.label} className="contents">
+                    <dt className="flex justify-end">
+                      {sc.keys.split(" ").map((k) => (
+                        <VKey key={k}>{k}</VKey>
+                      ))}
+                    </dt>
+                    <dd>{sc.label}</dd>
+                  </div>
                 ))}
+              </dl>
+            </>
+          )}
+
+          {/* Cello fingering suggestions (admin beta) */}
+          {noteRecognitionBetaEnabled && flyout.id === "fingerings" && (
+            <div className="space-y-5">
+              <section>
+                <h3 className="font-medium text-stone-100">Cello fingering suggestions</h3>
+                <p className="text-xs leading-relaxed text-stone-400">Beta, only for admins. Hover a note and press ⌥ with ↑ or ↓ to correct its pitch.</p>
+                <div className="mt-3 flex gap-2">
+                  <VButton kind="soft" active={tool === "suggest_range" || undefined} onClick={() => pick("suggest_range")} className="flex-1">
+                    <ScanSearch className="h-4 w-4" aria-hidden />
+                    A passage
+                  </VButton>
+                  <VButton
+                    kind="soft"
+                    active={showWholePageSuggestions || undefined}
+                    onClick={() => {
+                      onToggleWholePageSuggestions();
+                      close();
+                    }}
+                    className="flex-1"
+                  >
+                    Whole page
+                  </VButton>
+                </div>
+                <VButton
+                  disabled={aiReadingPassage}
+                  onClick={() => {
+                    if (canAiVerifySelection) onAiVerifyPassage();
+                    else onSelectTool("suggest_range");
+                    close();
+                  }}
+                  title="Sends only the cut-out passage to be read"
+                  className="mt-2 w-full"
+                >
+                  {aiReadingPassage && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}
+                  {aiReadingPassage ? "Reading the passage…" : canAiVerifySelection ? "Check the pitches with AI" : "Choose a passage to check with AI"}
+                </VButton>
+              </section>
+
+              <VSwitch label="Play a note's pitch on hover" checked={audioPitchPreview} onChange={onToggleAudioPitchPreview} />
+
+              <section>
+                <h3 className="mb-1 font-medium text-stone-100">Style</h3>
+                <div role="radiogroup" aria-label="Fingering style" className="-mx-2">
+                  {[
+                    ...(learnedSamplesCount > 0
+                      ? [{ id: "learned" as CelloStylePresetId, name: "My own", description: `Learned from ${learnedSamplesCount} notes` }]
+                      : []),
+                    ...(Object.entries(CELLO_STYLE_PRESETS) as [Exclude<CelloStylePresetId, "learned">, (typeof CELLO_STYLE_PRESETS)["orchestral"]][]).map(
+                      ([id, meta]) => ({ id: id as CelloStylePresetId, name: meta.name, description: meta.description })
+                    ),
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={celloPreset === p.id}
+                      onClick={() => onSelectCelloPreset(p.id)}
+                      className={`block w-full rounded-xl px-3 py-2 text-left transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                        celloPreset === p.id ? "bg-white/[0.12] text-[#f3efe6]" : "hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      {p.name}
+                      <span className="block text-xs text-stone-400">{p.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeSuggestionCount > 0 && (
+                  <VButton
+                    kind="primary"
+                    onClick={() => {
+                      onAcceptAllSuggestions();
+                      close();
+                    }}
+                  >
+                    Accept all {activeSuggestionCount}
+                  </VButton>
+                )}
+                <VButton
+                  kind="soft"
+                  onClick={() => {
+                    onLearnFromPage();
+                    close();
+                  }}
+                  title="Learn your style from the fingerings you wrote on this page"
+                >
+                  Learn from this page
+                </VButton>
+                {activeSuggestionCount > 0 && (
+                  <VButton
+                    onClick={() => {
+                      onClearSuggestions();
+                      close();
+                    }}
+                  >
+                    Clear
+                  </VButton>
+                )}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* ---- Floating Popover: Strings-First Stamps Palette ---- */}
-      {openPopover === "stamps" && (
-        <div role="menu" style={popoverPos} className="absolute top-full mt-1.5 z-50 w-[340px] sm:w-[400px] max-w-[calc(100%-16px)] rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3">
-          {/* Category Tabs */}
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-900 border border-stone-800">
-            {(
-              [
-                { id: "strings", label: "Strings" },
-                { id: "dynamics", label: "Dynamics" },
-                { id: "accidentals", label: "♯ ♭ ♮" },
-                { id: "rehearsal", label: "Rehearsal" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStampTab(tab.id)}
-                className={`flex-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-                  stampTab === tab.id
-                    ? "bg-[#d4af6a] text-stone-950"
-                    : "text-stone-400 hover:text-stone-200"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+      {optionsSlot &&
+        !cleaningUp &&
+        createPortal(
+          <VFloatBar label="Tool options" key={tool} className="flex min-h-12 flex-wrap items-center justify-center gap-1">
+            {options()}
+          </VFloatBar>,
+          optionsSlot
+        )}
 
-          {/* Stamp Grid */}
-          <div className="grid grid-cols-4 gap-1.5 max-h-72 overflow-y-auto pr-0.5">
-            {visibleStamps.map((preset) => {
-              const selected = tool === "stamp" && activeStamp.id === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.label}
-                  onClick={() => {
-                    onSelectStamp(preset);
-                    onSelectTool("stamp");
-                    setOpenPopover(null);
-                  }}
-                  className={`p-1 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-stretch gap-1 ${FOCUS_RING} ${
-                    selected
-                      ? "border-[#d4af6a] bg-[#d4af6a]/10"
-                      : "border-stone-800 bg-stone-900/80 hover:border-stone-600"
-                  }`}
-                >
-                  <StampPreview preset={preset} color={newMarkColor(preset.type, markStyle, inkColor)} font={markFont} />
-                  <span className="text-[10px] leading-tight text-stone-400 line-clamp-2 min-h-[2lh] px-0.5">
-                    {preset.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Custom Text / Rehearsal Box Quick Entry */}
-          <div className="pt-2 border-t border-stone-800 grid grid-cols-2 gap-2">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!customStampText.trim()) return;
-                onSelectStamp({
-                  id: `custom-${customStampText.trim()}`,
-                  category: "rehearsal",
-                  type: "text",
-                  symbol: customStampText.trim(),
-                  label: "Custom Text",
-                  defaultColor: inkColor,
-                  placement: "exact",
-                });
-                onSelectTool("stamp");
-                setOpenPopover(null);
-              }}
-              className="flex gap-1"
+      {capsuleSlot &&
+        createPortal(
+          <div className={`opus-viewer-fade flex h-11 items-center gap-0.5 pl-1.5 pr-1 max-sm:gap-0 max-sm:pl-1 ${CAPSULE}`}>
+            <label
+              title={`Writing on ${layerName}`}
+              className="relative flex h-9 min-w-0 items-center gap-2 rounded-full px-2.5 hover:bg-white/[0.07] focus-within:ring-2 focus-within:ring-[#d4af6a]/80 max-sm:w-9 max-sm:justify-center max-sm:px-0"
             >
-              <input
-                type="text"
-                value={customStampText}
-                onChange={(e) => setCustomStampText(e.target.value)}
-                placeholder="Custom text..."
-                className="w-full px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100"
-              />
-              <button
-                type="submit"
-                className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer"
+              <LayersIcon className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
+              <span className="max-w-28 truncate text-[13px] font-medium text-stone-100 max-sm:hidden lg:max-w-44">{layerName}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 max-sm:hidden" aria-hidden />
+              <select
+                aria-label="Layer you are writing on"
+                value={activeEditLayerId}
+                onChange={(e) => onChangeActiveEditLayer(e.target.value === "scratch" ? "scratch" : Number(e.target.value))}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               >
-                Use
-              </button>
-            </form>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const val = customRehearsal.trim() || "A";
-                onSelectStamp({
-                  id: `reh-box-${val}`,
-                  category: "rehearsal",
-                  type: "rehearsal",
-                  symbol: val,
-                  label: `Rehearsal [${val}]`,
-                  defaultColor: "#1c1917",
-                  placement: "exact",
-                });
-                onSelectTool("stamp");
-                setOpenPopover(null);
-              }}
-              className="flex gap-1"
-            >
-              <input
-                type="text"
-                value={customRehearsal}
-                onChange={(e) => setCustomRehearsal(e.target.value)}
-                placeholder="[A] / [14]"
-                className="w-full px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] font-mono text-stone-100"
-              />
-              <button
-                type="submit"
-                className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer shrink-0"
-              >
-                [Box]
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ---- Floating Popover: Cello Algorithmic Fingering Suggestions (Admin Beta) ---- */}
-      {noteRecognitionBetaEnabled && openPopover === "fingerings" && (
-        <div style={popoverPos} className="absolute top-full mt-1.5 z-50 w-[330px] max-w-[calc(100%-16px)] rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-              <Wand2 className="w-3.5 h-3.5" />
-              Cello Fingering Engine
-            </div>
-            <span className="text-[10px] text-stone-400">
-              Hybrid Local + AI Vision
+                <option value="scratch">Scratch layer (not saved)</option>
+                {ownedLayers.map((ol) => (
+                  <option key={ol.id} value={ol.id}>
+                    {ol.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="max-sm:hidden">
+              <VSep />
             </span>
-          </div>
-
-          {/* Scope Triggers: Passage vs Whole Page */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectTool("suggest_range");
-                setOpenPopover(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
-                tool === "suggest_range"
-                  ? "bg-emerald-600 border-emerald-500 text-white"
-                  : "bg-stone-900 border-stone-700 hover:border-emerald-600/70 text-stone-200"
-              }`}
-            >
-              <ScanSearch className="w-3.5 h-3.5" />
-              <span>Select Passage</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onToggleWholePageSuggestions();
-                setOpenPopover(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
-                showWholePageSuggestions
-                  ? "bg-emerald-600 border-emerald-500 text-white"
-                  : "bg-stone-900 border-stone-700 hover:border-emerald-600/70 text-stone-200"
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{showWholePageSuggestions ? "Whole Page: ON" : "Whole Page"}</span>
-            </button>
-          </div>
-
-          {/* Optional AI Vision Verification for Selected Passage */}
-          <button
-            type="button"
-            disabled={aiReadingPassage}
-            onClick={() => {
-              if (canAiVerifySelection) {
-                onAiVerifyPassage();
-                setOpenPopover(null);
-              } else {
-                onSelectTool("suggest_range");
-                setOpenPopover(null);
-              }
-            }}
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/70 text-[#e3c27d] text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
-          >
-            {aiReadingPassage ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {aiReadingPassage
-                ? "AI Vision reading passage..."
-                : canAiVerifySelection
-                  ? "AI Verify Selected Passage (Sends Crop Only)"
-                  : "Select a Passage to AI-Verify Pitches & Slurs"}
-            </span>
-          </button>
-
-          <p className="text-[10.5px] text-stone-400 leading-snug">
-            Local CV snaps instantly. For messy 19th-c. scans or tricky accidentals, drag a passage and click <strong className="text-[#e3c27d]">AI Verify</strong> — only that cropped strip is read. Hover + <kbd className="px-1 rounded bg-stone-800 text-stone-300">Alt+↑/↓</kbd> nudges any pitch.
-          </p>
-
-          {/* Style Presets */}
-          <div className="space-y-1.5 pt-2 border-t border-stone-800">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-              Ergonomic Style Profile
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {learnedSamplesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onSelectCelloPreset("learned")}
-                  className={`px-2 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
-                    celloPreset === "learned"
-                      ? "bg-emerald-950/80 border-emerald-500 text-emerald-200"
-                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-300"
-                  }`}
-                >
-                  <div className="font-semibold flex items-center gap-1">
-                    <Brain className="w-3 h-3 text-emerald-400" />
-                    My Learned Style
-                  </div>
-                  <div className="text-[9.5px] text-stone-400">
-                    {learnedSamplesCount} notes learned
-                  </div>
-                </button>
-              )}
-              {(
-                Object.entries(CELLO_STYLE_PRESETS) as [
-                  Exclude<CelloStylePresetId, "learned">,
-                  (typeof CELLO_STYLE_PRESETS)["orchestral"],
-                ][]
-              ).map(([id, meta]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onSelectCelloPreset(id)}
-                  className={`px-2 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
-                    celloPreset === id
-                      ? "bg-emerald-950/80 border-emerald-500 text-emerald-200"
-                      : "bg-stone-900/80 border-stone-800 hover:border-stone-600 text-stone-300"
-                  }`}
-                >
-                  <div className="font-semibold">{meta.name}</div>
-                  <div className="text-[9.5px] text-stone-400 line-clamp-1">
-                    {meta.description}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Actions: Accept All / Learn / Clear */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-800">
-            {activeSuggestionCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  onAcceptAllSuggestions();
-                  setOpenPopover(null);
-                }}
-                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+            <VIcon label="Undo" hint="Undo (⌘Z)" onClick={onUndo} disabled={!canUndo} className="max-sm:!w-8">
+              <Undo2 className="h-4 w-4" aria-hidden />
+            </VIcon>
+            <VIcon label="Redo" hint="Redo (⌘⇧Z)" onClick={onRedo} disabled={!canRedo} className="max-sm:!w-8">
+              <Redo2 className="h-4 w-4" aria-hidden />
+            </VIcon>
+            {activeEditLayerId !== "scratch" && (
+              <VButton
+                kind={dirty || savingPage ? "primary" : "quiet"}
+                onClick={onSavePage}
+                disabled={savingPage || !canSavePage}
+                className={`max-sm:!px-3 ${dirty || savingPage ? "" : "max-sm:hidden"}`}
               >
-                <Check className="w-3.5 h-3.5" />
-                Accept All ({activeSuggestionCount})
-              </button>
+                {savingPage && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}
+                <span>
+                  {dirty ? "Save" : "Saved"}
+                  {dirty && unsavedPages > 1 && <span className="max-sm:hidden"> {unsavedPages} pages</span>}
+                </span>
+              </VButton>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                onLearnFromPage();
-                setOpenPopover(null);
-              }}
-              title="Update your adaptive cello profile from your manual fingerings on this page"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[11px] font-medium text-[#e3c27d] cursor-pointer"
-            >
-              <Brain className="w-3 h-3" />
-              Learn
-            </button>
-            {activeSuggestionCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClearSuggestions();
-                  setOpenPopover(null);
-                }}
-                className="px-2 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-[11px] text-stone-400 hover:text-stone-200 cursor-pointer"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ---- Floating Popover: Ink, colours & font ---- */}
-      {openPopover === "color" && (
-        <div style={popoverPos} className="absolute top-full mt-1.5 z-50 w-[320px] max-w-[calc(100%-16px)] max-h-[70vh] overflow-y-auto rounded-xl bg-[#191613] border border-stone-700 shadow-2xl p-3 space-y-3.5">
-          <section className="space-y-1.5">
-            <h3 className="text-xs font-semibold text-[#f3efe6]">Ink</h3>
-            <p className="text-[11px] text-stone-400 leading-snug">Pen and highlighter always use this ink.</p>
-            <div className="flex items-center gap-2">
-              {INK_PALETTE.map((c) => (
-                <button
-                  key={c.hex}
-                  type="button"
-                  title={c.label}
-                  aria-label={`${c.label} ink`}
-                  aria-pressed={inkColor === c.hex}
-                  onClick={() => onChangeInkColor(c.hex)}
-                  className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-transform ${FOCUS_RING} ${
-                    inkColor === c.hex ? "border-white scale-110" : "border-stone-600 hover:border-stone-400"
-                  }`}
-                  style={{ backgroundColor: c.hex }}
-                />
-              ))}
-            </div>
-          </section>
-
-          <section className="space-y-1.5 pt-3 border-t border-stone-800">
-            <h3 className="text-xs font-semibold text-[#f3efe6]">Mark colours</h3>
-            <div role="radiogroup" aria-label="Mark colours" className="space-y-1">
-              {MARK_COLOR_MODES.map((m) => {
-                const on = markStyle.colorMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => onChangeMarkStyle({ ...markStyle, colorMode: m.id })}
-                    className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-lg text-left cursor-pointer transition-colors ${FOCUS_RING} ${
-                      on ? "bg-[#d4af6a]/15" : "hover:bg-stone-800"
-                    }`}
-                  >
-                    <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${on ? "text-[#d4af6a]" : "opacity-0"}`} />
-                    <span>
-                      <span className={`block text-xs font-medium ${on ? "text-[#f3efe6]" : "text-stone-200"}`}>{m.label}</span>
-                      <span className="block text-[11px] text-stone-400 leading-snug">{m.hint}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {markStyle.colorMode === "custom" && (
-              <div className="mt-1 space-y-1.5 rounded-lg bg-stone-950/60 border border-stone-800 p-2">
-                {MARK_CATEGORIES.map((cat) => {
-                  const current = markStyle.customPalette[cat.id];
-                  const setColor = (hex: string) =>
-                    onChangeMarkStyle({
-                      ...markStyle,
-                      customPalette: { ...markStyle.customPalette, [cat.id]: hex },
-                    });
-                  return (
-                    <div key={cat.id} className="flex items-center gap-2">
-                      <span
-                        className="w-12 h-6 shrink-0 rounded bg-[#f3efe6] flex items-center justify-center text-[13px] font-bold"
-                        style={{ color: current, fontFamily: cat.id === "dynamics" ? DYNAMIC_FONT_FAMILY : markFont, fontStyle: cat.id === "dynamics" ? "italic" : undefined }}
-                        aria-hidden="true"
-                      >
-                        {cat.example}
-                      </span>
-                      <span className="flex-1 min-w-0 text-[11px] text-stone-300 truncate">{cat.label}</span>
-                      <div className="flex items-center gap-1">
-                        {INK_PALETTE.map((c) => (
-                          <button
-                            key={c.hex}
-                            type="button"
-                            title={c.label}
-                            aria-label={`${cat.label}: ${c.label}`}
-                            aria-pressed={current === c.hex}
-                            onClick={() => setColor(c.hex)}
-                            className={`w-4 h-4 rounded-full border cursor-pointer ${FOCUS_RING} ${
-                              current === c.hex ? "border-white ring-1 ring-white/70" : "border-stone-600"
-                            }`}
-                            style={{ backgroundColor: c.hex }}
-                          />
-                        ))}
-                        <label
-                          title="Any colour"
-                          className="relative w-4 h-4 rounded-full border border-dashed border-stone-500 cursor-pointer overflow-hidden focus-within:ring-2 focus-within:ring-[#d4af6a]/70"
-                        >
-                          <span className="sr-only">{`${cat.label}: any colour`}</span>
-                          <input
-                            type="color"
-                            value={current}
-                            onChange={(e) => setColor(e.target.value)}
-                            className="absolute inset-0 opacity-0 cursor-pointer"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-1.5 pt-3 border-t border-stone-800">
-            <h3 className="text-xs font-semibold text-[#f3efe6]">Fingering & text font</h3>
-            <div role="radiogroup" aria-label="Fingering and text font" className="grid grid-cols-3 gap-1.5">
-              {MARK_FONTS.map((f) => {
-                const on = markStyle.font === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    title={f.hint}
-                    onClick={() => onChangeMarkStyle({ ...markStyle, font: f.id })}
-                    className={`flex flex-col items-stretch gap-1 p-1 rounded-lg border cursor-pointer transition-colors ${FOCUS_RING} ${
-                      on ? "border-[#d4af6a] bg-[#d4af6a]/10" : "border-stone-800 hover:border-stone-600"
-                    }`}
-                  >
-                    <span
-                      className="h-8 rounded bg-[#f3efe6] text-[#1c1917] flex items-center justify-center text-[15px] font-bold"
-                      style={{ fontFamily: f.family }}
-                      aria-hidden="true"
-                    >
-                      1 4 ϙ
-                    </span>
-                    <span className={`text-[10px] ${on ? "text-[#f3efe6]" : "text-stone-400"}`}>{f.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[11px] text-stone-400 leading-snug">
-              Saved in this browser. Shared layers keep their data; only how you see them changes.
-            </p>
-          </section>
-        </div>
-      )}
+            <VButton kind="soft" onClick={onDone} title="Put the tools away (Esc)" className="max-sm:!px-3">
+              Done
+            </VButton>
+          </div>,
+          capsuleSlot
+        )}
     </div>
   );
 }

@@ -2,43 +2,29 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  X,
-  Upload,
-  ChevronLeft,
-  ChevronRight,
-  ZoomIn,
-  ZoomOut,
-  Eye,
-  EyeOff,
-  Layers,
-  Loader2,
-  CheckCircle2,
-  SlidersHorizontal,
-  Sparkles,
-  GitFork,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Wand2,
-  Check,
-  Brain,
-  FlaskConical,
-  ExternalLink,
-  HardDrive,
-  ArrowLeft,
-  Maximize2,
-  Minimize2,
-  MoreHorizontal,
-  PenLine,
-  Rows3,
-  ChevronDown,
   AlertTriangle,
+  ArrowLeft,
   Bookmark,
   BrushCleaning,
   Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
-  Play,
-  Plus,
-  Radio,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
+  MoveHorizontal,
+  PenLine,
+  Rows3,
+  SlidersHorizontal,
+  Upload,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
@@ -46,10 +32,7 @@ import { CleanupBar, CleanupOverlay, placeMaskPath, usePrintedCleanup, type Clea
 import {
   ADDED,
   ERASED,
-  InkPicker,
   loadOwnInks,
-  PhotoHistory,
-  shortDate,
   storeOwnInks,
   VersionPill,
 } from "@/components/ScorePdfLayerTools";
@@ -69,19 +52,39 @@ import {
   type Look,
   type PhotoVersion,
 } from "@/lib/pencil-history";
-import { ScoreViewerVideoTile, type Corner as VideoCorner } from "@/components/ScoreViewerVideoTile";
+import { ScoreViewerVideoTile, TILE_SPAN } from "@/components/ScoreViewerVideoTile";
+import { NowCapsule, ViewerRail, type RailItem, type ViewerPanelId } from "@/components/ScoreViewerChrome";
 import {
-  BarMapControl,
+  CAPSULE,
+  FLOAT,
+  VButton,
+  VFloatBar,
+  VFOCUS,
+  VIcon,
+  VMenu,
+  VMenuRow,
+  VPanel,
+  VRule,
+  VSegmented,
+  VSep,
+  VSwitch,
+  WELL,
+} from "@/components/ScoreViewerUi";
+import { LayersPanel, ViewPanel, type LayerRow } from "@/components/ScorePdfLayersPanel";
+import {
   BarMapEditDock,
   BarMapPageOverlay,
+  BarMapPanel,
   BarMapSyncDock,
+  barsOffered,
+  toRoman,
   useScorePdfBarMap,
 } from "@/components/ScorePdfBarMap";
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { rememberPdfFit } from "@/lib/pdf-fit";
 import { partLabel, partNameFromFile, partRank } from "@/lib/score-parts";
 import { ComparePanel, type ComparePart, type CompareView, type Crop, type MarkSpot, type PlacePoint } from "@/components/ScorePdfCompare";
-import { PhotosMenu } from "@/components/ScorePdfPhotos";
+import { PhotosPanel } from "@/components/ScorePdfPhotos";
 import type {
   Json,
   ScoreFile,
@@ -369,6 +372,18 @@ function resolvePdfGesture(
   };
 }
 
+/** Keys that pick a tool while writing */
+const TOOL_KEYS: Record<string, PdfToolMode> = {
+  v: "select",
+  p: "pen",
+  h: "highlighter",
+  e: "eraser",
+  g: "gesture",
+  w: "sweep_bow",
+  s: "slur",
+  m: "whiteout",
+};
+
 const LAYER_COLORS: Record<string, string> = {
   bowings: "#b91c1c",
   fingerings: "#1d4ed8",
@@ -483,11 +498,17 @@ export function ScorePdfPreviewModal({
   // Visual tuning & Window mode
   const [overlayOpacity, setOverlayOpacity] = useState(0.95);
   const [markScale, setMarkScale] = useState(1.0);
-  const [showSidebar, setShowSidebar] = useState(true);
+  /** The one panel open beside the page */
+  const [panel, setPanel] = useState<ViewerPanelId | null>(null);
+  // Places in the frame the writing tools draw into
+  const [capsuleSlot, setCapsuleSlot] = useState<HTMLElement | null>(null);
+  const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
+  const [flyoutOpen, setFlyoutOpen] = useState(false);
+  /** The bar at the foot of the page: its height, and whether the video has to step over it */
+  const [footEl, setFootEl] = useState<HTMLElement | null>(null);
+  const [foot, setFoot] = useState({ h: 0, tight: false });
   // Real browser full screen (the whole page, so the docked video stays visible)
   const [isFullscreen, setIsFullscreenState] = useState(false);
-  // Which corner the video tile is in (null: no tile), so Annotate can step aside
-  const [videoCorner, setVideoCorner] = useState<VideoCorner | null>(null);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
   const renderedPageRef = useRef(0);
   const pseudoFullscreenRef = useRef(false);
@@ -544,7 +565,6 @@ export function ScorePdfPreviewModal({
     if (!isOpen) setIsFullscreen(false);
     return () => setIsFullscreen(false);
   }, [isOpen, setIsFullscreen]);
-  const [showOtherEditions, setShowOtherEditions] = useState(false);
 
   // Phase 20: Score-Synced Rehearsal Letters, Form Landmarks & Auto-Turning Follower
   const globalPlayer = useGlobalPlayer();
@@ -553,16 +573,15 @@ export function ScorePdfPreviewModal({
   const [autoFollowScore, setAutoFollowScore] = useState(true);
 
   // Top bar menus (one open at a time) and read / annotate mode
-  const [openBarMenu, setOpenBarMenu] = useState<"jump" | "zoom" | "more" | "photos" | null>(null);
+  const [openBarMenu, setOpenBarMenu] = useState<"jump" | "zoom" | "more" | null>(null);
   const jumpMenuRef = useRef<HTMLDivElement | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const photosMenuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!openBarMenu) return;
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
-      if ([jumpMenuRef, zoomMenuRef, moreMenuRef, photosMenuRef].some((r) => r.current?.contains(t))) return;
+      if ([jumpMenuRef, zoomMenuRef, moreMenuRef].some((r) => r.current?.contains(t))) return;
       setOpenBarMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -580,6 +599,8 @@ export function ScorePdfPreviewModal({
   }, [openBarMenu]);
   /** Reading by default: the markup tools float over the score only while annotating. */
   const [annotating, setAnnotating] = useState(false);
+  /** Checking what a photo added; mirrors `pencil.active`, which is known further down */
+  const [checkingPhoto, setCheckingPhoto] = useState(false);
   useEffect(() => {
     try {
       if (window.localStorage.getItem("opus_viewer_annotating_v1") === "1") setAnnotating(true);
@@ -608,6 +629,14 @@ export function ScorePdfPreviewModal({
   const swipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const [stampingLandmarkId, setStampingLandmarkId] = useState<number | null>(null);
   const [showStampMenu, setShowStampMenu] = useState(false);
+  useEffect(() => {
+    if (!showStampMenu) return;
+    const onDown = (e: PointerEvent) => {
+      if (!moreMenuRef.current?.contains(e.target as Node)) setShowStampMenu(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
+  }, [showStampMenu]);
   const [newStampMark, setNewStampMark] = useState("");
   const [newStampLabel, setNewStampLabel] = useState("");
   const [creatingStampLm, setCreatingStampLm] = useState(false);
@@ -769,10 +798,33 @@ export function ScorePdfPreviewModal({
     setZoom(Math.min(3, Math.max(0.3, Number((inner / basePageSize.w).toFixed(3)))));
   }, [basePageSize.w]);
 
-  // Phones: start in reading mode, panel closed, page fitted to the width
+  /** Zoom so a whole page is in view. */
+  const fitPageHeight = () => {
+    const el = scrollContainerRef.current;
+    if (!el || !basePageSize.h) return;
+    const cs = getComputedStyle(el);
+    const inner = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    if (inner > 0) setZoom(Math.min(3, Math.max(0.3, Number((inner / basePageSize.h).toFixed(3)))));
+  };
   useEffect(() => {
-    if (isPhone && isOpen) setShowSidebar(false);
-  }, [isPhone, isOpen]);
+    const area = scoreAreaRef.current;
+    if (!footEl || !area) {
+      setFoot({ h: 0, tight: false });
+      return;
+    }
+    const measure = () => {
+      const h = footEl.offsetHeight;
+      const tight = footEl.offsetWidth > area.clientWidth - 2 * TILE_SPAN;
+      setFoot((f) => (f.h === h && f.tight === tight ? f : { h, tight }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(footEl);
+    ro.observe(area);
+    return () => ro.disconnect();
+  }, [footEl]);
+
+  // Phones: start with the page fitted to the width
   useEffect(() => {
     if (isPhone && isOpen && pdfDoc) fitPageWidth();
   }, [isPhone, isOpen, pdfDoc, fitPageWidth]);
@@ -784,6 +836,13 @@ export function ScorePdfPreviewModal({
     setDockCompact(true);
     return () => setDockCompact(false);
   }, [isOpen, setDockCompact]);
+
+  // Notices leave by themselves once there was time to read them
+  useEffect(() => {
+    if (!statusToast) return;
+    const t = window.setTimeout(() => setStatusToast(null), 4000 + statusToast.length * 60);
+    return () => window.clearTimeout(t);
+  }, [statusToast]);
 
   // Match result: a brief confirmation, or a warning that stays until dismissed
   const toastedMatchRef = useRef<string | null>(null);
@@ -1004,10 +1063,67 @@ export function ScorePdfPreviewModal({
     numPages,
     currentPage,
     pageOffset,
-    autoFollow: autoFollowScore,
+    // Never turn the page under someone's pen
+    autoFollow: autoFollowScore && !annotating && !checkingPhoto,
     setCurrentPage,
     toast: showBarMapToast,
   });
+
+  // ---- Finding a bar on the page ----
+  const footRef = useRef(foot);
+  footRef.current = foot;
+  /** Brings a spot of the open page into view, if it isn't already */
+  const showOnPage = useCallback((box: { x0: number; x1: number; y0: number; y1: number }) => {
+    const el = scrollContainerRef.current;
+    const page = canvasRef.current?.getBoundingClientRect();
+    if (!el || !page?.height) return;
+    const view = el.getBoundingClientRect();
+    const room = view.height - footRef.current.h;
+    const top = page.top - view.top + box.y0 * page.height;
+    const bottom = page.top - view.top + box.y1 * page.height;
+    const left = page.left - view.left + box.x0 * page.width;
+    const right = page.left - view.left + box.x1 * page.width;
+    const dy = top < 12 || bottom > room - 12 ? top - Math.max(24, room * 0.22) : 0;
+    const dx = left < 8 || right > view.width - 8 ? left - view.width * 0.2 : 0;
+    if (!dx && !dy) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollBy({ left: dx, top: dy, behavior: calm ? "auto" : "smooth" });
+  }, []);
+  /** The bar somebody asked for: lit up once */
+  const [foundBar, setFoundBar] = useState<{ index: number; id: number } | null>(null);
+  const findBar = (n: string) => {
+    const index = barMap.measures.findIndex((m) => m.n === n);
+    const box = barMap.bars[index];
+    if (!box) return;
+    setCurrentPage(Math.max(1, Math.min(numPages || 1, box.p - pageOffset)));
+    setFoundBar({ index, id: Date.now() });
+  };
+  const foundBox = foundBar ? barMap.bars[foundBar.index] : undefined;
+  const foundHere = foundBox && foundBox.p === canonicalPage && !barMap.editing ? foundBox : null;
+  useEffect(() => {
+    if (!foundBar) return;
+    // Once the page it is on has its size
+    const raf = requestAnimationFrame(() => foundHere && showOnPage(foundHere));
+    const done = window.setTimeout(() => setFoundBar(null), 1600);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(done);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foundBar?.id, foundHere !== null]);
+  // While the music plays, keep the line it is on in view. Only when it moves to another
+  // line, so scrolling away to look at something is left alone
+  const playingBox =
+    barMap.isPlaying && barMap.active && autoFollowScore && !annotating && !checkingPhoto && !barMap.editing
+      ? barMap.bars[barMap.active.index]
+      : undefined;
+  const playingLine = playingBox && playingBox.p === canonicalPage ? `${playingBox.p}:${Math.round(playingBox.y0 * 30)}` : null;
+  useEffect(() => {
+    if (!playingLine || !playingBox) return;
+    const raf = requestAnimationFrame(() => showOnPage(playingBox));
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playingLine, showOnPage]);
 
   // Auto-turn PDF page when the persistent YouTube player crosses a stamped landmark
   useEffect(() => {
@@ -1015,6 +1131,8 @@ export function ScorePdfPreviewModal({
       !isOpen ||
       !pdfDoc ||
       !autoFollowScore ||
+      annotating ||
+      checkingPhoto ||
       !globalPlayer.isPlaying ||
       globalPlayer.track?.workId !== workId
     ) {
@@ -1033,15 +1151,15 @@ export function ScorePdfPreviewModal({
     if (targetPdfPage !== currentPage) {
       setCurrentPage(targetPdfPage);
       setStatusToast(
-        `Auto-turned to p.${targetPdfPage} — ${
-          activeLm.rehearsal_mark ? `[${activeLm.rehearsal_mark}] ` : ""
-        }${activeLm.label}`
+        `Page ${targetPdfPage}: ${activeLm.rehearsal_mark ? `${activeLm.rehearsal_mark}, ` : ""}${activeLm.label}`
       );
     }
   }, [
     isOpen,
     pdfDoc,
     autoFollowScore,
+    annotating,
+    checkingPhoto,
     globalPlayer.isPlaying,
     globalPlayer.track?.workId,
     globalPlayer.activeLandmark,
@@ -1057,13 +1175,13 @@ export function ScorePdfPreviewModal({
       if (stampingLandmarkId === null) return;
       if (!activeScoreFileId) {
         setStatusToast(
-          "Save this PDF's fingerprint to the Opus Registry first so rehearsal stamps can bind to this edition."
+          "Add this PDF to the archive first, under View. Rehearsal marks belong to an edition."
         );
         setStampingLandmarkId(null);
         return;
       }
       if (!userId) {
-        setStatusToast("Sign in to stamp rehearsal letters onto this edition.");
+        setStatusToast("Sign in to put rehearsal marks on this edition.");
         setStampingLandmarkId(null);
         return;
       }
@@ -1096,9 +1214,7 @@ export function ScorePdfPreviewModal({
       });
       setStampingLandmarkId(null);
       setStatusToast(
-        `Stamped ${lm?.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${
-          lm?.label ?? "landmark"
-        } on p.${canonicalPage}.`
+        `Placed ${lm?.rehearsal_mark ? `${lm.rehearsal_mark}, ` : ""}${lm?.label ?? "the mark"} on page ${canonicalPage}.`
       );
     },
     [stampingLandmarkId, activeScoreFileId, userId, workLandmarks, canonicalPage]
@@ -1109,7 +1225,7 @@ export function ScorePdfPreviewModal({
     const mark = newStampMark.trim() || null;
     if (!label) return;
     if (!userId) {
-      setStatusToast("Sign in to add new rehearsal letters or section landmarks.");
+      setStatusToast("Sign in to add rehearsal marks.");
       return;
     }
     setCreatingStampLm(true);
@@ -1143,9 +1259,7 @@ export function ScorePdfPreviewModal({
       setShowStampMenu(false);
       setStampingLandmarkId(data.id);
       setStatusToast(
-        `Click anywhere on p.${currentPage} to stamp ${
-          data.rehearsal_mark ? `[${data.rehearsal_mark}] ` : ""
-        }${data.label}.`
+        `Click where ${data.rehearsal_mark ? `${data.rehearsal_mark}, ` : ""}${data.label} begins on the page.`
       );
     } finally {
       setCreatingStampLm(false);
@@ -1175,9 +1289,7 @@ export function ScorePdfPreviewModal({
         globalPlayer.jumpToLandmark(lm.id);
       } else if (!stamped) {
         setStatusToast(
-          `Start a recording in the bottom player or stamp ${
-            lm.rehearsal_mark ? `[${lm.rehearsal_mark}]` : lm.label
-          } onto this PDF first.`
+          `${lm.rehearsal_mark ?? lm.label} isn't on this PDF yet. Place it from the More menu, or start a recording to hear it.`
         );
       }
     },
@@ -1781,7 +1893,7 @@ export function ScorePdfPreviewModal({
   const cannotSavePencil = !accessToken
     ? "Sign in to save it to your layers."
     : activeScoreFileId === null && !listsPartOnSave
-      ? "This PDF isn't listed in the archive, so it has no layers yet: export the PDF to keep the pencil, or list it under PDF fingerprint in the side panel."
+      ? "This PDF isn't in the archive, so it has no layers yet. Export it to keep the pencil, or add it to the archive under View."
       : null;
   // The same part again: carry on with the layer that holds its last photo
   const photoLayer = useMemo(() => {
@@ -1883,7 +1995,7 @@ export function ScorePdfPreviewModal({
     if (!worth.includes(canonicalPage) && worth.length) {
       setCurrentPage(Math.max(1, Math.min(numPages || 1, Math.min(...worth) - pageOffset)));
     }
-    if (isPhone) setShowSidebar(false);
+    if (isPhone) setPanel(null);
   };
 
   const putLayerPages = async (layerId: number, next: Map<number, PageDataBucket>) => {
@@ -2097,13 +2209,14 @@ export function ScorePdfPreviewModal({
     setStatusToast(
       compared > 0 && added + erased === 0
         ? "Saved. Nothing has changed since the last photo."
-        : "Saved. You'll find it under Photos in the top bar."
+        : "Saved. You'll find it under Photos."
     );
   };
 
   // ---- Leaving the score or opening another part ----
   /** What to do once the reader accepts losing marks that aren't saved */
   const [leaveAsk, setLeaveAsk] = useState<(() => void) | null>(null);
+  useEffect(() => setCheckingPhoto(pencil.active), [pencil.active]);
   const pencilAtRisk =
     (pencil.active && pencil.kept > 0 && pencil.savedTo === null) ||
     Object.values(scratchPages).some((b) => b.marks.some((m) => m.takenOn && isCurrent(m)));
@@ -2120,6 +2233,26 @@ export function ScorePdfPreviewModal({
     if (pencilAtRisk || pencilHasNews) setLeaveAsk(() => then);
     else then();
   };
+  // Keyboard focus moves into the viewer, doesn't wander to the page behind it, and goes back after
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const before = document.activeElement as HTMLElement | null;
+    if (!rootRef.current?.contains(before)) rootRef.current?.focus({ preventScroll: true });
+    const keepIn = (e: FocusEvent) => {
+      const root = rootRef.current;
+      const to = e.target as HTMLElement | null;
+      // The player bar and its video belong to the open score too
+      if (!root || !to || root.contains(to) || to.closest("[data-dock-bar], [role=dialog]") || to.tagName === "IFRAME") return;
+      if (to.closest("main, header, footer")) root.focus({ preventScroll: true });
+    };
+    document.addEventListener("focusin", keepIn);
+    return () => {
+      document.removeEventListener("focusin", keepIn);
+      if (before?.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
   const leaveRef = useRef(leave);
   leaveRef.current = leave;
   const closePencil = pencil.close;
@@ -2253,7 +2386,7 @@ export function ScorePdfPreviewModal({
       }),
     }));
     if (flipped > 0) {
-      setStatusToast(`Reversed ${flipped} bowing${flipped === 1 ? "" : "s"} (⊓ ↔ ∨).`);
+      setStatusToast(`Turned ${flipped} bowing${flipped === 1 ? "" : "s"} round.`);
     }
   }, [selectedMarkIds, mutateActivePage]);
 
@@ -2293,7 +2426,7 @@ export function ScorePdfPreviewModal({
     mutateActivePage((b) => ({ ...b, marks: [...b.marks, ...clones] }));
     setSelectedMarkIds(new Set(newIds));
     setTool("select");
-    setStatusToast(`Duplicated ${clones.length} mark${clones.length === 1 ? "" : "s"} — drag to align on the next bar.`);
+    setStatusToast(`Copied ${clones.length} mark${clones.length === 1 ? "" : "s"}. Drag ${clones.length === 1 ? "it" : "them"} into place.`);
   }, [selectedMarkIds, getActiveBucket, activeEditLayerId, canonicalPage, mutateActivePage]);
 
   // Global keyboard shortcuts (Undo/Redo, Duplicate, Delete, Tools, Page Nav)
@@ -2323,6 +2456,25 @@ export function ScorePdfPreviewModal({
         }
         if (selectedMarkIds.size > 0) {
           setSelectedMarkIds(new Set());
+          return;
+        }
+        // One step back at a time: the notice, the tools, the panel, then the score
+        if (showStampMenu || stampingLandmarkId !== null) {
+          setShowStampMenu(false);
+          setStampingLandmarkId(null);
+          return;
+        }
+        if (annotating && pdfDoc) {
+          cleanup.setActive(false);
+          setAnnotating(false);
+          return;
+        }
+        if (panel) {
+          setPanel(null);
+          return;
+        }
+        if (compare) {
+          setCompare(null);
           return;
         }
         closeViewer();
@@ -2413,26 +2565,13 @@ export function ScorePdfPreviewModal({
         setCurrentPage((p) => (numPages > 0 ? Math.min(numPages, p + 1) : p));
       } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         setCurrentPage((p) => Math.max(1, p - 1));
-      } else if (k === "g") {
-        setTool("gesture");
-      } else if (k === "w") {
-        setTool("sweep_bow");
-      } else if (k === "s") {
-        setTool("slur");
-      } else if (k === "m") {
-        setTool("whiteout");
-      } else if (k === "p") {
-        setTool("pen");
-      } else if (k === "h") {
-        setTool("highlighter");
-      } else if (k === "v") {
-        setTool("select");
-      } else if (k === "e") {
-        setTool("eraser");
-      } else if (k === "n") {
+      } else if (annotating && !meta && TOOL_KEYS[k]) {
+        cleanup.setActive(false);
+        setTool(TOOL_KEYS[k]);
+      } else if (k === "n" && annotating) {
         setSnapToNote((v) => !v);
-      } else if (k === "l") {
-        setShowSidebar((v) => !v);
+      } else if (k === "l" && !meta) {
+        setPanel((p) => (p === "layers" ? null : "layers"));
       } else if (k === "f" && !noteRecognitionActive && !meta) {
         setIsFullscreen((v) => !v);
       } else if (k === "f" && noteRecognitionActive) {
@@ -2451,6 +2590,13 @@ export function ScorePdfPreviewModal({
     isOpen,
     closeViewer,
     leaveAsk,
+    showStampMenu,
+    stampingLandmarkId,
+    annotating,
+    panel,
+    compare,
+    pdfDoc,
+    cleanup,
     numPages,
     currentPage,
     hoveredSnapNote,
@@ -3406,7 +3552,7 @@ export function ScorePdfPreviewModal({
           );
           if (hitOther) {
             setStatusToast(
-              `That mark belongs to another layer ("${layer.title}"). Switch "Drawing on" to it, hide it in the Layers sidebar (eye icon), or Fork it to edit.`
+              `That mark is on “${layer.title}”. Choose that layer at the top, or press Copy to edit under Layers.`
             );
             break;
           }
@@ -3961,10 +4107,10 @@ export function ScorePdfPreviewModal({
           }));
           setTool("gesture");
           setStatusToast(
-            `Suggested cello fingerings for ${picked.length} note${picked.length === 1 ? "" : "s"} — click any emerald ghost to accept or drag Quick Gesture to pin your own.`
+            `Suggested cello fingerings for ${picked.length} note${picked.length === 1 ? "" : "s"}. Click one to keep it, or write your own over it.`
           );
         } else {
-          setStatusToast("No detected noteheads inside that box — drag directly across the notes.");
+          setStatusToast("No notes found in that box. Drag across the noteheads.");
         }
       }
       setSuggestDragBox(null);
@@ -3996,7 +4142,7 @@ export function ScorePdfPreviewModal({
     if (sweepState) {
       if (sweepState.mode === "flip" && sweepState.flippedCount === 0) {
         setStatusToast(
-          "No existing bowings on your active layer under that sweep — mark bowings first, or switch Sweep to Paint (⊓∨)."
+          "No bowings of yours under that sweep. To write new ones, choose down-up or up-down below."
         );
       }
       setSweepState(null);
@@ -4114,7 +4260,7 @@ export function ScorePdfPreviewModal({
   function eraseItem(layerKey: number | "scratch", kind: "mark" | "stroke", itemId: string) {
     if (tool !== "eraser") return;
     if (layerKey !== activeEditLayerId) {
-      setStatusToast("You can only erase marks on your active editable layer (or Fork a public layer first).");
+      setStatusToast("That mark is on another layer. Choose that layer at the top, or press Copy to edit under Layers.");
       return;
     }
     mutateActivePage((b) =>
@@ -4126,7 +4272,7 @@ export function ScorePdfPreviewModal({
 
   async function handleSaveActivePage() {
     if (activeEditLayerId === "scratch" || !accessToken) {
-      setStatusToast("Create or fork a layer first to persist markings to Opus Archive.");
+      setStatusToast("Start a layer of your own first, under Layers. Then your marks can be saved.");
       return;
     }
     const lid = activeEditLayerId;
@@ -4179,7 +4325,7 @@ export function ScorePdfPreviewModal({
           }));
         }
         setStatusToast(
-          toSave.length === 1 ? `Saved page ${toSave[0]} to Opus Archive.` : `Saved ${toSave.length} pages to Opus Archive.`
+          toSave.length === 1 ? `Saved page ${toSave[0]}.` : `Saved ${toSave.length} pages.`
         );
         onLayersUpdated?.();
       }
@@ -4193,7 +4339,7 @@ export function ScorePdfPreviewModal({
       window.location.href = "/studio";
       return;
     }
-    setStatusToast("Forking layer into your editable workspace...");
+    setStatusToast("Copying the layer…");
     const res = await fetch(`/api/v1/scores/layers/${layer.id}`, {
       method: "PATCH",
       headers: {
@@ -4210,11 +4356,11 @@ export function ScorePdfPreviewModal({
       const data = (await res.json()) as { forked_layer_id?: number };
       if (data.forked_layer_id) {
         setActiveEditLayerId(data.forked_layer_id);
-        setStatusToast("Forked! You can now add/erase marks and save directly to Opus Archive.");
+        setStatusToast("This copy is yours. Change it as you like.");
         onLayersUpdated?.();
       }
     } else {
-      setStatusToast("Could not fork layer.");
+      setStatusToast("Couldn't copy the layer.");
     }
   }
 
@@ -4250,16 +4396,16 @@ export function ScorePdfPreviewModal({
 
   async function handleSaveFingerprintToRegistry() {
     if (!accessToken || !pdfFile || !fileSha256) {
-      setStatusToast("Sign in via My Studio to save PDF fingerprints to the registry.");
+      setStatusToast("Sign in to add this PDF to the archive.");
       return;
     }
     setSavingFingerprint(true);
     try {
       await registerOpenPdf();
-      setStatusToast(`Saved SHA-256 + ${computedFingerprints.length} perceptual page hashes to Opus Archive.`);
+      setStatusToast("This edition is in the archive now. Layers and bars can be shared on it.");
       onLayersUpdated?.();
     } catch (err) {
-      setStatusToast(`Could not save fingerprints: ${err instanceof Error ? err.message : "unknown error"}`);
+      setStatusToast(`Couldn't add this PDF: ${err instanceof Error ? err.message : "unknown error"}`);
     } finally {
       setSavingFingerprint(false);
     }
@@ -5042,14 +5188,6 @@ export function ScorePdfPreviewModal({
           .sort((a, b) => a - b);
   const activeLayerDirty = unsavedPages.length > 0;
 
-  const totalVisibleMarksOnPage =
-    layers.reduce((sum, l) => {
-      if (!visibleLayerIds.has(l.id)) return sum;
-      const b = layerPagesById[l.id]?.[canonicalPage];
-      return sum + (b ? b.marks.filter(isCurrent).length + b.strokes.length : 0);
-    }, 0) +
-    ((scratchPages[canonicalPage]?.marks.filter(isCurrent).length ?? 0) +
-      (scratchPages[canonicalPage]?.strokes.length ?? 0));
 
   const activeBucketForSelection = getActiveBucket(activeEditLayerId, canonicalPage);
   const selectedHasBowings =
@@ -5099,413 +5237,467 @@ export function ScorePdfPreviewModal({
   const openVersionHere =
     openVersion && visibleLayerBuckets.find((b) => b.key === photoView?.layerId)?.marks.map((m) => m.look);
 
+  // ---- What the frame shows ----
+  const pagesHere = barMap.bars.flatMap((b, i) => (b.p - pageOffset === currentPage ? [i] : []));
+  const barsHere: [string, string] | null =
+    pdfDoc && !barMap.editing && pagesHere.length
+      ? [barMap.measures[pagesHere[0]]?.n ?? "", barMap.measures[pagesHere[pagesHere.length - 1]]?.n ?? ""]
+      : null;
+  const movementName = (n: number) => {
+    const label = barMap.movementOptions.find((m) => m.number === n)?.label ?? `Movement ${n}`;
+    return label.replace(/^\s*\d+[.)]\s*/, "");
+  };
+  const soundingBar =
+    pdfDoc && barMap.playingThisWork && barMap.active && !barMap.editing
+      ? (barMap.measures[barMap.active.index]?.n ?? null)
+      : null;
+  const mappedMovements = barMap.movementOptions.filter((m) => barMap.maps[m.number]);
+  const busyWithBars = barMap.editing || Boolean(barMap.sync);
+  const showComparison = Boolean(compare && pdfDoc && !annotating && !pencil.active && !busyWithBars);
+  const layerRow = (layer: ScoreLayer): LayerRow => {
+    const pagesMap = layerPagesById[layer.id] ?? {};
+    const owned = Boolean(userId && layer.owner_user_id === userId);
+    const ink = inkOfLayer(layer.id);
+    const versions = photoVersions.get(layer.id) ?? [];
+    const live = versions.length ? Object.values(pagesMap).flatMap((b) => b.marks.filter(isCurrent)) : [];
+    return {
+      id: layer.id,
+      title: layer.title,
+      type: layer.layer_type,
+      author: layer.author_name,
+      visible: visibleLayerIds.has(layer.id),
+      dot: ink ?? LAYER_COLORS[layer.layer_type] ?? "#d4af6a",
+      ink,
+      pages: Object.entries(pagesMap)
+        .filter(([, b]) => b.marks.some(isCurrent) || b.strokes.length > 0)
+        .map(([n]) => Number(n))
+        .sort((a, b) => a - b),
+      owned,
+      canFork: !owned && Boolean(accessToken),
+      versions,
+      openVersion: photoView?.layerId === layer.id ? photoView.stamp : null,
+      toPrint: countSigns(live.filter((m) => m.type === "pencil").map(signOf)) || null,
+      printed: live.some((m) => m.written),
+      handwriting: handwritten.has(layer.id),
+    };
+  };
+  const withLayer = (id: number, then: (layer: ScoreLayer) => void) => {
+    const layer = layers.find((l) => l.id === id);
+    if (layer) then(layer);
+  };
+  const togglePanel = (id: ViewerPanelId) => {
+    setOpenBarMenu(null);
+    setPanel((p) => (p === id ? null : id));
+  };
+  const railItems: RailItem[] = [
+    {
+      id: "layers",
+      label: "Layers",
+      hint: "Whose marks are on the page (L)",
+      icon: <Layers className="h-5 w-5" aria-hidden />,
+      active: panel === "layers",
+      onClick: () => togglePanel("layers"),
+      badge: visibleLayerIds.size || undefined,
+    },
+    {
+      id: "photos",
+      label: "Photos",
+      hint: "Photos of the marked paper part, by date",
+      icon: <Camera className="h-5 w-5" aria-hidden />,
+      active: panel === "photos",
+      onClick: () => togglePanel("photos"),
+    },
+    {
+      id: "compare",
+      label: "Compare",
+      hint: "The same bars of every part, one under the other",
+      icon: <Rows3 className="h-5 w-5" aria-hidden />,
+      active: showComparison,
+      onClick: () => {
+        toggleCompare();
+        if (isPhone) setPanel(null);
+      },
+      disabled: pencil.active || busyWithBars,
+    },
+    ...(barsOffered(barMap)
+      ? [
+          {
+            id: "bars",
+            label: "Bars",
+            hint: "Bar numbers, the playing bar and syncing",
+            icon: <BarsIcon />,
+            active: panel === "bars",
+            onClick: () => togglePanel("bars"),
+          },
+        ]
+      : []),
+    {
+      id: "view",
+      label: "View",
+      hint: "Size and strength of marks, page turning",
+      icon: <SlidersHorizontal className="h-5 w-5" aria-hidden />,
+      active: panel === "view",
+      onClick: () => togglePanel("view"),
+      foot: true,
+    },
+  ];
+  const stampingMark = stampingLandmarkId === null ? null : workLandmarks.find((w) => w.id === stampingLandmarkId);
+  const ready = Boolean(pdfDoc) && !loadingPdf;
+
   return (
     <div
-      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center ${
-        isFullscreen ? "p-0" : "p-0 sm:p-4 md:p-6"
-      }`}
+      ref={rootRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#12110f] text-stone-100 outline-none"
       // The hairline player (36 px) sits along the bottom of the window
-      style={{ paddingBottom: globalPlayer.track ? (isFullscreen || isPhone ? 36 : 40) : undefined }}
-      onClick={(e) => {
-        if (!isFullscreen && e.target === e.currentTarget) {
-          closeViewer();
-        }
-      }}
+      style={{ paddingBottom: globalPlayer.track ? 36 : undefined, colorScheme: "dark" }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Score: ${viewerTitle}`}
     >
-      <div
-        className={`bg-[#0e0d0b] flex flex-col text-stone-100 overflow-hidden transition-all duration-150 ${
-          isFullscreen
-            ? "w-full h-full rounded-none border-0"
-            : "w-full h-full max-w-[1440px] rounded-none border-0 sm:rounded-2xl sm:border sm:border-stone-700/90 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
-        }`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Live PDF Score & Shared Overlay Preview"
-      >
-      {/* Top bar: one slim row. Rarely used actions live in the ⋯ menu. */}
-      <div className="relative z-40 h-11 pl-1.5 pr-2 sm:px-2.5 bg-[#171512] border-b border-stone-800 flex items-center gap-1 sm:gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={closeViewer}
-          title="Back to the work page (Esc)"
-          aria-label="Back to the work page"
-          className="h-8 inline-flex items-center gap-1 pl-1.5 pr-2 rounded-lg text-stone-300 hover:text-stone-50 hover:bg-stone-800 transition-colors cursor-pointer shrink-0"
-        >
-          <ArrowLeft className="w-4 h-4 text-[#d4af6a]" />
-          <span className="hidden sm:inline text-xs font-medium">Back</span>
-        </button>
+      {/* Where you are, where the music is, how you look at it */}
+      <header className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-2 sm:gap-3 sm:px-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div className={`flex min-w-0 flex-1 items-center gap-1 ${annotating ? "max-sm:hidden" : "max-sm:flex-none"}`}>
+          <VIcon label="Back to the work page" hint="Back to the work page (Esc)" onClick={closeViewer} className="!h-11 !w-11">
+            <ArrowLeft className="h-5 w-5" aria-hidden />
+          </VIcon>
+          <div
+            className="min-w-0 max-sm:hidden"
+            title={pdfFile ? `${pdfFile.name}. The file stays in your browser` : undefined}
+          >
+            <h1 className="truncate font-serif text-[17px] leading-tight text-[#f3efe6]">
+              {pdfFile && !(matchStatus?.matched && matchStatus.scoreFile?.part_name) ? viewerTitle : workTitle}
+            </h1>
+            <p className="flex min-w-0 items-center gap-1.5 text-xs text-stone-400">
+              {!pdfFile ? (
+                <span className="truncate">{targetPartContext?.partName || "No PDF open"}</span>
+              ) : matchStatus?.matched && matchStatus.scoreFile ? (
+                <>
+                  <span className="truncate text-stone-300">{partLabel(matchStatus.scoreFile)}</span>
+                  <span className="hidden truncate xl:inline">
+                    {matchStatus.scoreFile.imslp_file_id ? `IMSLP ${matchStatus.scoreFile.imslp_file_id.replace(/^\D+/, "")}` : "in the archive"}
+                  </span>
+                </>
+              ) : matchStatus ? (
+                <span
+                  className="truncate text-amber-200"
+                  title="Shared layers and bars belong to editions in the archive. You can add this one under View."
+                >
+                  Not in the archive yet
+                </span>
+              ) : (
+                <span>Checking the edition</span>
+              )}
+            </p>
+          </div>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => setShowSidebar((v) => !v)}
-          title={`${showSidebar ? "Hide" : "Show"} layers (L) · ${visibleLayerIds.size}${
-            matchingLayers.length > 0 ? ` of ${matchingLayers.length}` : ""
-          } shown`}
-          aria-label={showSidebar ? "Hide layers panel" : "Show layers panel"}
-          aria-pressed={showSidebar}
-          className={`relative h-8 w-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer shrink-0 ${
-            showSidebar ? "bg-stone-800 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100 hover:bg-stone-800"
-          }`}
-        >
-          {showSidebar ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-          {visibleLayerIds.size > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#d4af6a] text-[#1a1714] text-[9px] font-semibold leading-[14px] text-center">
-              {visibleLayerIds.size}
-            </span>
-          )}
-        </button>
-
-        <div
-          className="min-w-0 flex-1 flex items-center gap-1.5 pl-1"
-          title={`${pdfFile ? pdfFile.name : "No PDF open"} · stays in your browser, nothing is uploaded`}
-        >
-          <span className="hidden sm:inline truncate text-[12px] text-stone-300">{viewerTitle}</span>
-          {pdfFile && matchStatus && (
-            <span
-              role="img"
-              aria-label={matchStatus.matched ? "Matched edition" : "Unmatched edition"}
-              title={
-                matchStatus.matched && matchStatus.scoreFile
-                  ? `Matched ${matchStatus.scoreFile.imslp_file_id || matchStatus.scoreFile.part_name} (${Math.round(
-                      (matchStatus.confidence ?? 1) * 100
-                    )}%) · shared layers and bars apply`
-                  : "Unmatched edition: showing the clean score. Shared layers and bars need a matched edition."
-              }
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${matchStatus.matched ? "bg-emerald-400" : "bg-amber-400"}`}
-            />
+        <div className="relative flex min-w-0 justify-center max-sm:flex-1" ref={jumpMenuRef}>
+          {annotating && pdfDoc && !pencil.active ? (
+            <div ref={setCapsuleSlot} />
+          ) : (
+            pdfDoc && (
+              <NowCapsule
+                bar={soundingBar}
+                progress={
+                  barMap.active && barMap.timeline ? (barMap.active.pos + 1) / Math.max(1, barMap.timeline.order.length) : 0
+                }
+                estimated={!barMap.synced}
+                movement={barMap.hasMap ? movementName(barMap.shownMovement) : null}
+                range={barMap.hasMap ? barsHere : null}
+                landmark={activeJumpLandmark ? { mark: activeJumpLandmark.rehearsal_mark ?? null, label: activeJumpLandmark.label } : null}
+                open={openBarMenu === "jump"}
+                onToggle={() => setOpenBarMenu((m) => (m === "jump" ? null : "jump"))}
+                movements={mappedMovements.map((m) => ({ number: m.number, roman: toRoman(m.number), title: movementName(m.number) }))}
+                shownMovement={barMap.shownMovement}
+                onMovement={(n) => {
+                  barMap.setMovement(n);
+                  const first = barMap.maps[n]?.bars?.[0];
+                  if (first) setCurrentPage(Math.max(1, Math.min(numPages || 1, first.p - pageOffset)));
+                }}
+                hasBar={(n) => barMap.measures.some((m) => m.n === n)}
+                onGoTo={(n) => {
+                  setOpenBarMenu(null);
+                  findBar(n);
+                }}
+                onPlayFrom={(n) => {
+                  setOpenBarMenu(null);
+                  findBar(n);
+                  barMap.seekToBar(barMap.measures.findIndex((m) => m.n === n));
+                }}
+                marks={workLandmarks.map((lm) => {
+                  const placed = scoreLandmarkByLandmarkId.get(lm.id);
+                  return {
+                    id: lm.id,
+                    mark: lm.rehearsal_mark ?? null,
+                    label: lm.label,
+                    where: placed ? `p. ${placed.page_number}` : "not placed",
+                    active: activeJumpLandmark?.id === lm.id,
+                  };
+                })}
+                onMark={(id) => {
+                  setOpenBarMenu(null);
+                  const lm = workLandmarks.find((w) => w.id === id);
+                  if (lm) handleJumpToLandmarkInScore(lm);
+                }}
+              />
+            )
           )}
         </div>
 
-        {pdfDoc && workLandmarks.length > 0 && (
-          <div className="relative shrink-0" ref={jumpMenuRef}>
-            <button
-              type="button"
-              onClick={() => setOpenBarMenu((m) => (m === "jump" ? null : "jump"))}
-              aria-expanded={openBarMenu === "jump"}
-              title="Jump to a rehearsal letter or section"
-              className={`h-8 inline-flex items-center gap-1 px-2 rounded-lg text-[11.5px] transition-colors cursor-pointer ${
-                openBarMenu === "jump" ? "bg-stone-800 text-stone-50" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-              }`}
-            >
-              {autoFollowScore && globalPlayer.track?.workId === workId && globalPlayer.isPlaying ? (
-                <Radio className="w-3.5 h-3.5 text-emerald-400" aria-label="Auto-turn on" />
-              ) : (
-                <Bookmark className="w-3.5 h-3.5 text-[#d4af6a]" />
-              )}
-              <span className="hidden md:inline max-w-[140px] truncate">
-                {activeJumpLandmark
-                  ? `${activeJumpLandmark.rehearsal_mark ? `${activeJumpLandmark.rehearsal_mark} · ` : ""}${activeJumpLandmark.label}`
-                  : "Jump to"}
-              </span>
-              <ChevronDown className="hidden sm:block w-3 h-3 text-stone-500" />
-            </button>
-            {openBarMenu === "jump" && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-16px)] max-h-[60vh] overflow-y-auto rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50"
+        <div className="flex flex-none items-center justify-end gap-1.5 sm:flex-1">
+          {pdfDoc && (
+            <div className={`flex h-11 items-center p-1 ${CAPSULE}`}>
+              <VIcon
+                label="Previous page"
+                hint="Previous page (←)"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage <= 1}
+                className="max-sm:!w-8"
               >
-                {workLandmarks.map((lm) => {
-                  const stamped = scoreLandmarkByLandmarkId.get(lm.id);
-                  const isActive = activeJumpLandmark?.id === lm.id;
-                  return (
-                    <button
-                      key={lm.id}
-                      type="button"
-                      role="menuitem"
+                <ChevronLeft className="h-4 w-4" aria-hidden />
+              </VIcon>
+              <span className="min-w-[3.25rem] text-center text-[13px] font-medium tabular-nums text-[#f3efe6] max-sm:min-w-10" aria-live="polite">
+                {currentPage}
+                <span className="text-stone-400"> / {numPages}</span>
+              </span>
+              <VIcon
+                label="Next page"
+                hint="Next page (→)"
+                onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
+                disabled={currentPage >= numPages}
+                className="max-sm:!w-8"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden />
+              </VIcon>
+              <div className={`relative hidden items-center ${annotating ? "xl:flex" : "md:flex"}`} ref={zoomMenuRef}>
+                <VSep />
+                <button
+                  type="button"
+                  onClick={() => setOpenBarMenu((m) => (m === "zoom" ? null : "zoom"))}
+                  aria-expanded={openBarMenu === "zoom"}
+                  aria-haspopup="menu"
+                  title="Zoom (⌘ + and ⌘ −, or pinch)"
+                  className={`h-9 min-w-14 rounded-full px-2 text-[13px] font-medium tabular-nums transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                    openBarMenu === "zoom" ? "bg-[#f3efe6] text-[#161411]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
+                  }`}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                {openBarMenu === "zoom" && (
+                  <VMenu className="right-0 w-52">
+                    <div className="flex items-center justify-between pb-1 pl-1">
+                      <VIcon label="Zoom out" onClick={() => setZoom((z) => Math.max(0.3, Number((z / 1.15).toFixed(3))))}>
+                        <ZoomOut className="h-4 w-4" aria-hidden />
+                      </VIcon>
+                      <span className="text-[13px] font-medium tabular-nums text-[#f3efe6]">{Math.round(zoom * 100)}%</span>
+                      <VIcon label="Zoom in" onClick={() => setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))))}>
+                        <ZoomIn className="h-4 w-4" aria-hidden />
+                      </VIcon>
+                    </div>
+                    <VMenuRow
+                      onClick={() => {
+                        fitPageHeight();
+                        setOpenBarMenu(null);
+                      }}
+                    >
+                      Whole page
+                    </VMenuRow>
+                    <VMenuRow
+                      onClick={() => {
+                        fitPageWidth();
+                        setOpenBarMenu(null);
+                      }}
+                    >
+                      Full width
+                    </VMenuRow>
+                    {[1, 1.5, 2].map((z) => (
+                      <VMenuRow
+                        key={z}
+                        checked={Math.abs(zoom - z) < 0.01}
+                        onClick={() => {
+                          setZoom(z);
+                          setOpenBarMenu(null);
+                        }}
+                      >
+                        {Math.round(z * 100)}%
+                      </VMenuRow>
+                    ))}
+                  </VMenu>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className={`relative ${annotating ? "max-sm:hidden" : ""}`} ref={moreMenuRef}>
+            <VIcon
+              label="More"
+              active={openBarMenu === "more"}
+              aria-expanded={openBarMenu === "more"}
+              aria-haspopup="menu"
+              onClick={() => setOpenBarMenu((m) => (m === "more" ? null : "more"))}
+              className={`!h-11 !w-11 ${openBarMenu === "more" ? "" : "bg-[#1c1915]"}`}
+            >
+              <MoreHorizontal className="h-5 w-5" aria-hidden />
+            </VIcon>
+            {openBarMenu === "more" && (
+              <VMenu className="right-0 w-64">
+                {pdfDoc && (
+                  <>
+                    <VMenuRow
+                      icon={<Camera className="h-4 w-4" />}
                       onClick={() => {
                         setOpenBarMenu(null);
-                        handleJumpToLandmarkInScore(lm);
+                        photoPickerRef.current?.click();
                       }}
-                      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-[11.5px] transition-colors cursor-pointer ${
-                        isActive ? "bg-emerald-950/60 text-emerald-100" : "text-stone-200 hover:bg-stone-800"
-                      }`}
                     >
-                      <span className="w-6 shrink-0 font-mono font-bold text-[10px] text-[#e3c27d]">
-                        {lm.rehearsal_mark ?? ""}
-                      </span>
-                      <span className="flex-1 min-w-0 truncate">{lm.label}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-stone-500">
-                        {stamped ? `p.${stamped.page_number}` : "not placed"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {pdfDoc && (
-          <div className="relative shrink-0" ref={photosMenuRef}>
-            <button
-              type="button"
-              onClick={() => setOpenBarMenu((m) => (m === "photos" ? null : "photos"))}
-              aria-expanded={openBarMenu === "photos"}
-              aria-label="Photos"
-              title="Photos of the marked part, by date"
-              className={`h-8 inline-flex items-center gap-1 px-2 rounded-lg text-[11.5px] transition-colors cursor-pointer ${
-                openBarMenu === "photos" ? "bg-stone-800 text-stone-50" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-              }`}
-            >
-              <Camera className="w-3.5 h-3.5 text-[#d4af6a]" aria-hidden />
-              <span className="hidden sm:inline">Photos</span>
-              {openPhotoLayers.length > 0 && (
-                <span className="hidden lg:inline text-stone-400">{shortDate(lastPhoto(openPhotoLayers))}</span>
-              )}
-            </button>
-            {openBarMenu === "photos" && (
-              <PhotosMenu
-                partName={openPartName ?? "This part"}
-                layers={openPhotoLayers}
-                others={partFiles.flatMap(({ file, label }) => {
-                  const own = file.id === activeScoreFileId ? [] : photoLayersOf(file.id);
-                  return own.length ? [{ fileId: file.id, label, last: lastPhoto(own) }] : [];
-                })}
-                open={photoView}
-                signedIn={Boolean(accessToken)}
-                onAdd={() => {
-                  setOpenBarMenu(null);
-                  photoPickerRef.current?.click();
-                }}
-                onOpenVersion={(id, v) => {
-                  setOpenBarMenu(null);
-                  openPhotoVersion(id, v);
-                }}
-                onOpenPart={(id) => {
-                  setOpenBarMenu(null);
-                  void openPart(id);
-                }}
-                onCompare={() => {
-                  setOpenBarMenu(null);
-                  if (!compare) toggleCompare();
-                }}
-              />
-            )}
-          </div>
-        )}
-
-        {pdfDoc && (
-          <button
-            type="button"
-            onClick={toggleCompare}
-            aria-pressed={compare !== null}
-            title="Show the same bars of every part under each other"
-            className={`hidden sm:inline-flex h-8 shrink-0 items-center gap-1 px-2 rounded-lg text-[11.5px] transition-colors cursor-pointer ${
-              compare ? "bg-stone-800 text-[#e3c27d]" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-            }`}
-          >
-            <Rows3 className="w-3.5 h-3.5 text-[#d4af6a]" aria-hidden />
-            Compare
-          </button>
-        )}
-
-        {pdfDoc && <BarMapControl state={barMap} />}
-
-        {pdfDoc && (
-          <div className="inline-flex items-center shrink-0 text-stone-300">
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage <= 1}
-              className="h-8 w-6 inline-flex items-center justify-center rounded-md hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
-              aria-label="Previous page"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <span className="min-w-[38px] text-center font-mono text-[11px] tabular-nums" aria-live="polite">
-              {currentPage}
-              <span className="text-stone-500">/{numPages}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
-              disabled={currentPage >= numPages}
-              className="h-8 w-6 inline-flex items-center justify-center rounded-md hover:bg-stone-800 disabled:opacity-30 cursor-pointer"
-              aria-label="Next page"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {pdfDoc && (
-          <div className="relative hidden sm:block shrink-0" ref={zoomMenuRef}>
-            <button
-              type="button"
-              onClick={() => setOpenBarMenu((m) => (m === "zoom" ? null : "zoom"))}
-              aria-expanded={openBarMenu === "zoom"}
-              title="Zoom (⌘+ / ⌘−, pinch)"
-              className={`h-8 px-1.5 rounded-lg font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
-                openBarMenu === "zoom" ? "bg-stone-800 text-stone-50" : "text-stone-300 hover:bg-stone-800 hover:text-stone-50"
-              }`}
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            {openBarMenu === "zoom" && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full mt-1.5 w-44 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50 text-[11.5px]"
-              >
-                <div className="flex items-center justify-between gap-1 px-1 pb-1.5 mb-1 border-b border-stone-800">
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.max(0.3, Number((z / 1.15).toFixed(3))))}
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-stone-800 cursor-pointer"
-                    aria-label="Zoom out"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono text-stone-300">{Math.round(zoom * 100)}%</span>
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))))}
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-stone-800 cursor-pointer"
-                    aria-label="Zoom in"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <MenuRow
+                      Add pencil from a photo
+                    </VMenuRow>
+                    <VMenuRow
+                      icon={<BrushCleaning className="h-4 w-4" />}
+                      onClick={() => {
+                        setOpenBarMenu(null);
+                        startCleanup();
+                      }}
+                    >
+                      Clean up printed markings
+                    </VMenuRow>
+                    <VMenuRow
+                      icon={<Bookmark className="h-4 w-4" />}
+                      onClick={() => {
+                        setOpenBarMenu(null);
+                        if (stampingLandmarkId !== null) setStampingLandmarkId(null);
+                        else setShowStampMenu(true);
+                      }}
+                    >
+                      {stampingLandmarkId !== null ? "Cancel placing the mark" : "Place a rehearsal mark"}
+                    </VMenuRow>
+                    <VRule />
+                  </>
+                )}
+                <VMenuRow
+                  icon={<Upload className="h-4 w-4" />}
                   onClick={() => {
-                    fitPageWidth();
                     setOpenBarMenu(null);
+                    filePickerRef.current?.click();
                   }}
                 >
-                  Fit width
-                </MenuRow>
-                {[0.75, 1, 1.5, 2].map((z) => (
-                  <MenuRow
-                    key={z}
-                    active={Math.abs(zoom - z) < 0.01}
-                    onClick={() => {
-                      setZoom(z);
-                      setOpenBarMenu(null);
-                    }}
-                  >
-                    {Math.round(z * 100)}%
-                  </MenuRow>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="relative shrink-0" ref={moreMenuRef}>
-          <button
-            type="button"
-            onClick={() => setOpenBarMenu((m) => (m === "more" ? null : "more"))}
-            aria-expanded={openBarMenu === "more"}
-            aria-label="More"
-            title="More"
-            className={`h-8 w-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-              openBarMenu === "more" ? "bg-stone-800 text-stone-50" : "text-stone-400 hover:bg-stone-800 hover:text-stone-50"
-            }`}
-          >
-            <MoreHorizontal className="w-4 h-4" />
-          </button>
-          {openBarMenu === "more" && (
-            <div
-              role="menu"
-              className="absolute right-0 top-full mt-1.5 w-60 rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-1.5 z-50 text-[11.5px]"
-            >
-              <MenuRow
-                icon={isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                hint={noteRecognitionActive ? undefined : "F"}
-                onClick={() => {
-                  setIsFullscreen((v) => !v);
-                  setOpenBarMenu(null);
-                }}
-              >
-                {isFullscreen ? "Exit full screen" : "Full screen"}
-              </MenuRow>
-              <MenuRow
-                icon={<Upload className="w-3.5 h-3.5" />}
-                onClick={() => {
-                  setOpenBarMenu(null);
-                  filePickerRef.current?.click();
-                }}
-              >
-                {pdfFile ? "Switch PDF…" : "Open a PDF…"}
-              </MenuRow>
-              {pdfDoc && (
-                <MenuRow
-                  icon={<ZoomIn className="w-3.5 h-3.5" />}
-                  className="sm:hidden"
-                  onClick={() => {
-                    fitPageWidth();
-                    setOpenBarMenu(null);
-                  }}
-                >
-                  Fit page to width
-                </MenuRow>
-              )}
-              {pdfDoc && (
-                <>
-                  <div className="my-1 h-px bg-stone-800" />
-                  <MenuRow
-                    icon={<Radio className="w-3.5 h-3.5" />}
-                    active={autoFollowScore}
-                    hint={autoFollowScore ? "On" : "Off"}
-                    onClick={() => setAutoFollowScore((v) => !v)}
-                  >
-                    Auto-turn pages
-                  </MenuRow>
-                  <MenuRow
-                    icon={<Bookmark className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setOpenBarMenu(null);
-                      if (stampingLandmarkId !== null) setStampingLandmarkId(null);
-                      else setShowStampMenu(true);
-                    }}
-                  >
-                    {stampingLandmarkId !== null ? "Cancel placing the mark" : "Place a rehearsal mark…"}
-                  </MenuRow>
-                  <MenuRow
-                    icon={<BrushCleaning className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setOpenBarMenu(null);
-                      startCleanup();
-                    }}
-                  >
-                    Clean up printed markings…
-                  </MenuRow>
-                  <MenuRow
-                    icon={<Camera className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setOpenBarMenu(null);
-                      photoPickerRef.current?.click();
-                    }}
-                  >
-                    Add pencil from a photo…
-                  </MenuRow>
-                  <MenuRow
-                    icon={<Rows3 className="w-3.5 h-3.5" />}
-                    className="sm:hidden"
-                    onClick={toggleCompare}
-                  >
-                    {compare ? "Close the comparison" : "Compare parts bar by bar"}
-                  </MenuRow>
-                  <div className="my-1 h-px bg-stone-800" />
-                  <MenuRow
+                  {pdfFile ? "Open another PDF" : "Open a PDF"}
+                </VMenuRow>
+                {pdfDoc && (
+                  <VMenuRow
                     icon={
                       exportProgress ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
                       ) : (
-                        <Download className="w-3.5 h-3.5" />
+                        <Download className="h-4 w-4" />
                       )
                     }
-                    hint={exportProgress ? `${exportProgress.done}/${exportProgress.total}` : undefined}
+                    hint={exportProgress ? `${exportProgress.done} of ${exportProgress.total}` : undefined}
                     onClick={() => {
                       setOpenBarMenu(null);
                       void exportPdfWithLayers();
                     }}
                   >
-                    {exportProgress ? "Exporting…" : "Export PDF with layers"}
-                  </MenuRow>
-                </>
-              )}
-            </div>
-          )}
+                    {exportProgress ? "Exporting" : "Export PDF with layers"}
+                  </VMenuRow>
+                )}
+                <VRule />
+                {pdfDoc && (
+                  <VMenuRow
+                    icon={<MoveHorizontal className="h-4 w-4" />}
+                    className="md:hidden"
+                    onClick={() => {
+                      fitPageWidth();
+                      setOpenBarMenu(null);
+                    }}
+                  >
+                    Fit the page to the width
+                  </VMenuRow>
+                )}
+                <VMenuRow
+                  icon={isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                  hint={noteRecognitionActive ? undefined : "F"}
+                  onClick={() => {
+                    setIsFullscreen((v) => !v);
+                    setOpenBarMenu(null);
+                  }}
+                >
+                  {isFullscreen ? "Leave full screen" : "Full screen"}
+                </VMenuRow>
+              </VMenu>
+            )}
+
+            {/* Which rehearsal mark to place (opened from More) */}
+            {showStampMenu && (
+              <VMenu role="dialog" label="Place a rehearsal mark" className="right-0 w-80 !p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <h2 className="font-serif text-lg leading-tight text-[#f3efe6]">Place a rehearsal mark</h2>
+                  <VIcon label="Close" onClick={() => setShowStampMenu(false)} className="-mr-1.5 -mt-1.5">
+                    <X className="h-4 w-4" aria-hidden />
+                  </VIcon>
+                </div>
+                {!activeScoreFileId && (
+                  <p className="mt-1 text-xs leading-relaxed text-amber-200">
+                    This PDF isn&apos;t in the archive yet, so the mark can&apos;t be kept. Add it under View first.
+                  </p>
+                )}
+                {workLandmarks.length > 0 && (
+                  <ul className="-mx-2 mt-2 max-h-56 overflow-y-auto">
+                    {workLandmarks.map((lm) => {
+                      const existing = scoreLandmarkByLandmarkId.get(lm.id);
+                      return (
+                        <li key={lm.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowStampMenu(false);
+                              setStampingLandmarkId(lm.id);
+                            }}
+                            className={`flex min-h-10 w-full items-center gap-3 rounded-xl px-2 py-2 text-left text-[13px] text-stone-200 transition-colors duration-150 hover:bg-white/[0.07] cursor-pointer ${VFOCUS}`}
+                          >
+                            <span className="w-6 shrink-0 text-center font-semibold text-[#e3c27d]">{lm.rehearsal_mark ?? ""}</span>
+                            <span className="min-w-0 flex-1 truncate">{lm.label}</span>
+                            <span className="shrink-0 text-xs tabular-nums text-stone-400">
+                              {existing ? `on p. ${existing.page_number}` : ""}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                <form
+                  className={workLandmarks.length ? "mt-3 border-t border-white/[0.08] pt-3" : "mt-1"}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCreateAndStartStamping();
+                  }}
+                >
+                  {workLandmarks.length > 0 && <p className="text-[13px] font-medium text-stone-100">A new one</p>}
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      value={newStampMark}
+                      onChange={(e) => setNewStampMark(e.target.value)}
+                      placeholder="Letter"
+                      aria-label="Letter or number"
+                      className={`h-10 w-20 rounded-full px-4 text-[13px] text-stone-100 placeholder:text-stone-400 ${WELL} ${VFOCUS}`}
+                    />
+                    <input
+                      value={newStampLabel}
+                      onChange={(e) => setNewStampLabel(e.target.value)}
+                      placeholder="Section name"
+                      aria-label="Section name"
+                      className={`h-10 min-w-0 flex-1 rounded-full px-4 text-[13px] text-stone-100 placeholder:text-stone-400 ${WELL} ${VFOCUS}`}
+                    />
+                  </div>
+                  <VButton type="submit" kind="primary" disabled={!newStampLabel.trim() || creatingStampLm} className="mt-2 w-full">
+                    {creatingStampLm ? "Creating…" : "Create and place"}
+                  </VButton>
+                </form>
+              </VMenu>
+            )}
+          </div>
         </div>
 
         <input
@@ -5519,7 +5711,6 @@ export function ScorePdfPreviewModal({
             if (filePickerRef.current) filePickerRef.current.value = "";
           }}
         />
-
         <input
           ref={photoPickerRef}
           type="file"
@@ -5531,661 +5722,194 @@ export function ScorePdfPreviewModal({
             e.target.value = "";
           }}
         />
+      </header>
 
-        {/* Stamp Rehearsal Mark menu (opened from ⋯) */}
-        {showStampMenu && (
-          <div className="absolute right-2 top-full mt-1.5 w-72 max-w-[calc(100vw-16px)] rounded-xl bg-stone-950 border border-stone-700/90 shadow-2xl p-3 z-50 text-left">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-                Stamp Rehearsal / Section on p.{canonicalPage}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowStampMenu(false)}
-                className="text-stone-400 hover:text-stone-200 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+      <div className="relative flex min-h-0 flex-1 max-sm:flex-col-reverse">
+        {(pdfDoc || (loadingPdf && pdfFile)) &&
+          (annotating && pdfDoc && !pencil.active ? (
+            <ScorePdfToolbar
+              capsuleSlot={capsuleSlot}
+              optionsSlot={stampingLandmarkId === null ? optionsSlot : null}
+              onDone={() => {
+                cleanup.setActive(false);
+                setAnnotating(false);
+              }}
+              cleaningUp={cleanup.active}
+              layersOpen={panel === "layers"}
+              onToggleLayers={() => togglePanel("layers")}
+              onFlyout={setFlyoutOpen}
+              tool={tool}
+              onSelectTool={(t) => {
+                cleanup.setActive(false);
+                setTool(t);
+              }}
+              gestureProfile={gestureProfile}
+              onChangeGestureProfile={setGestureProfile}
+              sweepMode={sweepMode}
+              onChangeSweepMode={setSweepMode}
+              activeStamp={activeStamp}
+              onSelectStamp={setActiveStamp}
+              stringSpanLabel={stringSpanLabel}
+              onChangeStringSpanLabel={setStringSpanLabel}
+              snapToNote={snapToNote}
+              onToggleSnap={() => setSnapToNote((v) => !v)}
+              detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
+              inkColor={inkColor}
+              onChangeInkColor={setInkColor}
+              markStyle={markStyle}
+              onChangeMarkStyle={setMarkStyle}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              activeEditLayerId={activeEditLayerId}
+              ownedLayers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
+              onChangeActiveEditLayer={setActiveEditLayerId}
+              canSavePage={activeLayerDirty}
+              savingPage={savingPage}
+              unsavedPages={unsavedPages.length}
+              onSavePage={handleSaveActivePage}
+              selectedCount={selectedMarkIds.size}
+              selectedHasBowings={selectedHasBowings}
+              onCleanUp={startCleanup}
+              onFlipSelectedBowings={handleFlipSelectedBowings}
+              onSelectedToPencil={
+                activeBucketForSelection.marks.some((m) => m.written && selectedMarkIds.has(m.id))
+                  ? () =>
+                      mutateActivePage((b) => ({
+                        ...b,
+                        marks: b.marks.map((m) => (m.written && selectedMarkIds.has(m.id) ? withoutSign(toPencil(m)) : m)),
+                      }))
+                  : undefined
+              }
+              onDuplicateSelected={handleDuplicateSelected}
+              onDeleteSelected={handleDeleteSelected}
+              noteRecognitionBetaEnabled={noteRecognitionActive}
+              audioPitchPreview={audioPitchPreview}
+              onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
+              showWholePageSuggestions={showWholePageSuggestions}
+              onToggleWholePageSuggestions={() => {
+                setShowWholePageSuggestions((v) => !v);
+                setSuggestedNoteIdsByPage((prev) => {
+                  if (!prev[currentPage]) return prev;
+                  const next = { ...prev };
+                  delete next[currentPage];
+                  return next;
+                });
+              }}
+              activeSuggestionCount={activeGhostSuggestions.length}
+              celloPreset={celloPreset}
+              learnedSamplesCount={learnedSamplesCount}
+              onSelectCelloPreset={handleSelectCelloPreset}
+              onAcceptAllSuggestions={handleAcceptAllSuggestions}
+              onClearSuggestions={handleClearSuggestions}
+              onLearnFromPage={handleLearnFromPage}
+              aiReadingPassage={aiReadingPassage}
+              canAiVerifySelection={Boolean(
+                (suggestedNoteIdsByPage[currentPage]?.size ?? 0) > 0 ||
+                  (currentNotation?.staves.length ?? 0) > 0
+              )}
+              onAiVerifyPassage={handleAiVerifyPassage}
+            />
+          ) : (
+            <ViewerRail
+              items={railItems.map((i) => ({ ...i, disabled: i.disabled || !ready }))}
+              annotate={{
+                onClick: () => {
+                  setPanel((p) => (p === "layers" ? p : null));
+                  setAnnotating(true);
+                },
+                unsaved: activeLayerDirty,
+                disabled: !ready || pencil.active || busyWithBars,
+                icon: <PenLine className="h-5 w-5" aria-hidden />,
+              }}
+            />
+          ))}
 
-            {!activeScoreFileId && (
-              <p className="text-[10.5px] text-amber-300/90 bg-amber-950/40 border border-amber-700/40 rounded-lg px-2 py-1.5 mb-2">
-                Open a matched IMSLP edition or save this PDF&apos;s fingerprint in the sidebar to persist stamps.
-              </p>
-            )}
-
-            {workLandmarks.length > 0 && (
-              <div className="max-h-40 overflow-y-auto space-y-1 mb-2.5 pr-0.5">
-                {workLandmarks.map((lm) => {
-                  const existing = scoreLandmarkByLandmarkId.get(lm.id);
-                  return (
-                    <button
-                      key={lm.id}
-                      type="button"
-                      onClick={() => {
-                        setShowStampMenu(false);
-                        setStampingLandmarkId(lm.id);
-                        setStatusToast(
-                          `Click anywhere on p.${currentPage} to stamp ${
-                            lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""
-                          }${lm.label}.`
-                        );
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 border border-stone-800 text-left transition cursor-pointer"
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        {lm.rehearsal_mark && (
-                          <span className="font-mono font-bold text-[10px] px-1 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 shrink-0">
-                            {lm.rehearsal_mark}
-                          </span>
-                        )}
-                        <span className="text-[11px] text-stone-200 truncate">
-                          {lm.label}
-                        </span>
-                      </span>
-                      <span className="text-[10px] font-mono text-stone-400 shrink-0">
-                        {existing ? `p.${existing.page_number}` : "Place →"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="pt-2 border-t border-stone-800/90 space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
-                New Rehearsal Letter / Section
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newStampMark}
-                  onChange={(e) => setNewStampMark(e.target.value)}
-                  placeholder="Mark (A, 12)"
-                  className="w-20 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
+        <div className="relative flex min-h-0 min-w-0 flex-1">
+          {pdfDoc && panel && (panel !== "bars" || barsOffered(barMap)) && (
+            <VPanel
+              key={panel}
+              title={{ layers: "Layers", photos: "Photos", bars: "Bars", view: "View" }[panel]}
+              meta={panel === "photos" ? (openPartName ?? undefined) : undefined}
+              onClose={() => setPanel(null)}
+            >
+              {panel === "layers" ? (
+                <LayersPanel
+                  layers={matchingLayers.map(layerRow)}
+                  others={otherEditionLayers.map((l) => ({ ...layerRow(l), part: l.score_files?.part_name || "Other part" }))}
+                  loading={loadingLayers}
+                  unmatched={Boolean(pdfFile && matchStatus && !matchStatus.matched)}
+                  signedIn={Boolean(accessToken)}
+                  saving={savingPencil}
+                  openPage={canonicalPage}
+                  onToggle={toggleLayerVisibility}
+                  onPage={(p) => numPages > 0 && setCurrentPage(Math.max(1, Math.min(numPages, p - pageOffset)))}
+                  onInk={(id, c) => withLayer(id, (l) => void setInkOfLayer(l, c))}
+                  onHandwriting={(id, on) =>
+                    setHandwritten((prev) => {
+                      const next = new Set(prev);
+                      if (on) next.add(id);
+                      else next.delete(id);
+                      return next;
+                    })
+                  }
+                  onConvert={(id, toPrint) => withLayer(id, (l) => void convertLayer(l, toPrint))}
+                  onOpenVersion={openPhotoVersion}
+                  onFork={(id) => withLayer(id, (l) => void handleForkIntoEditable(l))}
                 />
-                <input
-                  type="text"
-                  value={newStampLabel}
-                  onChange={(e) => setNewStampLabel(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void handleCreateAndStartStamping();
-                    }
+              ) : panel === "photos" ? (
+                <PhotosPanel
+                  layers={openPhotoLayers}
+                  others={partFiles.flatMap(({ file, label }) => {
+                    const own = file.id === activeScoreFileId ? [] : photoLayersOf(file.id);
+                    return own.length ? [{ fileId: file.id, label, last: lastPhoto(own) }] : [];
+                  })}
+                  open={photoView}
+                  signedIn={Boolean(accessToken)}
+                  onAdd={() => photoPickerRef.current?.click()}
+                  onOpenVersion={openPhotoVersion}
+                  onOpenPart={(id) => void openPart(id)}
+                  onCompare={() => {
+                    if (!compare) toggleCompare();
+                    if (isPhone) setPanel(null);
                   }}
-                  placeholder="Section (e.g. Development)"
-                  className="flex-1 min-w-0 px-2 py-1 rounded bg-stone-900 border border-stone-700 text-[11px] text-stone-100 placeholder:text-stone-500"
                 />
-              </div>
-              <button
-                type="button"
-                disabled={!newStampLabel.trim() || creatingStampLm}
-                onClick={() => void handleCreateAndStartStamping()}
-                className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-stone-950 font-semibold text-[11px] transition cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{creatingStampLm ? "Creating..." : "Create & Place on Score"}</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Active Rehearsal Stamp Placement Banner */}
-      {pdfDoc && stampingLandmarkId !== null && (
-        <div className="px-4 py-1.5 bg-amber-950/80 border-b border-amber-700/60 flex items-center justify-between gap-2 text-[11.5px] text-amber-100 shrink-0">
-          <div className="flex items-center gap-2">
-            <Bookmark className="w-3.5 h-3.5 text-amber-400" />
-            <span>
-              <strong>Stamp Mode:</strong> Click anywhere on page {currentPage} to place{" "}
-              <span className="font-semibold text-amber-300">
-                {(() => {
-                  const lm = workLandmarks.find((w) => w.id === stampingLandmarkId);
-                  return lm
-                    ? `${lm.rehearsal_mark ? `[${lm.rehearsal_mark}] ` : ""}${lm.label}`
-                    : "landmark";
-                })()}
-              </span>
-              .
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStampingLandmarkId(null)}
-            className="px-2 py-0.5 rounded bg-stone-900 hover:bg-stone-800 text-stone-200 text-[11px] cursor-pointer"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Contextual Help Strip for Passage Fingering Selection Mode (Admin Beta) */}
-      {pdfDoc && noteRecognitionActive && tool === "suggest_range" && (
-        <div className="px-4 py-1.5 bg-emerald-950/50 border-b border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-          <div className="flex items-center gap-2 text-emerald-200">
-            <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
-            <span>
-              <strong>Passage Fingering Select:</strong> Click and drag a box over any measures or staff to preview emerald cello fingering suggestions.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTool("gesture")}
-            className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-[10.5px] cursor-pointer"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Contextual Help Strip for Sweep Mode so behavior is 100% obvious */}
-      {pdfDoc && tool === "sweep_bow" && (
-        <div className="px-4 py-1.5 bg-[#171411] border-b border-stone-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-stone-400 font-medium">Sweep Mode:</span>
-            {(
-              [
-                { id: "flip", label: "Flip Existing (⊓ ↔ ∨)" },
-                { id: "paint_down", label: "Paint Alternating (⊓ → ∨)" },
-                { id: "paint_up", label: "Paint Alternating (∨ → ⊓)" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSweepMode(opt.id)}
-                className={`px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
-                  sweepMode === opt.id
-                    ? "bg-[#d4af6a] text-stone-950"
-                    : "bg-stone-800/80 text-stone-300 hover:bg-stone-700"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <span className="text-stone-400">
-            {sweepMode === "flip"
-              ? "Click & drag across any marked bars to invert every existing ⊓ ↔ ∨ in one stroke."
-              : "Click & drag across noteheads to stamp alternating bowings automatically."}
-          </span>
-        </div>
-      )}
-
-      <BarMapSyncDock state={barMap} />
-      <BarMapEditDock state={barMap} />
-
-      {/* Main Split Workspace */}
-      <div className="relative flex-1 min-h-0 flex overflow-hidden">
-        {showSidebar ? (
-          <>
-          <button
-            type="button"
-            aria-label="Close the layers panel"
-            onClick={() => setShowSidebar(false)}
-            className="sm:hidden absolute inset-0 z-30 bg-black/55 cursor-default"
-          />
-          <aside className="w-[86vw] max-w-80 sm:w-80 shrink-0 bg-[#151310] border-r border-stone-800 overflow-y-auto p-4 space-y-5 max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-40 max-sm:shadow-2xl">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-[#f3efe6] flex items-center gap-1.5">
-                <Layers className="w-4 h-4 text-[#d4af6a]" aria-hidden="true" />
-                Layers
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowSidebar(false)}
-                title="Hide panel (L)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-stone-400 hover:text-stone-100 hover:bg-stone-800 transition-colors cursor-pointer"
-              >
-                <PanelLeftClose className="w-3.5 h-3.5" />
-                <span>Hide</span>
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
-                  Matching this edition ({matchingLayers.length})
-                </span>
-                {loadingLayers && <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-400" />}
-              </div>
-
-              {matchingLayers.length === 0 ? (
-                <div className="rounded-xl bg-stone-900/60 border border-stone-800/80 p-3 text-xs text-stone-400 leading-relaxed">
-                  {pdfFile && matchStatus && !matchStatus.matched ? (
-                    <>
-                      No shared layers match this exact PDF edition yet. Markings from other editions are kept hidden so they don&apos;t misalign. Draw freely on your <strong>Scratch Layer</strong>!
-                    </>
-                  ) : (
-                    <>
-                      No shared layers attached to this edition yet. Draw freely on your <strong>Scratch Layer</strong> or create a layer on the work page.
-                    </>
-                  )}
-                </div>
+              ) : panel === "bars" ? (
+                <BarMapPanel state={barMap} onClose={() => setPanel(null)} />
               ) : (
-                <>
-                  <p className="text-[10px] text-stone-500">
-                    1 active per category to prevent overlap (Shift+Click to compare).
-                  </p>
-                  <div className="space-y-2">
-                    {matchingLayers.map((layer) => {
-                      const isVisible = visibleLayerIds.has(layer.id);
-                      const pagesMap = layerPagesById[layer.id] ?? {};
-                      const annotatedNums = Object.entries(pagesMap)
-                        .filter(([, b]) => b.marks.some(isCurrent) || b.strokes.length > 0)
-                        .map(([n]) => Number(n))
-                        .sort((a, b) => a - b);
-                      const isOwned = Boolean(userId && layer.owner_user_id === userId);
-                      const ink = inkOfLayer(layer.id);
-                      const dotColor = ink ?? LAYER_COLORS[layer.layer_type] ?? "#d4af6a";
-                      const versions = photoVersions.get(layer.id) ?? [];
-                      const live = versions.length ? Object.values(pagesMap).flatMap((b) => b.marks.filter(isCurrent)) : [];
-                      const toPrint = countSigns(live.filter((m) => m.type === "pencil").map(signOf));
-                      const isPrinted = live.some((m) => m.written);
-
-                      return (
-                        <div
-                          key={layer.id}
-                          className={`rounded-xl border p-3 space-y-2 transition-colors ${
-                            isVisible
-                              ? "bg-stone-900/90 border-stone-700"
-                              : "bg-stone-950/60 border-stone-800/70 opacity-60"
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
-                              title={
-                                isVisible
-                                  ? "Hide layer"
-                                  : `Activate ${layer.layer_type} layer (Shift+Click to compare with another)`
-                              }
-                              className="flex items-start gap-2 text-left min-w-0 cursor-pointer"
-                            >
-                              <span
-                                className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
-                                style={{ backgroundColor: dotColor }}
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-stone-100 leading-snug">
-                                  {layer.title}
-                                </div>
-                                <div className="text-[10px] text-stone-400">
-                                  {layer.layer_type} · {layer.author_name} · v{layer.version}
-                                </div>
-                              </div>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
-                              className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
-                              title={isVisible ? "Hide layer" : "Show layer"}
-                            >
-                              {isVisible ? (
-                                <Eye className="w-3.5 h-3.5" />
-                              ) : (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-
-                          {annotatedNums.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1">
-                              <span className="text-[10px] text-stone-500">Jump to:</span>
-                              {annotatedNums.map((canPg) => {
-                                const targetPdfPg = Math.max(
-                                  1,
-                                  Math.min(numPages || 999, canPg - pageOffset)
-                                );
-                                const isCurrent = canPg === canonicalPage;
-                                return (
-                                  <button
-                                    key={canPg}
-                                    type="button"
-                                    onClick={() => {
-                                      if (numPages > 0) setCurrentPage(targetPdfPg);
-                                    }}
-                                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
-                                      isCurrent
-                                        ? "bg-[#d4af6a] text-stone-950 font-bold"
-                                        : "bg-stone-800 text-stone-300 hover:bg-stone-700"
-                                    }`}
-                                  >
-                                    p.{canPg}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {isVisible && (
-                            <InkPicker
-                              value={ink}
-                              onChange={(c) => void setInkOfLayer(layer, c)}
-                              label={`Colour of ${layer.title}`}
-                            />
-                          )}
-
-                          {isVisible && isPrinted && (
-                            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Show the signs as">
-                              {[
-                                { hand: false, label: "Printed signs" },
-                                { hand: true, label: "Handwriting" },
-                              ].map(({ hand, label }) => (
-                                <button
-                                  key={label}
-                                  type="button"
-                                  aria-pressed={handwritten.has(layer.id) === hand}
-                                  onClick={() =>
-                                    setHandwritten((prev) => {
-                                      const next = new Set(prev);
-                                      if (hand) next.add(layer.id);
-                                      else next.delete(layer.id);
-                                      return next;
-                                    })
-                                  }
-                                  className={`h-7 rounded-md px-2 text-[11px] cursor-pointer ${
-                                    handwritten.has(layer.id) === hand
-                                      ? "bg-[#d4af6a]/20 text-[#e3c27d]"
-                                      : "text-stone-400 hover:text-stone-100"
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          {isVisible && isOwned && toPrint && (
-                            <div className="text-[11px] leading-snug text-stone-400">
-                              {toPrint} in pencil.{" "}
-                              <button
-                                type="button"
-                                disabled={savingPencil}
-                                onClick={() => void convertLayer(layer, true)}
-                                className="font-medium text-[#d4af6a] hover:underline cursor-pointer disabled:opacity-40"
-                              >
-                                Change to printed signs
-                              </button>
-                            </div>
-                          )}
-                          {isVisible && isOwned && isPrinted && handwritten.has(layer.id) && (
-                            <button
-                              type="button"
-                              disabled={savingPencil}
-                              onClick={() => void convertLayer(layer, false)}
-                              className="text-[11px] font-medium text-[#d4af6a] hover:underline cursor-pointer disabled:opacity-40"
-                            >
-                              Keep all of it as pencil
-                            </button>
-                          )}
-
-                          {isVisible && versions.length > 0 && (
-                            <PhotoHistory
-                              versions={versions}
-                              open={photoView?.layerId === layer.id ? photoView.stamp : null}
-                              onOpen={(v) => openPhotoVersion(layer.id, v)}
-                            />
-                          )}
-
-                          {!isOwned && accessToken && (
-                            <button
-                              type="button"
-                              onClick={() => handleForkIntoEditable(layer)}
-                              className="inline-flex items-center gap-1 text-[10px] font-medium text-[#d4af6a] hover:underline cursor-pointer"
-                            >
-                              <GitFork className="w-3 h-3" />
-                              Fork to edit this layer
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
+                <ViewPanel
+                  markScale={markScale}
+                  onMarkScale={setMarkScale}
+                  opacity={overlayOpacity}
+                  onOpacity={setOverlayOpacity}
+                  autoTurn={autoFollowScore}
+                  onAutoTurn={setAutoFollowScore}
+                  pageOffset={pageOffset}
+                  onPageOffset={setPageOffset}
+                  currentPage={currentPage}
+                  layerPage={canonicalPage}
+                  listing={
+                    pdfFile && fileSha256 && accessToken
+                      ? {
+                          busy: savingFingerprint,
+                          matched: Boolean(matchStatus?.matched),
+                          onSave: () => void handleSaveFingerprintToRegistry(),
+                        }
+                      : null
+                  }
+                  beta={isAdmin ? { on: noteRecognitionBetaEnabled, onChange: handleToggleNoteRecognitionBeta } : null}
+                />
               )}
+            </VPanel>
+          )}
 
-              {/* Collapsed Drawer: Layers from OTHER IMSLP editions/parts (OFF by default!) */}
-              {otherEditionLayers.length > 0 && (
-                <div className="pt-2 border-t border-stone-800/80 space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowOtherEditions((v) => !v)}
-                    className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-stone-400 hover:text-stone-200 cursor-pointer py-1"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      {showOtherEditions ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      )}
-                      Other Editions ({otherEditionLayers.length})
-                    </span>
-                    <span className="text-[9.5px] font-mono text-stone-500">
-                      different layout
-                    </span>
-                  </button>
-
-                  {showOtherEditions && (
-                    <div className="space-y-2">
-                      <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-amber-950/30 border border-amber-900/50 text-[10px] text-amber-200/85 leading-snug">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-                        <span>
-                          These layers belong to another IMSLP part/edition. Coordinates may not align with this PDF.
-                        </span>
-                      </div>
-                      {otherEditionLayers.map((layer) => {
-                        const isVisible = visibleLayerIds.has(layer.id);
-                        const dotColor = inkOfLayer(layer.id) ?? LAYER_COLORS[layer.layer_type] ?? "#d4af6a";
-                        return (
-                          <div
-                            key={layer.id}
-                            className={`rounded-xl border p-2.5 transition-colors ${
-                              isVisible
-                                ? "bg-stone-900/90 border-amber-700/60"
-                                : "bg-stone-950/50 border-stone-800/70 opacity-60"
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
-                                className="flex items-start gap-2 text-left min-w-0 cursor-pointer"
-                              >
-                                <span
-                                  className="w-2 h-2 rounded-full mt-1 shrink-0"
-                                  style={{ backgroundColor: dotColor }}
-                                />
-                                <div className="min-w-0">
-                                  <div className="text-[11px] font-semibold text-stone-200 leading-snug">
-                                    {layer.title}
-                                  </div>
-                                  <div className="text-[9.5px] text-stone-400 truncate">
-                                    {layer.score_files?.part_name || "Other part"} · {layer.layer_type}
-                                  </div>
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(ev) => toggleLayerVisibility(layer.id, ev.shiftKey)}
-                                className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
-                                title={isVisible ? "Hide layer" : "Force show on this PDF"}
-                              >
-                                {isVisible ? (
-                                  <Eye className="w-3.5 h-3.5" />
-                                ) : (
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Secondary settings: alignment & display, PDF fingerprint (collapsed by default) */}
-            <div className="pt-1 border-t border-stone-800/80 space-y-1">
-              <details className="group" open={pageOffset !== 0 ? true : undefined}>
-                <summary className="flex items-center justify-between gap-2 py-2 text-xs text-stone-300 hover:text-stone-100 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-                  <span className="flex items-center gap-1.5">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-stone-500" aria-hidden="true" />
-                    Alignment & display
-                  </span>
-                  <span className="flex items-center gap-1.5 text-[11px] text-stone-500 tabular-nums">
-                    {pageOffset !== 0 && <span className="text-[#e3c27d]">Offset {pageOffset > 0 ? `+${pageOffset}` : pageOffset}</span>}
-                    <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-                  </span>
-                </summary>
-                <div className="rounded-xl bg-stone-900/80 border border-stone-800 p-3 space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-stone-200 font-medium">Page offset</div>
-                    <div className="text-[10px] text-stone-400">
-                      PDF p.{currentPage} → Layer p.{canonicalPage}
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setPageOffset((o) => o - 1)}
-                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
-                    >
-                      −
-                    </button>
-                    <span className="w-8 text-center font-mono text-[#e3c27d]">
-                      {pageOffset >= 0 ? `+${pageOffset}` : pageOffset}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPageOffset((o) => o + 1)}
-                      className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 font-mono cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-[11px] text-stone-400">
-                    <span>Mark size</span>
-                    <span className="font-mono">{Math.round(markScale * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.65}
-                    max={1.7}
-                    step={0.05}
-                    value={markScale}
-                    onChange={(e) => setMarkScale(Number(e.target.value))}
-                    className="w-full accent-[#d4af6a]"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-[11px] text-stone-400">
-                    <span>Overlay opacity</span>
-                    <span className="font-mono">{Math.round(overlayOpacity * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1}
-                    step={0.05}
-                    value={overlayOpacity}
-                    onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                    className="w-full accent-[#d4af6a]"
-                  />
-                </label>
-              </div>
-              </details>
-              {pdfFile && fileSha256 && (
-                <details className="group">
-                  <summary className="flex items-center justify-between gap-2 py-2 text-xs text-stone-300 hover:text-stone-100 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-                    <span className="flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-stone-500" aria-hidden="true" />
-                      PDF fingerprint
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-stone-500 transition-transform group-open:rotate-180" aria-hidden="true" />
-                  </summary>
-                  <div className="rounded-xl bg-stone-900/70 border border-stone-800 p-3 space-y-2 text-[11px]">
-                <div className="font-mono text-[10px] text-stone-400 break-all">
-                  SHA-256: {fileSha256.slice(0, 24)}…
-                </div>
-                <div className="text-stone-400">
-                  {numPages} pages · {computedFingerprints.length} ink dHashes computed locally
-                </div>
-                {accessToken && (
-                  <button
-                    type="button"
-                    onClick={handleSaveFingerprintToRegistry}
-                    disabled={savingFingerprint}
-                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-xs font-medium text-[#e3c27d] cursor-pointer disabled:opacity-50"
-                  >
-                    {savingFingerprint && <Loader2 className="w-3 h-3 animate-spin" />}
-                    Save Fingerprint to Opus Registry
-                  </button>
-                )}
-                  </div>
-                </details>
-              )}
-            </div>
-            {isAdmin && (
-              <div className="rounded-xl bg-amber-950/25 border border-amber-800/50 p-3 space-y-2.5 text-[11px]">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-[#e3c27d] flex items-center gap-1.5">
-                    <FlaskConical className="w-3.5 h-3.5 text-[#d4af6a]" />
-                    <span>Admin Beta Labs</span>
-                  </div>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-900/60 border border-amber-700/60 text-[9px] font-mono font-bold uppercase tracking-wider text-amber-200">
-                    Admin Only
-                  </span>
-                </div>
-
-                <label className="flex items-start justify-between gap-2.5 cursor-pointer select-none">
-                  <div className="space-y-0.5">
-                    <div className="text-stone-200 font-medium leading-snug">
-                      PDF Note Recognition &amp; Fingering AI
-                    </div>
-                    <p className="text-[10px] text-stone-400 leading-relaxed">
-                      Experimental pitch/clef OMR, audio pitch preview, and algorithmic cello fingering suggestions. Hidden from non-admin users.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={noteRecognitionBetaEnabled}
-                    onClick={() => handleToggleNoteRecognitionBeta(!noteRecognitionBetaEnabled)}
-                    className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                      noteRecognitionBetaEnabled
-                        ? "bg-emerald-600 border-emerald-500"
-                        : "bg-stone-800 border-stone-700"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                        noteRecognitionBetaEnabled ? "translate-x-4" : "translate-x-0.5"
-                      }`}
-                    />
-                  </button>
-                </label>
-              </div>
-            )}
-          </aside>
-          </>
-        ) : null}
-
-        {/* Right Canvas Area (floating tools, toasts and the video sit over it) */}
-        <div ref={scoreAreaRef} className="relative flex-1 min-w-0 flex">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* The page. Working bars, notices and the video float over it */}
+        <div ref={scoreAreaRef} className="relative flex min-h-0 min-w-0 flex-1">
         <div
           ref={scrollContainerRef}
-          className="flex-1 min-w-0 overflow-auto bg-[#0b0a09] p-2 sm:p-6"
+          className="min-w-0 flex-1 overflow-auto p-2 sm:px-4 sm:pb-6 sm:pt-1"
           onTouchStart={(e) => {
             if (annotating || e.touches.length !== 1) return;
             swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
@@ -6224,133 +5948,88 @@ export function ScorePdfPreviewModal({
           }}
         >
           {loadingPdf ? (
-            <div className="min-h-full flex flex-col items-center justify-center gap-3 text-stone-400">
-              <Loader2 className="w-7 h-7 animate-spin text-[#d4af6a]" />
-              <p className="text-sm">Rendering PDF & computing perceptual ink fingerprints...</p>
+            <div role="status" className="flex min-h-full flex-col items-center justify-center gap-4 text-[13px] text-stone-400">
+              <Loader2 className="h-6 w-6 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
+              Opening the score
             </div>
           ) : !pdfDoc ? (
-            <div className="mx-auto my-8 sm:my-12 max-w-xl w-full rounded-2xl border border-stone-800 bg-[#151310] p-6 sm:p-7 space-y-5 shadow-2xl">
-              {/* Target Score Header (when launched from a specific IMSLP edition/part) */}
-              {targetPartContext && (
-                <div className="flex items-center gap-4 pb-4 border-b border-stone-800/90">
-                  {targetPartContext.thumbUrl && (
-                    <div className="w-16 shrink-0 rounded-md overflow-hidden border border-stone-700 bg-white shadow-md">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={targetPartContext.thumbUrl}
-                        alt={`Page 1 preview of ${targetPartContext.partName || targetPartContext.title}`}
-                        className="w-full h-auto block"
-                      />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h3 className="font-serif text-base sm:text-lg font-bold text-[#f3efe6] leading-snug truncate">
-                      {targetPartContext.partName || targetPartContext.title}
-                    </h3>
-                    <p className="text-xs text-stone-400 truncate">
-                      {[
-                        targetPartContext.publisher,
-                        targetPartContext.imslpFileId,
-                        targetPartContext.layerCount
-                          ? `${targetPartContext.layerCount} shared overlay${targetPartContext.layerCount === 1 ? "" : "s"}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Primary Interactive Drag-and-Drop / Click-to-Select Window */}
+            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center gap-10 px-3 py-8 md:flex-row md:gap-14">
+              {/* An empty page on the stand, the way the score will sit here */}
               <button
                 type="button"
                 onClick={() => filePickerRef.current?.click()}
-                className={`w-full rounded-xl border-2 border-dashed px-6 py-9 text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-3 group ${
-                  isDraggingFile
-                    ? "border-[#d4af6a] bg-amber-950/35 scale-[1.01]"
-                    : "border-stone-700 hover:border-[#d4af6a]/80 bg-stone-950/60 hover:bg-stone-900/70"
+                aria-label="Choose a PDF from this device"
+                className={`group relative flex aspect-[210/297] w-60 shrink-0 flex-col items-center justify-center gap-4 overflow-hidden rounded-sm bg-[#f3efe6] px-6 text-center text-[#161411] shadow-[0_30px_70px_-20px_rgba(0,0,0,0.9)] transition-transform duration-200 cursor-pointer motion-reduce:transition-none md:w-72 ${VFOCUS} ${
+                  isDraggingFile ? "-translate-y-2 ring-4 ring-[#d4af6a]" : "hover:-translate-y-1"
                 }`}
               >
-                <div
-                  className={`w-12 h-12 rounded-2xl border flex items-center justify-center transition-colors ${
-                    isDraggingFile
-                      ? "bg-[#d4af6a] border-[#e3c27d] text-stone-950"
-                      : "bg-amber-950/60 border-amber-800/60 text-[#d4af6a] group-hover:bg-amber-900/60"
-                  }`}
-                >
-                  <Upload className="w-6 h-6" />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="font-serif text-base font-bold text-[#f3efe6]">
-                    {isDraggingFile
-                      ? "Release to Open PDF Score"
-                      : "Drop PDF Score Here, or Click to Browse"}
-                  </div>
-                  <p className="text-xs text-stone-400 max-w-md mx-auto leading-relaxed">
-                    Opens 100% locally in your browser (never uploaded) and saves privately in your
-                    local browser cache so it opens in <strong>1 click</strong> next time.
-                  </p>
-                </div>
-
-                <span className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#d4af6a] group-hover:bg-[#e3c27d] text-stone-950 text-xs font-semibold transition-colors">
-                  <Upload className="w-3.5 h-3.5" />
-                  Select PDF from Computer
+                {targetPartContext?.thumbUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={targetPartContext.thumbUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-top opacity-25" />
+                )}
+                <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-[#161411] text-[#d4af6a]">
+                  <Upload className="h-6 w-6" aria-hidden />
+                </span>
+                <span className="relative rounded-full bg-[#f3efe6] px-3 py-1 text-[15px] font-semibold">
+                  {isDraggingFile ? "Let go to open it" : "Drop the PDF here"}
                 </span>
               </button>
 
-              {/* Subtle IMSLP Download Hint */}
-              {targetPartContext && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-stone-900/70 border border-stone-800/90 text-xs">
-                  <div className="flex items-center gap-2 text-stone-400 min-w-0">
-                    <HardDrive className="w-3.5 h-3.5 text-[#d4af6a] shrink-0" />
-                    <span>Don&apos;t have this edition downloaded yet?</span>
-                  </div>
-                  <a
-                    href={targetPartContext.imslpUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[#e3c27d] hover:underline shrink-0"
-                  >
-                    Download exact PDF on IMSLP
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              )}
-
-              {pdfError && (
-                <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-900/60 rounded-lg px-3 py-2 text-center">
-                  {pdfError}
+              <div className="max-w-sm text-center md:text-left">
+                <h2 className="text-balance font-serif text-2xl leading-tight text-[#f3efe6] sm:text-3xl">
+                  {/* A line never starts with the dot */}
+                  {(targetPartContext?.partName || targetPartContext?.title || workTitle || "").replaceAll(" · ", "\u00a0· ")}
+                </h2>
+                {targetPartContext && (
+                  <p className="mt-2 text-[13px] text-stone-400">
+                    {[
+                      targetPartContext.publisher,
+                      targetPartContext.imslpFileId,
+                      targetPartContext.layerCount
+                        ? `${targetPartContext.layerCount} shared layer${targetPartContext.layerCount === 1 ? "" : "s"}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </p>
+                )}
+                <p className="mt-4 text-sm leading-relaxed text-stone-300">
+                  Open the PDF from this device. It is never uploaded, and it stays in this browser so it opens by itself next time.
                 </p>
-              )}
+                <div className="mt-6 flex flex-wrap items-center gap-2 max-md:justify-center">
+                  <VButton size="lg" kind="primary" onClick={() => filePickerRef.current?.click()}>
+                    Choose a PDF
+                  </VButton>
+                  {targetPartContext && (
+                    <a
+                      href={targetPartContext.imslpUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex h-11 items-center gap-2 rounded-full px-4 text-sm font-medium text-stone-300 transition-colors duration-150 hover:bg-white/[0.07] hover:text-stone-50 ${VFOCUS}`}
+                    >
+                      Get it from IMSLP
+                      <ExternalLink className="h-4 w-4" aria-hidden />
+                    </a>
+                  )}
+                </div>
+                {pdfError && (
+                  <p role="alert" className="mt-4 text-[13px] leading-relaxed text-rose-300">
+                    {pdfError}
+                  </p>
+                )}
+              </div>
             </div>
           ) : (
             <div
-              className={`mx-auto w-fit space-y-3 flex flex-col items-center ${
-                // Room to scroll every line clear of the pencil bar
-                pencil.active ? (isPhone ? "pb-44" : "pt-16") : ""
-              }`}
+              className="mx-auto flex w-fit flex-col items-center"
+              // Room to scroll every line clear of the bar at the foot
+              style={{ paddingBottom: foot.h ? foot.h + 20 : undefined }}
             >
-              <div
-                className={`text-[11px] text-stone-400 flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 ${
-                  annotating ? "flex mt-12" : "hidden"
-                }`}
-              >
-                <span>
-                  PDF p.<strong className="text-stone-200">{currentPage}</strong>/{numPages}
-                </span>
-                <span>·</span>
-                <span>
-                  <strong className="text-[#e3c27d]">{totalVisibleMarksOnPage}</strong> marks on
-                  canonical p.{canonicalPage}
-                </span>
-
-                {/* 1-Click Page Clef & Key Signature Selector (Admin Beta Only) */}
-                {noteRecognitionActive && currentNotation && currentNotation.staves.length > 0 && (
-                  <>
-                    <span>·</span>
-                    <div className="inline-flex items-center gap-1 bg-stone-900/90 border border-stone-700/80 rounded-lg px-1.5 py-0.5">
+              {/* Clef and key of the page, and what was suggested for it (admin beta only) */}
+              {noteRecognitionActive && annotating && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pb-3 text-[13px] text-stone-300">
+                  {currentNotation && currentNotation.staves.length > 0 && (
+                    <>
                       <select
                         aria-label="Page clef"
                         value={staffContexts[0]?.clef ?? defaultClef}
@@ -6364,14 +6043,14 @@ export function ScorePdfPreviewModal({
                             return { ...prev, [currentPage]: pageMap };
                           });
                         }}
-                        className="bg-transparent text-[#e3c27d] font-semibold text-[11px] focus:outline-none cursor-pointer"
+                        className={`h-9 rounded-full bg-[#1c1915] px-3 text-stone-100 cursor-pointer ${VFOCUS}`}
                       >
-                        <option value="bass" className="bg-stone-900">𝄢 Bass</option>
-                        <option value="tenor" className="bg-stone-900">𝄡 Tenor</option>
-                        <option value="alto" className="bg-stone-900">𝄡 Alto</option>
-                        <option value="treble" className="bg-stone-900">𝄞 Treble</option>
+                        {(["bass", "tenor", "alto", "treble"] as PdfClefType[]).map((c) => (
+                          <option key={c} value={c}>
+                            {CLEF_META[c].label}
+                          </option>
+                        ))}
                       </select>
-                      <span className="text-stone-600">|</span>
                       <select
                         aria-label="Page key signature"
                         value={staffContexts[0]?.keyFifths ?? defaultKeyFifths}
@@ -6380,87 +6059,42 @@ export function ScorePdfPreviewModal({
                           setStaffOverridesByPage((prev) => {
                             const pageMap = { ...(prev[currentPage] ?? {}) };
                             for (const st of currentNotation.staves) {
-                              pageMap[st.index] = {
-                                ...(pageMap[st.index] ?? {}),
-                                keyFifths: nextFifths,
-                              };
+                              pageMap[st.index] = { ...(pageMap[st.index] ?? {}), keyFifths: nextFifths };
                             }
                             return { ...prev, [currentPage]: pageMap };
                           });
                         }}
-                        className="bg-transparent text-stone-200 font-mono text-[10.5px] focus:outline-none cursor-pointer"
+                        className={`h-9 rounded-full bg-[#1c1915] px-3 text-stone-100 cursor-pointer ${VFOCUS}`}
                       >
                         {KEY_SIGNATURE_OPTIONS.map((opt) => (
-                          <option key={opt.fifths} value={opt.fifths} className="bg-stone-900">
-                            {opt.badge} · {opt.label.split(" (")[0]}
+                          <option key={opt.fifths} value={opt.fifths}>
+                            {opt.label}
                           </option>
                         ))}
                       </select>
-                    </div>
-                  </>
-                )}
-
-                <span className="hidden lg:inline text-stone-500">
-                  {noteRecognitionActive
-                    ? "· G Gesture · F Suggest · A Audio · Alt+↑/↓ Nudge Pitch"
-                    : "· G Gesture · W Sweep ⊓∨ · S Slur · M Mask · V Select/Dup (⌘D) · ⌘Z Undo"}
-                </span>
-              </div>
-
-              {/* Floating Emerald Cello Suggestions Bar (Admin Beta Only) */}
-              {noteRecognitionActive && (activeGhostSuggestions.length > 0 || aiReadingPassage) && (
-                <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-xl bg-[#111e18]/95 border border-emerald-700/60 shadow-lg text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
-                    {aiReadingPassage ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e3c27d]" />
-                    ) : (
-                      <Wand2 className="w-3.5 h-3.5" />
-                    )}
-                    {aiReadingPassage
-                      ? "AI Vision verifying passage..."
-                      : `${activeGhostSuggestions.length} cello suggestion${activeGhostSuggestions.length === 1 ? "" : "s"}`}
-                  </span>
-                  <span className="text-stone-500">·</span>
-                  <button
-                    type="button"
-                    disabled={aiReadingPassage}
-                    onClick={handleAiVerifyPassage}
-                    title="Send ONLY this cropped passage to AI Vision to verify pitches, accidentals, slurs & filter non-notes"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-950/80 hover:bg-amber-900/80 border border-amber-600/70 text-[#e3c27d] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {aiReadingPassage ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3 h-3" />
-                    )}
-                    AI Verify Passage
-                  </button>
-                  {activeGhostSuggestions.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleAcceptAllSuggestions}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
-                    >
-                      <Check className="w-3 h-3" />
-                      Accept All ({activeGhostSuggestions.length})
-                    </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleLearnFromPage}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-[#e3c27d] text-[11px] font-medium cursor-pointer"
-                    title="Adapt your personal cello profile from your manual fingerings on this page"
-                  >
-                    <Brain className="w-3 h-3" />
-                    Learn
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearSuggestions}
-                    className="px-2 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-stone-200 text-[11px] cursor-pointer"
-                  >
-                    Hide
-                  </button>
+                  {(activeGhostSuggestions.length > 0 || aiReadingPassage) && (
+                    <>
+                      <span className="inline-flex items-center gap-2 px-2 tabular-nums" role="status">
+                        {aiReadingPassage && <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />}
+                        {aiReadingPassage
+                          ? "Reading the passage"
+                          : `${activeGhostSuggestions.length} fingering${activeGhostSuggestions.length === 1 ? "" : "s"} suggested`}
+                      </span>
+                      {activeGhostSuggestions.length > 0 && (
+                        <VButton size="sm" kind="primary" onClick={handleAcceptAllSuggestions}>
+                          Accept all
+                        </VButton>
+                      )}
+                      <VButton size="sm" disabled={aiReadingPassage} onClick={handleAiVerifyPassage} title="Sends only the cut-out passage to be read">
+                        Check with AI
+                      </VButton>
+                      <VButton size="sm" onClick={handleClearSuggestions}>
+                        Hide
+                      </VButton>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -6469,7 +6103,7 @@ export function ScorePdfPreviewModal({
                 style={{ width: canvasDims.w, height: canvasDims.h }}
               >
                 <div
-                  className="relative shadow-2xl rounded-sm overflow-hidden bg-white"
+                  className="relative overflow-hidden rounded-[3px] bg-white shadow-[0_24px_70px_-24px_rgba(0,0,0,0.95)]"
                   style={{ width: canvasDims.w, height: canvasDims.h }}
                 >
                   <canvas
@@ -6785,25 +6419,15 @@ export function ScorePdfPreviewModal({
                               left: `${stamp.x_ratio * 100}%`,
                               top: `${stamp.y_ratio * 100}%`,
                             }}
-                            title={`Jump audio to ${
-                              landmark.rehearsal_mark ? `[${landmark.rehearsal_mark}] ` : ""
-                            }${landmark.label}`}
-                            className={`pointer-events-auto -translate-x-1/2 -translate-y-1/2 absolute inline-flex items-center gap-1 px-1.5 py-0.5 rounded border-2 font-serif text-[11px] font-bold shadow-md transition cursor-pointer ${
-                              isActive
-                                ? "bg-emerald-600 border-emerald-200 text-white ring-4 ring-emerald-400/40 scale-110"
-                                : "bg-stone-950/90 border-amber-400 text-amber-200 hover:bg-amber-500 hover:text-stone-950 hover:border-amber-200"
+                            title={`Play from ${[landmark.rehearsal_mark, landmark.label].filter(Boolean).join(", ")}`}
+                            className={`pointer-events-auto absolute inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold leading-none shadow-[0_4px_12px_-3px_rgba(0,0,0,0.5)] transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                              isActive ? "bg-[#d4af6a] text-[#161411]" : "bg-[#1c1915] text-[#f3efe6] hover:bg-[#2b261f]"
                             }`}
                           >
-                            {landmark.rehearsal_mark ? (
-                              <span className="font-mono tracking-tight">
-                                {landmark.rehearsal_mark}
-                              </span>
-                            ) : (
-                              <Play className="w-2.5 h-2.5 fill-current" />
+                            {landmark.rehearsal_mark && (
+                              <span className={isActive ? "" : "text-[#e3c27d]"}>{landmark.rehearsal_mark}</span>
                             )}
-                            <span className="max-w-[96px] truncate font-sans font-semibold text-[10px]">
-                              {landmark.label}
-                            </span>
+                            <span className="max-w-24 truncate">{landmark.label}</span>
                           </button>
                         );
                       })}
@@ -6827,6 +6451,19 @@ export function ScorePdfPreviewModal({
                         : null
                     }
                   />
+                  {foundHere && foundBar && (
+                    <div
+                      key={foundBar.id}
+                      aria-hidden
+                      className="opus-bar-found pointer-events-none absolute z-[26] rounded-md"
+                      style={{
+                        left: `${foundHere.x0 * 100}%`,
+                        top: `${foundHere.y0 * 100}%`,
+                        width: `${(foundHere.x1 - foundHere.x0) * 100}%`,
+                        height: `${(foundHere.y1 - foundHere.y0) * 100}%`,
+                      }}
+                    />
+                  )}
                   <PencilOverlay
                     state={pencil}
                     W={SVG_W}
@@ -6853,7 +6490,7 @@ export function ScorePdfPreviewModal({
                         );
                         void handleStampLandmarkAtPoint(xRatio, yRatio);
                       }}
-                      className="absolute inset-0 z-30 cursor-crosshair bg-amber-500/5 ring-2 ring-inset ring-amber-400/60"
+                      className="absolute inset-0 z-30 cursor-crosshair ring-[3px] ring-inset ring-[#d4af6a]"
                     />
                   )}
                 </div>
@@ -6892,116 +6529,56 @@ export function ScorePdfPreviewModal({
                                 );
                               }}
                               title={`Staff ${st.index + 1}: ${clefMeta.label} · Key ${formatKeyBadge(ctx.keyFifths)} (Click to override clef or key)`}
-                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold shadow border transition-all cursor-pointer ${
-                                isOpenChip || isStaffOverridden
-                                  ? "bg-[#1a1714]/95 border-[#d4af6a]/80 text-[#e3c27d] opacity-95"
-                                  : "bg-[#1a1714]/75 border-stone-700/70 text-stone-300 opacity-35 hover:opacity-100 hover:border-[#d4af6a]/70"
+                              className={`inline-flex h-7 items-center gap-1 rounded-full bg-[#1c1915] px-2.5 text-xs font-semibold transition-opacity duration-150 cursor-pointer ${VFOCUS} ${
+                                isOpenChip || isStaffOverridden ? "text-[#e3c27d]" : "text-stone-200 opacity-50 hover:opacity-100"
                               }`}
                             >
-                              <span className="text-[11px] leading-none">{clefMeta.symbol}</span>
+                              <span className="text-sm leading-none">{clefMeta.symbol}</span>
                               {(st.index === 0 || isStaffOverridden || isOpenChip) && (
-                                <span className="font-mono text-[9px] opacity-90">
-                                  {formatKeyBadge(ctx.keyFifths)}
-                                </span>
+                                <span>{formatKeyBadge(ctx.keyFifths)}</span>
                               )}
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                handleSuggestStaff(st.index);
-                              }}
-                              title={`Suggest cello fingerings for Staff ${st.index + 1}`}
-                              className="p-0.5 rounded-md bg-[#112019]/90 border border-emerald-700/70 text-emerald-300 opacity-0 group-hover:opacity-100 hover:bg-emerald-700 hover:text-white transition-all cursor-pointer shadow"
-                            >
-                              <Wand2 className="w-2.5 h-2.5" />
-                            </button>
-
-                            {/* Inline Clef & Key Override Popover */}
                             {isOpenChip && (
                               <div
+                                role="dialog"
+                                aria-label={`Clef and key of staff ${st.index + 1}`}
                                 onClick={(ev) => ev.stopPropagation()}
-                                className="absolute left-full top-1/2 -translate-y-1/2 ml-1.5 z-50 w-56 rounded-xl bg-[#191613]/95 backdrop-blur-md border border-stone-700 shadow-2xl p-2.5 space-y-2.5 text-[11px] text-stone-200"
+                                className={`opus-viewer-menu absolute left-full top-1/2 z-50 ml-2 w-64 -translate-y-1/2 space-y-3 rounded-3xl p-4 text-[13px] text-stone-300 ${FLOAT}`}
                               >
                                 <div className="flex items-center justify-between">
-                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#e3c27d]">
-                                    Staff {st.index + 1} · Clef &amp; Key
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingStaffChip(null)}
-                                    className="text-stone-400 hover:text-stone-100 cursor-pointer"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
+                                  <h3 className="font-medium text-stone-100">Staff {st.index + 1}</h3>
+                                  <VIcon label="Close" onClick={() => setEditingStaffChip(null)} className="-my-2 -mr-2">
+                                    <X className="h-4 w-4" aria-hidden />
+                                  </VIcon>
                                 </div>
-
-                                <div className="grid grid-cols-4 gap-1">
-                                  {(["bass", "tenor", "alto", "treble"] as PdfClefType[]).map(
-                                    (cKey) => (
-                                      <button
-                                        key={cKey}
-                                        type="button"
-                                        onClick={() =>
-                                          handleUpdateStaffMusic(st.index, { clef: cKey })
-                                        }
-                                        className={`py-1 px-1 rounded-md border text-center cursor-pointer transition-colors ${
-                                          ctx.clef === cKey
-                                            ? "bg-[#d4af6a] border-[#d4af6a] text-stone-950 font-bold"
-                                            : "bg-stone-900 border-stone-700 hover:border-stone-500 text-stone-300"
-                                        }`}
-                                      >
-                                        <div className="text-xs leading-none">
-                                          {CLEF_META[cKey].symbol}
-                                        </div>
-                                        <div className="text-[9px] mt-0.5">
-                                          {CLEF_META[cKey].short}
-                                        </div>
-                                      </button>
-                                    )
-                                  )}
-                                </div>
-
-                                <div className="space-y-1">
-                                  <label className="text-[10px] text-stone-400 block">
-                                    Key Signature
-                                  </label>
-                                  <select
-                                    value={ctx.keyFifths}
-                                    onChange={(ev) =>
-                                      handleUpdateStaffMusic(st.index, {
-                                        keyFifths: Number(ev.target.value),
-                                      })
-                                    }
-                                    className="w-full px-2 py-1 rounded-md bg-stone-900 border border-stone-700 text-[11px] text-stone-100"
-                                  >
-                                    {KEY_SIGNATURE_OPTIONS.map((opt) => (
-                                      <option key={opt.fifths} value={opt.fifths}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <label className="flex items-center gap-1.5 text-[10px] text-stone-400 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={applyStaffBelow}
-                                    onChange={(ev) => setApplyStaffBelow(ev.target.checked)}
-                                    className="accent-[#d4af6a]"
-                                  />
-                                  <span>Apply to this staff &amp; staves below</span>
-                                </label>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleSuggestStaff(st.index)}
-                                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                                <VSegmented
+                                  grow
+                                  label="Clef"
+                                  value={ctx.clef}
+                                  options={(["bass", "tenor", "alto", "treble"] as PdfClefType[]).map((c) => ({
+                                    value: c,
+                                    label: CLEF_META[c].short,
+                                    name: CLEF_META[c].label,
+                                  }))}
+                                  onChange={(c) => handleUpdateStaffMusic(st.index, { clef: c })}
+                                />
+                                <select
+                                  aria-label="Key signature"
+                                  value={ctx.keyFifths}
+                                  onChange={(ev) => handleUpdateStaffMusic(st.index, { keyFifths: Number(ev.target.value) })}
+                                  className={`h-9 w-full rounded-full px-3 text-stone-100 cursor-pointer ${WELL} ${VFOCUS}`}
                                 >
-                                  <Wand2 className="w-3 h-3" />
-                                  Suggest Fingerings (Staff {st.index + 1})
-                                </button>
+                                  {KEY_SIGNATURE_OPTIONS.map((opt) => (
+                                    <option key={opt.fifths} value={opt.fifths}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <VSwitch label="Also for the staves below" checked={applyStaffBelow} onChange={setApplyStaffBelow} />
+                                <VButton kind="soft" className="w-full" onClick={() => handleSuggestStaff(st.index)}>
+                                  Suggest fingerings
+                                </VButton>
                               </div>
                             )}
                           </div>
@@ -7024,19 +6601,12 @@ export function ScorePdfPreviewModal({
                           left: `${hit.x * 100}%`,
                           top: `${Math.max(3, hit.y * 100 - 3.5)}%`,
                         }}
-                        className="pointer-events-none absolute z-40 -translate-x-1/2 -translate-y-full px-2.5 py-1.5 rounded-lg bg-[#101c16]/95 border border-emerald-600/70 shadow-xl whitespace-nowrap text-[10.5px] text-stone-100 space-y-0.5"
+                        className={`pointer-events-none absolute z-40 w-max max-w-64 -translate-x-1/2 -translate-y-full rounded-2xl px-3.5 py-2 text-xs text-stone-300 ${FLOAT}`}
                       >
-                        <div className="flex items-center gap-1.5 font-semibold">
-                          <span className="font-mono text-[#e3c27d]">{hit.pitchName}</span>
-                          <span className="text-stone-500">→</span>
-                          <span className="text-emerald-300">
-                            Finger {hit.suggestion.finger} ({hit.suggestion.stringName} string)
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-stone-300">
-                          {hit.suggestion.rationale} ·{" "}
-                          <span className="text-emerald-400">Click to accept</span>
-                        </div>
+                        <p className="font-semibold text-[#f3efe6]">
+                          {hit.pitchName}, finger {hit.suggestion.finger} on the {hit.suggestion.stringName} string
+                        </p>
+                        <p className="mt-0.5 leading-relaxed">{hit.suggestion.rationale}. Click to accept.</p>
                       </div>
                     );
                   })()}
@@ -7073,7 +6643,7 @@ export function ScorePdfPreviewModal({
                   />
                 )}
 
-                {/* Smoked-Glass & Gold Animated Quick Gesture Radial Wheel (+ Pitch Pill only in Admin Beta) */}
+                {/* The gesture wheel (with the pitch only in the admin beta) */}
                 {gestureDrag &&
                   (() => {
                     const dx = gestureDrag.curClientX - gestureDrag.startClientX;
@@ -7128,238 +6698,80 @@ export function ScorePdfPreviewModal({
           )}
         </div>
 
+        {/* The foot of the page: whatever is being worked on */}
         {pdfDoc && (
-          <>
-            {pencil.active ? (
-              <div
-                className={`absolute inset-x-2 z-30 flex justify-center pointer-events-none ${isPhone ? "bottom-2" : "top-2"}`}
-              >
-                <div className="pointer-events-auto max-w-full">
-                  <PencilBar
-                    key={pdfFile?.name ?? "none"}
-                    state={pencil}
-                    layers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
-                    defaultTitle={pencilLayerName}
-                    signedOut={!accessToken}
-                    cannotSave={cannotSavePencil}
-                    note={
-                      listsPartOnSave && accessToken ? "This IMSLP part is new here, so it is listed in the archive as well." : null
-                    }
-                    saving={savingPencil}
-                    failed={pencilError}
-                    ink={inkOfLayer(pencil.target)}
-                    onInk={(c) => {
-                      const layer = ownedLayers.find((l) => l.id === pencil.target);
-                      if (layer) void setInkOfLayer(layer, c);
-                      else setNewLayerInk(c);
+          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-30 flex justify-center sm:inset-x-3 sm:bottom-3">
+            <div ref={setFootEl} className="flex max-w-full flex-col items-center gap-2">
+              {stampingLandmarkId !== null && (
+                <VFloatBar label="Placing a rehearsal mark" className="flex items-center gap-1">
+                  <span className="px-3">
+                    Click the page where{" "}
+                    <span className="font-medium text-[#e3c27d]">
+                      {stampingMark ? [stampingMark.rehearsal_mark, stampingMark.label].filter(Boolean).join(", ") : "the mark"}
+                    </span>{" "}
+                    begins
+                  </span>
+                  <VButton size="sm" onClick={() => setStampingLandmarkId(null)}>
+                    Cancel
+                  </VButton>
+                </VFloatBar>
+              )}
+              {pencil.active ? (
+                <PencilBar
+                  key={pdfFile?.name ?? "none"}
+                  state={pencil}
+                  layers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
+                  defaultTitle={pencilLayerName}
+                  signedOut={!accessToken}
+                  cannotSave={cannotSavePencil}
+                  note={listsPartOnSave && accessToken ? "This IMSLP part is new here, so it is listed in the archive as well." : null}
+                  saving={savingPencil}
+                  failed={pencilError}
+                  ink={inkOfLayer(pencil.target)}
+                  onInk={(c) => {
+                    const layer = ownedLayers.find((l) => l.id === pencil.target);
+                    if (layer) void setInkOfLayer(layer, c);
+                    else setNewLayerInk(c);
+                  }}
+                  onKeepForNow={keepPencilForNow}
+                  onRetry={() => void savePencil()}
+                  onMove={(t) => void movePencil(t)}
+                  onUndo={() => void undoPencil()}
+                  onDone={() => void finishPencil()}
+                  onAddPhotos={() => photoPickerRef.current?.click()}
+                />
+              ) : cleanup.active ? (
+                <CleanupBar
+                  state={cleanup}
+                  layerName={
+                    activeEditLayerId === "scratch"
+                      ? "the scratch layer"
+                      : `“${ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "your layer"}”`
+                  }
+                />
+              ) : annotating ? (
+                <div ref={setOptionsSlot} className="flex max-w-full justify-center" />
+              ) : (
+                openVersion &&
+                openVersionHere && (
+                  <VersionPill
+                    version={openVersion}
+                    latest={photoVersions.get(photoView?.layerId ?? -1)?.[0] === openVersion}
+                    here={{
+                      added: openVersionHere.filter((l) => l === "added").length,
+                      erased: openVersionHere.filter((l) => l === "erased").length,
+                      first: openVersion.firstPages.includes(canonicalPage),
                     }}
-                    onKeepForNow={keepPencilForNow}
-                    onRetry={() => void savePencil()}
-                    onMove={(t) => void movePencil(t)}
-                    onUndo={() => void undoPencil()}
-                    onDone={() => void finishPencil()}
-                    onAddPhotos={() => photoPickerRef.current?.click()}
+                    onClose={() => setPhotoView(null)}
                   />
-                </div>
-              </div>
-            ) : annotating ? (
-              <div className="absolute top-2 inset-x-2 z-30 flex justify-center pointer-events-none">
-                <div className="pointer-events-auto max-w-full flex items-start gap-1.5">
-                  <div className="min-w-0">
-                    {cleanup.active ? (
-                      <CleanupBar
-                        state={cleanup}
-                        layerName={
-                          activeEditLayerId === "scratch"
-                            ? "the scratch layer"
-                            : `“${ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "your layer"}”`
-                        }
-                      />
-                    ) : (
-        <ScorePdfToolbar
-          floating
-          tool={tool}
-          onSelectTool={setTool}
-          gestureProfile={gestureProfile}
-          onChangeGestureProfile={setGestureProfile}
-          sweepMode={sweepMode}
-          onChangeSweepMode={setSweepMode}
-          activeStamp={activeStamp}
-          onSelectStamp={setActiveStamp}
-          stringSpanLabel={stringSpanLabel}
-          onChangeStringSpanLabel={setStringSpanLabel}
-          snapToNote={snapToNote}
-          onToggleSnap={() => setSnapToNote((v) => !v)}
-          detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
-          inkColor={inkColor}
-          onChangeInkColor={setInkColor}
-          markStyle={markStyle}
-          onChangeMarkStyle={setMarkStyle}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          activeEditLayerId={activeEditLayerId}
-          ownedLayers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
-          onChangeActiveEditLayer={setActiveEditLayerId}
-          canSavePage={activeLayerDirty}
-          savingPage={savingPage}
-          canonicalPage={canonicalPage}
-          unsavedPages={unsavedPages.length}
-          onSavePage={handleSaveActivePage}
-          selectedCount={selectedMarkIds.size}
-          selectedHasBowings={selectedHasBowings}
-          onCleanUp={startCleanup}
-          onFlipSelectedBowings={handleFlipSelectedBowings}
-          onSelectedToPencil={
-            activeBucketForSelection.marks.some((m) => m.written && selectedMarkIds.has(m.id))
-              ? () =>
-                  mutateActivePage((b) => ({
-                    ...b,
-                    marks: b.marks.map((m) => (m.written && selectedMarkIds.has(m.id) ? withoutSign(toPencil(m)) : m)),
-                  }))
-              : undefined
-          }
-          onDuplicateSelected={handleDuplicateSelected}
-          onDeleteSelected={handleDeleteSelected}
-          noteRecognitionBetaEnabled={noteRecognitionActive}
-          audioPitchPreview={audioPitchPreview}
-          onToggleAudioPitchPreview={() => setAudioPitchPreview((v) => !v)}
-          showWholePageSuggestions={showWholePageSuggestions}
-          onToggleWholePageSuggestions={() => {
-            setShowWholePageSuggestions((v) => !v);
-            setSuggestedNoteIdsByPage((prev) => {
-              if (!prev[currentPage]) return prev;
-              const next = { ...prev };
-              delete next[currentPage];
-              return next;
-            });
-          }}
-          activeSuggestionCount={activeGhostSuggestions.length}
-          celloPreset={celloPreset}
-          learnedSamplesCount={learnedSamplesCount}
-          onSelectCelloPreset={handleSelectCelloPreset}
-          onAcceptAllSuggestions={handleAcceptAllSuggestions}
-          onClearSuggestions={handleClearSuggestions}
-          onLearnFromPage={handleLearnFromPage}
-          aiReadingPassage={aiReadingPassage}
-          canAiVerifySelection={Boolean(
-            (suggestedNoteIdsByPage[currentPage]?.size ?? 0) > 0 ||
-              (currentNotation?.staves.length ?? 0) > 0
-          )}
-          onAiVerifyPassage={handleAiVerifyPassage}
-        />
-                    )}
-                  </div>
-                  {!cleanup.active && <button
-                    type="button"
-                    onClick={() => setAnnotating(false)}
-                    title="Done: hide the tools"
-                    aria-label="Done annotating"
-                    className="mt-0.5 h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-full bg-[#1c1915]/95 border border-stone-700 text-stone-300 hover:text-stone-50 shadow-xl cursor-pointer"
-                  >
-                    <Check className="w-4 h-4" />
-                  </button>}
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAnnotating(true)}
-                title="Annotate: bowings, fingerings, pen and more"
-                className={`absolute bottom-3 z-30 ${
-                  // Step aside from the video when it sits in a bottom corner
-                  videoCorner === "br"
-                    ? "left-3"
-                    : videoCorner === "bl"
-                      ? "right-3"
-                      : "left-3 sm:left-1/2 sm:-translate-x-1/2"
-                } h-9 inline-flex items-center gap-1.5 pl-3 pr-3.5 rounded-full bg-[#1c1915]/95 border border-stone-700 text-[12px] font-medium text-stone-200 hover:text-stone-50 hover:border-stone-600 shadow-xl cursor-pointer`}
-              >
-                <PenLine className="w-3.5 h-3.5 text-[#d4af6a]" />
-                Annotate
-                {activeLayerDirty && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#d4af6a]" aria-label="Unsaved changes" />
-                )}
-              </button>
-            )}
-          </>
-        )}
-
-        {openVersion && openVersionHere && !busyPage && (
-          <div className="absolute inset-x-2 top-2 z-30 flex justify-center pointer-events-none">
-            <VersionPill
-              version={openVersion}
-              latest={photoVersions.get(photoView?.layerId ?? -1)?.[0] === openVersion}
-              here={{
-                added: openVersionHere.filter((l) => l === "added").length,
-                erased: openVersionHere.filter((l) => l === "erased").length,
-                first: openVersion.firstPages.includes(canonicalPage),
-              }}
-              onClose={() => setPhotoView(null)}
-            />
-          </div>
-        )}
-
-        {leaveAsk && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
-            <div
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="leave-title"
-              aria-describedby="leave-text"
-              className="w-full max-w-sm rounded-xl border border-stone-700 bg-[#1c1915] p-4 text-sm text-stone-300 shadow-xl"
-            >
-              <h2 id="leave-title" className="font-serif text-lg text-[#f3efe6]">
-                The pencil from your photo isn&apos;t saved
-              </h2>
-              <p id="leave-text" className="mt-1.5 leading-relaxed">
-                {!accessToken
-                  ? "Sign in (it opens in a new tab), then come back here. A photo you are still checking saves itself."
-                  : (pencilError && `Saving didn't work: ${pencilError}.`) ||
-                    cannotSavePencil ||
-                    "Finish checking it under Photos, or export the PDF to keep a copy."}
-              </p>
-              <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  autoFocus
-                  onClick={() => setLeaveAsk(null)}
-                  className="h-9 sm:h-8 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] cursor-pointer"
-                >
-                  Stay here
-                </button>
-                {!accessToken && (
-                  <a
-                    href="/studio"
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => setLeaveAsk(null)}
-                    className="inline-flex h-9 sm:h-8 items-center rounded-md border border-stone-700 px-3 hover:bg-white/[0.06] hover:text-stone-100"
-                  >
-                    Sign in
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => leaveAsk()}
-                  className="h-9 sm:h-8 rounded-md px-3 text-stone-400 hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer"
-                >
-                  Leave without saving
-                </button>
-              </div>
+                )
+              )}
             </div>
           </div>
         )}
 
         {(matchToast || statusToast) && (
-          <div
-            className={`absolute inset-x-2 z-30 flex flex-col items-center gap-1.5 pointer-events-none ${
-              // The clean-up bar can wrap to several rows: keep clear of it
-              cleanup.active || (pencil.active && !isPhone) ? "bottom-4" : (annotating && pdfDoc) || openVersion ? "top-14" : "top-3"
-            }`}
-            role="status"
-          >
+          <div className="pointer-events-none absolute inset-x-2 top-2 z-30 flex flex-col items-center gap-2" role="status">
             {matchToast && (
               <ViewerToast tone={matchToast.ok ? "ok" : "warn"} onDismiss={matchToast.ok ? undefined : () => setMatchToast(null)}>
                 {matchToast.text}
@@ -7376,48 +6788,107 @@ export function ScorePdfPreviewModal({
         {globalPlayer.track && (
           <ScoreViewerVideoTile
             boundsRef={scoreAreaRef}
-            bottomInset={annotating && pdfDoc ? 60 : 0}
-            onCornerChange={setVideoCorner}
+            bottomInset={foot.h && foot.tight ? foot.h + 8 : 0}
+            panelOpen={panel !== null}
+            flyoutOpen={flyoutOpen}
           />
         )}
         </div>
+
+        {pdfDoc && <BarMapEditDock state={barMap} />}
+        {pdfDoc && <BarMapSyncDock state={barMap} />}
+        {showComparison && compare && pdfDoc && (
+          <ComparePanel
+            key={workId}
+            workId={workId}
+            parts={compareParts}
+            openFileId={activeScoreFileId}
+            openSource={{
+              doc: pdfDoc,
+              offset: pageOffset,
+              fitOf: (page) => matchStatus?.pageMapping?.find((m) => m.clientPage === page)?.transform,
+            }}
+            openMaps={barMap.maps}
+            openName={openPartName ?? "this part"}
+            movements={barMap.movementOptions}
+            view={compare}
+            onView={setCompare}
+            playingBar={barMap.isPlaying && barMap.active ? (barMap.measures[barMap.active.index]?.n ?? null) : null}
+            marksOn={marksOnPage}
+            drawMarks={drawMarksFor}
+            isAdmin={isAdmin}
+            onMapOpenPart={() => {
+              barMap.setMovement(compare.movement);
+              setPanel("bars");
+            }}
+            onOpenPart={(id) => void openPart(id)}
+            onOpenOther={() => filePickerRef.current?.click()}
+            onClose={() => setCompare(null)}
+          />
+        )}
+          </div>
+        </div>
       </div>
 
-      {compare && pdfDoc && !annotating && !pencil.active && !barMap.editing && !barMap.sync && (
-        <ComparePanel
-          key={workId}
-          workId={workId}
-          parts={compareParts}
-          openFileId={activeScoreFileId}
-          openSource={{
-            doc: pdfDoc,
-            offset: pageOffset,
-            fitOf: (page) => matchStatus?.pageMapping?.find((m) => m.clientPage === page)?.transform,
-          }}
-          openMaps={barMap.maps}
-          openName={openPartName ?? "this part"}
-          movements={barMap.movementOptions}
-          view={compare}
-          onView={setCompare}
-          playingBar={barMap.isPlaying && barMap.active ? (barMap.measures[barMap.active.index]?.n ?? null) : null}
-          marksOn={marksOnPage}
-          drawMarks={drawMarksFor}
-          isAdmin={isAdmin}
-          onMapOpenPart={() => {
-            barMap.setMovement(compare.movement);
-            barMap.setPanelOpen(true);
-          }}
-          onOpenPart={(id) => void openPart(id)}
-          onOpenOther={() => filePickerRef.current?.click()}
-          onClose={() => setCompare(null)}
-        />
+      {leaveAsk && (
+        <div className="opus-viewer-fade absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="leave-title"
+            aria-describedby="leave-text"
+            className={`w-full max-w-md rounded-3xl p-6 text-sm text-stone-300 ${FLOAT}`}
+          >
+            <h2 id="leave-title" className="font-serif text-xl leading-tight text-[#f3efe6]">
+              The pencil from your photo isn&apos;t saved
+            </h2>
+            <p id="leave-text" className="mt-2 leading-relaxed">
+              {!accessToken
+                ? "Sign in (it opens in a new tab), then come back here. A photo you are still checking saves itself."
+                : (pencilError && `Saving didn't work: ${pencilError}.`) ||
+                  cannotSavePencil ||
+                  "Finish checking it under Photos, or export the PDF to keep a copy."}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setLeaveAsk(null)}
+                className={`h-9 rounded-full bg-[#d4af6a] px-4 text-[13px] font-semibold text-[#161411] hover:bg-[#e3c27d] cursor-pointer ${VFOCUS}`}
+              >
+                Stay here
+              </button>
+              {!accessToken && (
+                <a
+                  href="/studio"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setLeaveAsk(null)}
+                  className={`inline-flex h-9 items-center rounded-full bg-white/[0.07] px-4 text-[13px] font-medium text-stone-100 hover:bg-white/[0.12] ${VFOCUS}`}
+                >
+                  Sign in
+                </a>
+              )}
+              <VButton onClick={() => leaveAsk()}>Leave without saving</VButton>
+            </div>
+          </div>
+        </div>
       )}
-      </div>
     </div>
   );
 }
 
-/** A small notice floating over the score. */
+/** A staff between two barlines */
+function BarsIcon() {
+  return (
+    <svg viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden>
+      <path d="M2.5 4V16M10 4V16M17.5 4V16" strokeWidth="1.8" />
+      <path d="M2.5 4H17.5M2.5 8H17.5M2.5 12H17.5M2.5 16H17.5" strokeWidth="1" opacity="0.65" />
+    </svg>
+  );
+}
+
+/** A small notice over the top of the page. */
 function ViewerToast({
   children,
   tone,
@@ -7428,66 +6899,21 @@ function ViewerToast({
   onDismiss?: () => void;
 }) {
   return (
-    <div
-      className={`opus-viewer-toast pointer-events-auto max-w-[min(520px,100%)] flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full border text-[11.5px] shadow-xl backdrop-blur-md ${
-        tone === "ok"
-          ? "bg-emerald-950/85 border-emerald-700/50 text-emerald-200"
-          : tone === "warn"
-            ? "bg-amber-950/90 border-amber-700/60 text-amber-100"
-            : "bg-stone-900/90 border-stone-700 text-[#e3c27d]"
-      }`}
-    >
+    <div className={`opus-viewer-toast pointer-events-auto flex max-w-[min(560px,100%)] items-center gap-2.5 rounded-[20px] py-1 pl-4 pr-1 text-[13px] text-stone-100 ${FLOAT}`}>
       {tone === "ok" ? (
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden />
       ) : tone === "warn" ? (
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
       ) : null}
-      <span className="min-w-0">{children}</span>
+      <span className="min-w-0 py-1.5 leading-snug">{children}</span>
       {onDismiss ? (
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="Dismiss"
-          className="h-6 w-6 shrink-0 inline-flex items-center justify-center rounded-full opacity-70 hover:opacity-100 hover:bg-white/10 cursor-pointer"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <VIcon label="Dismiss" onClick={onDismiss} className="!h-8 !w-8">
+          <X className="h-4 w-4" aria-hidden />
+        </VIcon>
       ) : (
-        <span className="w-1.5" />
+        <span className="w-3" />
       )}
     </div>
-  );
-}
-
-/** A row in the viewer's top-bar menus. */
-function MenuRow({
-  children,
-  onClick,
-  icon,
-  hint,
-  active = false,
-  className = "",
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  icon?: React.ReactNode;
-  hint?: string;
-  active?: boolean;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
-        active ? "text-[#e3c27d]" : "text-stone-200"
-      } hover:bg-stone-800 ${className}`}
-    >
-      {icon && <span className="w-4 shrink-0 text-stone-400">{icon}</span>}
-      <span className="flex-1 min-w-0 truncate">{children}</span>
-      {hint && <span className="shrink-0 font-mono text-[10px] text-stone-500">{hint}</span>}
-    </button>
   );
 }
 

@@ -519,3 +519,69 @@ body {
     opacity: 1;
   }
 }
+
+/* Score viewer: panels, menus and working bars arrive from where they belong */
+@media (prefers-reduced-motion: no-preference) {
+  .opus-viewer-panel {
+    animation: opus-viewer-from-left 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .opus-viewer-menu {
+    animation: opus-viewer-from-top 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .opus-viewer-bar,
+  .opus-viewer-dock {
+    animation: opus-viewer-from-bottom 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .opus-viewer-fade {
+    animation: opus-fade 160ms ease-out;
+  }
+  .opus-tap-pad:active {
+    transform: scale(0.985);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 639px) {
+  .opus-viewer-panel {
+    animation-name: opus-viewer-from-bottom;
+  }
+}
+@keyframes opus-viewer-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+@keyframes opus-viewer-from-top {
+  from {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+}
+@keyframes opus-viewer-from-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* Score viewer: the bar you asked for lights up once on the page */
+.opus-bar-found {
+  background: rgba(212, 175, 106, 0.28);
+  box-shadow: 0 0 0 2px #b48636;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opus-bar-found {
+    animation: opus-bar-found 1500ms ease-out both;
+  }
+}
+@keyframes opus-bar-found {
+  0% {
+    opacity: 0;
+  }
+  12%,
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}

@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, X } from "lucide-react";
+import { toRoman } from "@/components/ScorePdfBarMap";
 import { shortDate } from "@/components/ScorePdfLayerTools";
+import { VButton, VFOCUS, VIcon, VSegmented, WELL } from "@/components/ScoreViewerUi";
 import type { PageFit } from "@/components/ScorePdfPencil";
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { readPdfFit } from "@/lib/pdf-fit";
@@ -73,9 +75,6 @@ export interface CompareView {
   count: number;
 }
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d4af6a]/70";
-const QUIET = `inline-flex h-9 sm:h-7 items-center rounded-md border border-stone-700 px-2.5 text-stone-200 hover:bg-white/[0.06] cursor-pointer ${FOCUS}`;
-const ICON = `inline-flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/[0.06] hover:text-stone-100 disabled:opacity-30 cursor-pointer disabled:cursor-default ${FOCUS}`;
 /** Screen pixels between two staff lines */
 const SPACE = 7;
 /** A detected bar box is nine staff spaces high: the staff and 2.5 on either side */
@@ -448,29 +447,27 @@ export function ComparePanel({
   return (
     <section
       aria-label="Compare parts"
-      className="flex max-h-[58%] shrink-0 flex-col border-t border-stone-700 bg-[#151310] text-xs text-stone-300"
+      className="opus-viewer-dock mb-3 flex max-h-[58%] shrink-0 flex-col overflow-hidden rounded-3xl bg-[#1c1915] text-[13px] text-stone-300 max-sm:mx-2 max-sm:mb-2 sm:mr-3"
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-stone-800 px-2.5 py-1.5">
-        <h2 className="mr-1 font-serif text-[15px] text-[#f3efe6]">Compare parts</h2>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-2 pt-2.5">
+        <h2 className="font-serif text-lg text-[#f3efe6]">Compare parts</h2>
         {mapped.length > 1 && (
-          <select
-            aria-label="Movement"
-            value={movement}
-            onChange={(e) => onView({ movement: Number(e.target.value), at: "1", count })}
-            className={`h-9 sm:h-7 max-w-44 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
-          >
-            {mapped.map((n) => (
-              <option key={n} value={n}>
-                {movements.find((m) => m.number === n)?.label ?? `Movement ${n}`}
-              </option>
-            ))}
-          </select>
+          <VSegmented
+            label="Movement"
+            value={String(movement)}
+            options={mapped.map((n) => ({
+              value: String(n),
+              label: toRoman(n),
+              name: movements.find((m) => m.number === n)?.label ?? `Movement ${n}`,
+            }))}
+            onChange={(v) => onView({ movement: Number(v), at: "1", count })}
+          />
         )}
         {lead.length > 0 && (
-          <div className="inline-flex items-center">
-            <button type="button" aria-label="Earlier bars" disabled={first === 0} onClick={() => go(first - count)} className={ICON}>
+          <div className={`inline-flex items-center rounded-full p-[3px] ${WELL}`}>
+            <VIcon label="Earlier bars" disabled={first === 0} onClick={() => go(first - count)} className="!h-[30px] !w-[30px]">
               <ChevronLeft className="h-4 w-4" aria-hidden />
-            </button>
+            </VIcon>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -479,7 +476,7 @@ export function ComparePanel({
                 setTyped(null);
               }}
             >
-              <label className="inline-flex items-center gap-1.5">
+              <label className="inline-flex items-center gap-1.5 text-xs text-stone-400">
                 Bars
                 <input
                   value={typed ?? label}
@@ -496,30 +493,24 @@ export function ComparePanel({
                     e.stopPropagation();
                     if (e.key === "Escape") e.currentTarget.blur();
                   }}
-                  className={`h-9 sm:h-7 w-[5.5rem] rounded-md border border-stone-700 bg-stone-900 px-2 text-center tabular-nums text-stone-100 ${FOCUS}`}
+                  className={`h-[30px] w-[4.75rem] rounded-full bg-transparent text-center text-[13px] font-semibold tabular-nums text-[#f3efe6] ${VFOCUS}`}
                 />
               </label>
             </form>
-            <button
-              type="button"
-              aria-label="Later bars"
-              disabled={first + count >= lead.length}
-              onClick={() => go(first + count)}
-              className={ICON}
-            >
+            <VIcon label="Later bars" disabled={first + count >= lead.length} onClick={() => go(first + count)} className="!h-[30px] !w-[30px]">
               <ChevronRight className="h-4 w-4" aria-hidden />
-            </button>
+            </VIcon>
           </div>
         )}
         {openFileId !== null && Boolean(openMaps[movement]) && (
-          <span className="hidden text-[11px] text-stone-400 md:inline">Click a bar on the page to see it here</span>
+          <span className="hidden text-xs text-stone-400 md:inline">Click a bar on the page to see it here</span>
         )}
-        <button type="button" aria-label="Close comparison" onClick={onClose} className={`${ICON} ml-auto`}>
+        <VIcon label="Close comparison" onClick={onClose} className="ml-auto">
           <X className="h-4 w-4" aria-hidden />
-        </button>
+        </VIcon>
       </div>
 
-      <div ref={bodyRef} className="min-h-0 overflow-auto px-3 py-2">
+      <div ref={bodyRef} className="min-h-0 overflow-auto px-4 pb-4">
         {waiting ? (
           <p role="status" className="flex items-center gap-2 py-3 text-stone-400">
             <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -535,7 +526,7 @@ export function ComparePanel({
                   <div
                     key={n}
                     style={{ width: columns[i] * zoom }}
-                    className={`shrink-0 pb-1 pl-1 text-[11px] tabular-nums ${n === playingBar ? "font-semibold text-[#e3c27d]" : "text-stone-400"}`}
+                    className={`shrink-0 pb-1 pl-1 text-xs tabular-nums ${n === playingBar ? "font-semibold text-[#e3c27d]" : "text-stone-400"}`}
                   >
                     {n}
                   </div>
@@ -566,18 +557,18 @@ export function ComparePanel({
                   <li key={part.fileId} className={wide ? "flex items-center" : ""}>
                     <div className={wide ? "w-28 shrink-0 pr-2" : "flex items-baseline gap-2 pb-1"}>
                       {isOpen ? (
-                        <div className="font-medium text-[#e3c27d]">{part.label}</div>
+                        <div className="font-medium text-[#f3efe6]">{part.label}</div>
                       ) : (
                         <button
                           type="button"
                           title={`Open the ${part.label} part`}
                           onClick={() => onOpenPart(part.fileId)}
-                          className={`rounded text-left font-medium text-stone-100 hover:text-[#e3c27d] hover:underline cursor-pointer ${FOCUS}`}
+                          className={`rounded text-left font-medium text-stone-100 underline decoration-white/25 underline-offset-4 hover:decoration-[#d4af6a] cursor-pointer ${VFOCUS}`}
                         >
                           {part.label}
                         </button>
                       )}
-                      <div className="text-[11px] text-stone-400">
+                      <div className="text-xs text-stone-400">
                         {page === undefined ? "" : photo ? shortDate(photo) : `Page ${page} has no photo`}
                       </div>
                     </div>
@@ -586,15 +577,15 @@ export function ComparePanel({
                       <div className="flex flex-wrap items-center gap-2 py-2 text-stone-400">
                         The bars of this part aren&apos;t mapped{mapped.length ? " for this movement" : ""} yet.
                         {isAdmin && (
-                          <button type="button" onClick={isOpen ? onMapOpenPart : () => onOpenPart(part.fileId)} className={QUIET}>
+                          <VButton size="sm" kind="soft" onClick={isOpen ? onMapOpenPart : () => onOpenPart(part.fileId)}>
                             {isOpen ? "Map bars" : `Open ${part.label} to map them`}
-                          </button>
+                          </VButton>
                         )}
                       </div>
                     ) : src === "missing" ? (
                       <div className="flex flex-wrap items-center gap-2 py-2 text-stone-400">
                         This PDF isn&apos;t on this device.
-                        <label className={`${QUIET} relative focus-within:ring-2 focus-within:ring-[#d4af6a]/70`}>
+                        <label className={`relative inline-flex h-8 items-center rounded-full bg-white/[0.07] px-3 text-xs font-medium text-stone-100 hover:bg-white/[0.12] focus-within:ring-2 focus-within:ring-[#d4af6a]/80`}>
                           Choose the PDF
                           <input
                             type="file"
@@ -619,14 +610,14 @@ export function ComparePanel({
                             const end = cells.findIndex((x, k) => k > i && !x?.rest);
                             const wide = columns.slice(i, end < 0 ? undefined : end).reduce((a, b) => a + b, 0) * zoom;
                             return (
-                              <div key={bars[i]} style={{ width: wide, height: tall }} className="flex shrink-0 items-center justify-center text-[11px] text-stone-500">
+                              <div key={bars[i]} style={{ width: wide, height: tall }} className="flex shrink-0 items-center justify-center text-xs text-stone-500">
                                 Rest
                               </div>
                             );
                           }
                           if (!c || !c.img || !src)
                             return (
-                              <div key={bars[i]} style={style} className="flex shrink-0 items-center justify-center text-[11px] text-stone-500">
+                              <div key={bars[i]} style={style} className="flex shrink-0 items-center justify-center text-xs text-stone-500">
                                 {!c ? "No such bar" : <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-label="Loading" />}
                               </div>
                             );
@@ -668,9 +659,9 @@ export function ComparePanel({
             {parts.length < 2 && (
               <div className="flex flex-wrap items-center gap-2 pt-3 text-stone-400">
                 Only {parts[0]?.label ?? openName} is here so far. Open another part, add a photo of it, and it appears underneath.
-                <button type="button" onClick={onOpenOther} className={QUIET}>
+                <VButton size="sm" kind="soft" onClick={onOpenOther}>
                   Open another part
-                </button>
+                </VButton>
               </div>
             )}
           </>

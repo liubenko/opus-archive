@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrushCleaning, Loader2, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
+import { VButton, VFloatBar, VFOCUS, VIcon, VSegmented } from "@/components/ScoreViewerUi";
 import { analyzePdfPageNotation } from "@/lib/pdf-note-snap";
 import {
   detectPrintedMarks,
@@ -425,9 +426,7 @@ export function CleanupOverlay({ state, W, H }: { state: PrintedCleanupState; W:
   );
 }
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d4af6a]/70";
-
-/** Takes the place of the markup toolbar while cleaning up. */
+/** Takes the place of the tool options while cleaning up. */
 export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; layerName: string }) {
   const counts = new Map<PrintedMarkKind, number>();
   for (const m of state.marks) counts.set(m.kind, (counts.get(m.kind) ?? 0) + 1);
@@ -436,134 +435,97 @@ export function CleanupBar({ state, layerName }: { state: PrintedCleanupState; l
   const busy = Boolean(state.progress);
 
   return (
-    <div
-      role="toolbar"
-      aria-label="Clean up printed markings"
-      className="opus-bar-toolbar max-w-full rounded-2xl border border-stone-700 bg-[#1c1915]/95 px-2.5 py-1.5 text-[12px] text-stone-300 shadow-xl"
-    >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <span className="inline-flex items-center gap-1.5 pl-0.5 font-medium text-[#e3c27d]">
-          {state.reading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-          ) : (
-            <BrushCleaning className="w-3.5 h-3.5" aria-hidden />
-          )}
-          {state.reading ? "Reading the page…" : "Clean up"}
-        </span>
+    <VFloatBar label="Clean up printed markings">
+      <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5">
+        <VSegmented
+          label="How to choose marks"
+          disabled={busy}
+          value={state.mode}
+          options={[
+            { value: "auto", label: "Found for me", name: "Start from the marks found on the page" },
+            { value: "hand", label: "By hand", name: "Start with nothing selected and click each mark yourself" },
+          ]}
+          onChange={state.setMode}
+        />
 
-        <div role="group" aria-label="How to choose marks" className="inline-flex rounded-md border border-stone-700 p-0.5">
-          {(
-            [
-              ["auto", "Auto", "Start from the marks found on the page"],
-              ["hand", "By hand", "Start with nothing selected and click each mark yourself"],
-            ] as const
-          ).map(([key, label, hint]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={state.mode === key}
-              disabled={busy}
-              title={hint}
-              onClick={() => state.setMode(key)}
-              className={`h-6 rounded px-2 cursor-pointer disabled:opacity-50 disabled:cursor-default ${FOCUS} ${
-                state.mode === key ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-200"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {!hand && <div className="flex flex-wrap items-center gap-1">
-          {KINDS.map(({ kind, label, hint }) => {
-            const count = counts.get(kind) ?? 0;
-            const on = state.kinds.has(kind);
-            return (
-              <button
-                key={kind}
-                type="button"
-                aria-pressed={on}
-                disabled={busy}
-                title={hint}
-                onClick={() => state.toggleKind(kind)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 cursor-pointer disabled:opacity-50 disabled:cursor-default ${FOCUS} ${
-                  on
-                    ? "border-red-400/50 bg-red-500/15 text-red-100"
-                    : "border-stone-700 text-stone-400 hover:bg-white/[0.06] hover:text-stone-200"
-                }`}
-              >
-                {label}
-                {!state.reading && <span className="font-mono text-[11px] tabular-nums opacity-75">{count}</span>}
-              </button>
-            );
-          })}
-        </div>}
-
-        <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
+        {state.reading ? (
+          <span role="status" className="inline-flex h-8 items-center gap-2 px-3">
+            <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
+            Reading the page
+          </span>
+        ) : (
+          !hand && (
+            <span role="group" aria-label="Kinds of marks to remove" className="inline-flex flex-wrap items-center justify-center gap-1">
+              {KINDS.map(({ kind, label, hint }) => {
+                const on = state.kinds.has(kind);
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={on}
+                    disabled={busy}
+                    title={hint}
+                    onClick={() => state.toggleKind(kind)}
+                    className={`inline-flex h-8 items-center gap-2 rounded-full px-3 text-xs font-medium transition-colors duration-150 cursor-pointer disabled:cursor-default disabled:opacity-50 ${VFOCUS} ${
+                      on ? "bg-red-500/20 text-red-100 hover:bg-red-500/25" : "text-stone-400 hover:bg-white/[0.07] hover:text-stone-100"
+                    }`}
+                  >
+                    {label}
+                    <span className="tabular-nums opacity-75">{counts.get(kind) ?? 0}</span>
+                  </button>
+                );
+              })}
+            </span>
+          )
+        )}
 
         {busy && state.progress ? (
-          <>
-            <span className="inline-flex items-center gap-1.5 tabular-nums">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d4af6a]" aria-hidden />
+          <span className="inline-flex items-center gap-2 pl-2">
+            <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
+            <span className="tabular-nums" role="status">
               Page {state.progress.done} of {state.progress.total}
             </span>
-            <button
-              type="button"
-              onClick={state.cancel}
-              className={`h-7 rounded-md px-2.5 hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer ${FOCUS}`}
-            >
+            <VButton size="sm" onClick={state.cancel}>
               Stop
-            </button>
-          </>
+            </VButton>
+          </span>
         ) : (
-          <>
-            <button
-              type="button"
-              onClick={state.removeHere}
-              disabled={n === 0}
-              title={`Cover the red marks on ${layerName}. The PDF file itself doesn't change.`}
-              className={`h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] tabular-nums hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
-            >
-              {n === 0 ? "Remove" : `Remove ${n}`}
-            </button>
+          <span className="inline-flex items-center gap-1">
             {hand && (
-              <button
-                type="button"
-                onClick={state.clearHand}
-                disabled={n === 0}
-                className={`h-7 rounded-md border border-stone-700 px-2.5 hover:bg-white/[0.06] hover:text-stone-100 disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
-              >
+              <VButton size="sm" onClick={state.clearHand} disabled={n === 0}>
                 Deselect all
-              </button>
+              </VButton>
             )}
             {!hand && state.numPages > 1 && (
-              <button
-                type="button"
+              <VButton
+                size="sm"
                 onClick={() => void state.removeEverywhere()}
                 disabled={state.reading}
                 title={`Find and remove the same kinds on all ${state.numPages} pages`}
-                className={`h-7 rounded-md border border-stone-700 px-2.5 hover:bg-white/[0.06] hover:text-stone-100 disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
               >
                 All {state.numPages} pages
-              </button>
+              </VButton>
             )}
-            <button
-              type="button"
-              onClick={() => state.setActive(false)}
-              title="Close (Esc)"
-              aria-label="Close clean up"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer ${FOCUS}`}
+            <VButton
+              kind="primary"
+              onClick={state.removeHere}
+              disabled={n === 0}
+              title={`Cover the red marks on ${layerName}. The PDF file itself doesn't change.`}
+              className="tabular-nums"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </>
+              {n === 0 ? "Remove" : `Remove ${n}`}
+            </VButton>
+            <VIcon label="Close clean-up" hint="Close (Esc)" onClick={() => state.setActive(false)}>
+              <X className="h-4 w-4" aria-hidden />
+            </VIcon>
+          </span>
         )}
       </div>
-      <p className="px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
+      <p className="px-3 pb-1 pt-1.5 text-center text-xs leading-snug text-stone-400">
         {hand
-          ? "Click each mark you want gone; click again to keep it. Barlines and stems always stay."
+          ? "Click each mark you want gone, and again to keep it. Barlines and stems always stay."
           : "Red comes off. Click a mark to keep it, or any other sign to add it."}
       </p>
-    </div>
+    </VFloatBar>
   );
 }

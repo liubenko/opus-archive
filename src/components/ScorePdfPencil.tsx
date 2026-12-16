@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Check, Image as ImageIcon, Loader2, X } from "lucide-react";
+import { FLOAT, VButton, VFloatBar, VFOCUS, VIcon, VSegmented, VSep, WELL } from "@/components/ScoreViewerUi";
 import { placeMaskPath } from "@/components/ScorePdfCleanup";
 import { ADDED, ChangeCount, ERASED, InkPicker, shortDate } from "@/components/ScorePdfLayerTools";
 import {
@@ -687,15 +688,15 @@ function SignMenu({
   const mid = (box.x + box.x2) / 2;
   const below = box.y < 0.12;
   const button = (on: boolean) =>
-    `inline-flex h-9 sm:h-8 min-w-9 sm:min-w-8 items-center justify-center rounded-md px-2 cursor-pointer ${FOCUS} ${
-      on ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.06] hover:text-stone-100"
+    `inline-flex h-9 min-w-9 items-center justify-center rounded-full px-2.5 font-medium transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+      on ? "bg-[#f3efe6] text-[#161411]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
     }`;
   return (
     <div
       ref={ref}
       role="group"
       aria-label="What this mark is"
-      className="absolute z-10 flex w-max items-center gap-0.5 rounded-lg border border-stone-700 bg-[#1c1915] p-1 text-xs shadow-xl"
+      className={`opus-viewer-fade absolute z-10 flex w-max items-center gap-0.5 rounded-full p-1 text-xs ${FLOAT}`}
       style={{
         left: `${mid * 100}%`,
         top: `${(below ? box.y2 : box.y) * 100}%`,
@@ -713,16 +714,13 @@ function SignMenu({
       <button type="button" aria-pressed={now === null} onClick={() => onSign(null)} className={button(now === null)}>
         Pencil
       </button>
-      <span className="mx-0.5 h-4 w-px bg-stone-700/80" aria-hidden />
+      <VSep />
       <button type="button" onClick={onRemove} className={button(false)}>
         {fresh ? "Leave out" : "Erased"}
       </button>
     </div>
   );
 }
-
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d4af6a]/70";
-const QUIET = `inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-md border border-stone-700 px-2.5 hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer disabled:opacity-40 disabled:cursor-default ${FOCUS}`;
 
 export function PencilBar({
   state,
@@ -771,152 +769,118 @@ export function PencilBar({
   const compared = Boolean(review?.since);
   const layerName = layers.find((l) => l.id === savedTo)?.title ?? defaultTitle;
 
+  const line = "flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-2 pt-1.5";
+  const savedNote = !cannotSave && (failed || saving || savedTo !== null);
+
   return (
-    <div
-      role="toolbar"
-      aria-label="Pencil from a photo"
-      className="max-w-full rounded-xl bg-[#1c1915]/95 border border-stone-700 px-2.5 py-2 text-xs text-stone-300 shadow-xl"
-    >
-      <div className="flex items-start gap-1.5">
-        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
-          {busy ? (
+    <VFloatBar label="Pencil from a photo">
+      {busy ? (
+        <div className="flex items-center gap-2 pl-3" role="status">
+          <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
+          <span className="tabular-nums first-letter:uppercase">{busy}</span>
+          <VButton size="sm" onClick={pages.length ? state.stop : state.close}>
+            Stop
+          </VButton>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-center gap-1">
+          {pages.length > 0 && (
+            <VSegmented
+              label="Pages with pencil"
+              value={String(currentPage)}
+              options={pages.map((p) => ({ value: String(p), label: pages.length > 4 ? p : `Page ${p}`, name: `Page ${p}` }))}
+              onChange={(v) => state.goToPage(Number(v))}
+            />
+          )}
+          <VButton size="sm" active={state.showPhoto} disabled={!sheet} onClick={() => state.setShowPhoto(!state.showPhoto)} title="Compare with your photo">
+            <ImageIcon className="h-3.5 w-3.5" aria-hidden />
+            Photo
+          </VButton>
+          <VButton size="sm" onClick={onAddPhotos}>
+            <Camera className="h-3.5 w-3.5" aria-hidden />
+            Add photo
+          </VButton>
+          {cannotSave ? (
             <>
-              <span className="inline-flex items-center gap-2 pr-1" role="status">
-                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[#d4af6a]" aria-hidden />
-                <span className="first-letter:uppercase tabular-nums">{busy}…</span>
-              </span>
-              <button type="button" onClick={pages.length ? state.stop : state.close} className={QUIET}>
-                Stop
-              </button>
+              <VButton size="sm" disabled={kept === 0 || older.length > 0} onClick={onKeepForNow}>
+                Keep until I close
+              </VButton>
+              {signedOut && (
+                <a
+                  href="/studio"
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`inline-flex h-9 items-center rounded-full bg-[#d4af6a] px-4 text-[13px] font-semibold text-[#161411] hover:bg-[#e3c27d] ${VFOCUS}`}
+                >
+                  Sign in to save
+                </a>
+              )}
             </>
           ) : (
             <>
-              <span className="inline-flex items-center gap-1" role="group" aria-label="Pages with pencil">
-                {pages.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    aria-pressed={p === currentPage}
-                    onClick={() => state.goToPage(p)}
-                    className={`h-8 sm:h-7 rounded-md px-2 tabular-nums cursor-pointer ${FOCUS} ${
-                      p === currentPage ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100"
-                    }`}
-                  >
-                    {pages.length > 4 ? p : `Page ${p}`}
-                  </button>
-                ))}
-              </span>
-              <button
-                type="button"
-                aria-pressed={state.showPhoto}
-                disabled={!sheet}
-                onClick={() => state.setShowPhoto(!state.showPhoto)}
-                title="Compare with your photo"
-                className={`${QUIET} ${state.showPhoto ? "bg-[#d4af6a]/20 text-[#e3c27d] border-[#d4af6a]/40" : ""}`}
-              >
-                <ImageIcon className="w-3.5 h-3.5" aria-hidden />
-                Photo
-              </button>
-              <button type="button" onClick={onAddPhotos} className={QUIET}>
-                <Camera className="w-3.5 h-3.5" aria-hidden />
-                Add photo
-              </button>
-
-              <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
-
-              {cannotSave ? (
+              <VButton size="sm" active={inks} aria-expanded={inks} onClick={() => setInks(!inks)} title="Colour of this layer">
+                <span
+                  className="h-3.5 w-3.5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.35)]"
+                  style={{ backgroundColor: ink ?? PENCIL_INK }}
+                  aria-hidden
+                />
+                Colour
+              </VButton>
+              {savedTo !== null && (
                 <>
-                  {signedOut && (
-                    <a
-                      href="/studio"
-                      target="_blank"
-                      rel="noreferrer"
-                      className={`inline-flex items-center h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] ${FOCUS}`}
-                    >
-                      Sign in to save
-                    </a>
-                  )}
-                  <button type="button" disabled={kept === 0 || older.length > 0} onClick={onKeepForNow} className={QUIET}>
-                    Keep until I close
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    aria-expanded={inks}
-                    onClick={() => setInks(!inks)}
-                    title="Colour of this layer"
-                    className={QUIET}
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full ring-1 ring-stone-500"
-                      style={{ backgroundColor: ink ?? PENCIL_INK }}
-                      aria-hidden
-                    />
-                    Colour
-                  </button>
-                  {savedTo !== null && (
-                    <button type="button" disabled={saving} onClick={onUndo} className={QUIET}>
-                      Undo
-                    </button>
-                  )}
-                  {savedTo !== null && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={onDone}
-                      className={`h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-60 cursor-pointer disabled:cursor-default ${FOCUS}`}
-                    >
-                      Done
-                    </button>
-                  )}
+                  <VButton size="sm" disabled={saving} onClick={onUndo}>
+                    Undo
+                  </VButton>
+                  <VButton kind="primary" disabled={saving} onClick={onDone}>
+                    Done
+                  </VButton>
                 </>
               )}
             </>
           )}
+          {savedTo === null && !saving && (
+            <VIcon label="Discard" hint="Discard the photo and its pencil" onClick={state.close}>
+              <X className="h-4 w-4" aria-hidden />
+            </VIcon>
+          )}
         </div>
-        {!busy && savedTo === null && !saving && (
-          <button
-            type="button"
-            onClick={state.close}
-            title="Discard the photo and its pencil"
-            aria-label="Discard"
-            className={`inline-flex shrink-0 h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer ${FOCUS}`}
-          >
-            <X className="w-3.5 h-3.5" aria-hidden />
-          </button>
-        )}
-      </div>
-      {!busy && !cannotSave && (failed || saving || savedTo !== null) && (
-        <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+      )}
+
+      {!busy && inks && !cannotSave && (
+        <div className="flex justify-center pl-2.5 pt-1.5">
+          <InkPicker value={ink} onChange={onInk} label="Colour of this layer" />
+        </div>
+      )}
+
+      {!busy && savedNote && (
+        <div role="status" className={`${line} text-stone-100`}>
           {failed ? (
             <>
               <span className="text-amber-200">Not saved: {failed}</span>
-              <button type="button" onClick={onRetry} className={QUIET}>
+              <VButton size="sm" kind="soft" onClick={onRetry}>
                 Try again
-              </button>
+              </VButton>
             </>
           ) : saving ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[#d4af6a]" aria-hidden />
-              Saving…
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
+              Saving
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
-              <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden />
+            <span className="inline-flex items-center gap-2">
+              <Check className="h-4 w-4 text-emerald-400" aria-hidden />
               Saved{review ? `, ${shortDate(review.stamp)}` : ""}
             </span>
           )}
           {!failed && savedTo !== null && (
-            <label className="inline-flex min-w-0 items-center gap-1.5 text-stone-400">
+            <label className="inline-flex min-w-0 items-center gap-2 text-stone-400">
               in
               <select
                 aria-label="Layer it is saved in"
                 value={String(target)}
                 disabled={saving}
                 onChange={(e) => onMove(e.target.value === "new" ? "new" : Number(e.target.value))}
-                className={`h-8 sm:h-7 max-w-48 sm:max-w-64 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
+                className={`h-8 max-w-48 rounded-full px-3 text-stone-100 cursor-pointer sm:max-w-64 ${WELL} ${VFOCUS}`}
               >
                 {!layers.some((l) => l.id === savedTo) && <option value={savedTo}>{layerName}</option>}
                 {layers.map((l) => (
@@ -930,39 +894,35 @@ export function PencilBar({
           )}
         </div>
       )}
-      {!busy && inks && !cannotSave && (
-        <div className="pt-1.5">
-          <InkPicker value={ink} onChange={onInk} label="Colour of this layer" />
-        </div>
-      )}
+
       {!busy && signs && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+        <div className={`${line} text-stone-100`}>
           <span className="tabular-nums">
-            {signs} found{pages.length > 1 ? ` on ${pages.length} pages` : ""}.
+            {signs} found{pages.length > 1 ? ` on ${pages.length} pages` : ""}
           </span>
-          <button type="button" aria-pressed={print} onClick={() => state.setPrint(!print)} className={`${QUIET} text-[#e3c27d]`}>
+          <VButton size="sm" kind="soft" onClick={() => state.setPrint(!print)}>
             {print ? "Show as pencil" : "Change to printed signs"}
-          </button>
+          </VButton>
         </div>
       )}
       {!busy && review?.older && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+        <div className={`${line} text-stone-100`}>
           <span>
             This photo is dated {shortDate(review.stamp)}, earlier than the last one saved here{review.since ? ` (${shortDate(review.since)})` : ""}.
           </span>
-          <button type="button" onClick={state.dateToday} className={QUIET}>
+          <VButton size="sm" kind="soft" onClick={state.dateToday}>
             Use today&apos;s date
-          </button>
+          </VButton>
         </div>
       )}
       {!busy && compared && review && here && !review.older && (
-        <div className="flex flex-wrap items-center gap-x-2.5 px-0.5 pt-1.5 text-stone-200">
+        <div className={`${line} text-stone-100`}>
           <ChangeCount added={here.added} erased={here.erased} />
           <span className="text-stone-400">since {shortDate(review.since as string)}</span>
         </div>
       )}
       {!busy && (
-        <p className="max-w-[90ch] px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
+        <p className="mx-auto max-w-[72ch] px-3 pb-1 pt-1.5 text-center text-xs leading-snug text-stone-400">
           {!sheet || !review
             ? "No photo of this page. Choose a page above to check its pencil."
             : review.items.length === 0
@@ -979,6 +939,6 @@ export function PencilBar({
           {savedTo !== null && " Corrections save themselves."}
         </p>
       )}
-    </div>
+    </VFloatBar>
   );
 }
