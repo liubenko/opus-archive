@@ -68,6 +68,8 @@ import {
   type RecordingBarSyncRow,
   type ScoreBarMapRow,
 } from "@/lib/score-bar-map";
+import { glyphTemplates } from "@/lib/pdf-printed-marks";
+import { countRestBars, cutRests, putRestsIn } from "@/lib/score-rests";
 
 interface BarMapPdfPage {
   getViewport: (opts: { scale: number }) => { width: number; height: number };
@@ -102,6 +104,8 @@ function fitOpenCount(d: Draft | null): Draft | null {
   return measures === d.measures ? d : { ...d, measures, open: measures.length > 0 };
 }
 
+const countOf = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+const listOf = (v: number[]) => (v.length < 2 ? v.join("") : `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}`);
 const isCounted = (d: Draft) => d.source === COUNTED_SOURCE || d.source === OPEN_COUNT_SOURCE;
 
 interface SyncSession {
@@ -646,41 +650,66 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   }, [setDraft]);
 
   const hasList = Boolean(draft?.measures.length);
-  const detectBars = useCallback(async () => {
-    if (!pdfDoc) return;
-    setError(null);
-    const total = pdfDoc.numPages;
-    const found: BarBox[] = [];
-    setDetecting({ done: 0, total });
-    try {
-      for (let i = 1; i <= total; i++) {
-        const page = await pdfDoc.getPage(i);
-        const base = page.getViewport({ scale: 1 });
-        const viewport = page.getViewport({ scale: 1600 / Math.max(1, base.width) });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) continue;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        found.push(
-          ...barBoxesFromNotation(
-            analyzePdfPageNotation(canvas),
-            i + pageOffset,
-            canvas.height / canvas.width,
-            makeJoinTest(pixels, canvas.width, canvas.height)
-          )
-        );
-        setDetecting({ done: i, total });
-        // Let the page breathe between scans
-        await new Promise((r) => setTimeout(r, 0));
+  /** Reads the PDF page by page: the bars printed on each, and how many bars each one holds. */
+  const scanPages = useCallback(
+    async (boxesOf: (found: BarBox[], page: number) => BarBox[]) => {
+      if (!pdfDoc) return null;
+      const total = pdfDoc.numPages;
+      const boxes: BarBox[] = [];
+      const counts: (number | null)[] = [];
+      setDetecting({ done: 0, total });
+      try {
+        for (let i = 1; i <= total; i++) {
+          const page = await pdfDoc.getPage(i);
+          const base = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: 1600 / Math.max(1, base.width) });
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.floor(viewport.width);
+          canvas.height = Math.floor(viewport.height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) continue;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const notation = analyzePdfPageNotation(canvas);
+          const own = boxesOf(
+            barBoxesFromNotation(
+              notation,
+              i + pageOffset,
+              canvas.height / canvas.width,
+              makeJoinTest(pixels, canvas.width, canvas.height)
+            ),
+            i + pageOffset
+          );
+          const ink = new Uint8Array(canvas.width * canvas.height);
+          for (let k = 0; k < ink.length; k++) {
+            if (pixels[k * 4] * 0.299 + pixels[k * 4 + 1] * 0.587 + pixels[k * 4 + 2] * 0.114 < 192) ink[k] = 1;
+          }
+          const templates = glyphTemplates((w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h }));
+          counts.push(
+            ...countRestBars(own, { ink, width: canvas.width, height: canvas.height }, notation.staves, notation.notes, templates)
+          );
+          boxes.push(...own);
+          setDetecting({ done: i, total });
+          // Let the page breathe between scans
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      } finally {
+        setDetecting(null);
       }
-    } finally {
-      setDetecting(null);
-    }
+      const rests = counts.filter((c) => c !== null && c > 1).length;
+      const pages = [...new Set(boxes.filter((_, i) => counts[i] === null).map((b) => b.p - pageOffset))];
+      return { boxes, counts, rests, total, unread: pages.length ? ` A long rest on page ${listOf(pages)} has a number I can't read: click it and set its bars.` : "" };
+    },
+    [pdfDoc, pageOffset]
+  );
+
+  const detectBars = useCallback(async () => {
+    setError(null);
+    const scan = await scanPages((b) => b);
+    if (!scan) return;
+    const found = cutRests(scan.boxes, scan.counts);
     // Keep the start on the same page and line if one was chosen
     setDraft((d) => {
       if (!d) return d;
@@ -696,13 +725,34 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     });
     setSelected(null);
     toast(
-      `Found ${found.length} bars on ${total} pages. ${
+      `Found ${found.length} bars on ${scan.total} pages${scan.rests ? `, with ${countOf(scan.rests, "long rest")} counted` : ""}.${scan.unread} ${
         hasList
           ? "Click the first box of a line and pin the bar number printed there."
           : "Click the movement's first bar and pin it as 1."
       }`
     );
-  }, [pdfDoc, pageOffset, toast, hasList, setDraft]);
+  }, [scanPages, toast, hasList, setDraft]);
+
+  /** Counts the long rests in bars that are already mapped, and leaves everything else as it is. */
+  const detectRests = useCallback(async () => {
+    if (!draft?.boxes.length) return;
+    setError(null);
+    const before = draft.boxes;
+    const counts: (number | null)[] = before.map(() => 1);
+    const scan = await scanPages((_, page) => before.filter((b) => b.p === page));
+    if (!scan) return;
+    scan.boxes.forEach((b, i) => (counts[before.indexOf(b)] = scan.counts[i]));
+    if (scan.rests) {
+      setDraft((d) =>
+        // Edited while the pages were read: those counts are for other boxes
+        d && d.boxes === before ? { ...d, ...putRestsIn(d.boxes, d.start, d.measures, counts, isCounted(d)), dirty: true } : d
+      );
+      setSelected(null);
+    }
+    toast(
+      (scan.rests ? `Counted ${countOf(scan.rests, "long rest")}. The bars after them are renumbered.` : "No more long rests found.") + scan.unread
+    );
+  }, [draft, scanPages, setDraft, toast]);
 
   const editBoxes = useCallback((fn: (boxes: BarBox[], start: number) => { boxes: BarBox[]; start: number } | null) => {
     setDraft((d) => {
@@ -1517,6 +1567,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     loadMusicXml,
     setBarCount,
     detectBars,
+    detectRests,
     detecting,
     selected,
     setSelected,
@@ -3152,6 +3203,15 @@ export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
               ? "Find bars again"
               : "Find bars"}
         </DockButton>
+        {draft.boxes.length > 0 && (
+          <DockButton
+            onClick={() => void s.detectRests()}
+            disabled={Boolean(s.detecting)}
+            label="Counts the long rests with a number over them and keeps your other corrections"
+          >
+            Count long rests
+          </DockButton>
+        )}
         <DockButton active={sheet === "setup"} onClick={() => setSheet(sheet === "setup" ? null : "setup")}>
           <FileMusic className="w-3 h-3" />
           Bar list

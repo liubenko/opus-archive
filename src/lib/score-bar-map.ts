@@ -452,9 +452,11 @@ function boxesForSystem(
   }
   // Real barlines run through every staff of a small system (stems don't)
   const need = system.length <= 2 ? system.length : Math.ceil(system.length * 0.6);
-  // Engravers keep noteheads clear of barlines; a "barline" touching one is its stem
+  // Engravers keep noteheads clear of barlines; a "barline" touching one is its stem.
+  // A head sits beside its stem: one centred on the line is a tie crossing a barline
   const pad = spX * 0.3;
-  const onNotehead = (bx: number) => notes.some((n) => Math.abs(n.x - bx) <= n.w / 2 + pad);
+  const onNotehead = (bx: number) =>
+    notes.some((n) => Math.abs(n.x - bx) <= n.w / 2 + pad && Math.abs(n.x - bx) > spX * 0.25);
   const barlines = clusters
     .filter((c) => c.length >= need)
     .map((c) => c.reduce((s, x) => s + x, 0) / c.length)
