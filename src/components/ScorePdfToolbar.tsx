@@ -123,6 +123,8 @@ interface ScorePdfToolbarProps {
   /** Opens the finder for printed slurs, fingerings and bowings */
   onCleanUp: () => void;
   onFlipSelectedBowings: () => void;
+  /** Set when the selection has printed signs made from pencil */
+  onSelectedToPencil?: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
   // Pitch audio preview & Cello algorithmic fingering suggestions (Admin Beta)
@@ -302,6 +304,7 @@ export function ScorePdfToolbar({
   selectedHasBowings,
   onCleanUp,
   onFlipSelectedBowings,
+  onSelectedToPencil,
   onDuplicateSelected,
   onDeleteSelected,
   noteRecognitionBetaEnabled,
@@ -598,6 +601,16 @@ export function ScorePdfToolbar({
                 >
                   <ArrowLeftRight className="w-3 h-3" />
                   Flip
+                </button>
+              )}
+              {onSelectedToPencil && (
+                <button
+                  type="button"
+                  onClick={onSelectedToPencil}
+                  title="Show the handwriting this sign was made from instead"
+                  className={`inline-flex items-center h-6 px-1.5 rounded text-stone-200 hover:bg-stone-800 cursor-pointer ${FOCUS_RING}`}
+                >
+                  Back to pencil
                 </button>
               )}
               <button

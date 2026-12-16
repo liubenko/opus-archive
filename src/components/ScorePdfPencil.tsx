@@ -3,13 +3,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Image as ImageIcon, Loader2, X } from "lucide-react";
 import { placeMaskPath } from "@/components/ScorePdfCleanup";
-import { PAGE_WIDTH, PHOTO_MAX, SURE_MATCH, type PencilMark } from "@/lib/pencil-photo";
+import { ADDED, ChangeCount, ERASED, InkPicker, shortDate } from "@/components/ScorePdfLayerTools";
+import {
+  composePage,
+  countSigns,
+  inkOf,
+  PENCIL_INK,
+  PENCIL_RED,
+  reviewPhoto,
+  shown,
+  signOf,
+  stays,
+  type PhotoReview,
+  type ReviewChoices,
+  type ReviewItem,
+} from "@/lib/pencil-history";
+import { PAGE_WIDTH, PHOTO_MAX, SURE_MATCH, type PencilTrace } from "@/lib/pencil-photo";
 import type { PencilReplies, PencilRequest, PencilResponse } from "@/lib/pencil-photo.worker";
+import type { BowSign } from "@/lib/pencil-signs";
+import { photoDate } from "@/lib/photo-date";
+import type { OverlayMark } from "@/lib/score-backbone";
 
 /**
  * "Pencil from a photo": a photo of a marked paper part, matched to its page in the open PDF, with
- * the print taken away so only the handwriting is left. The reader checks it here, takes off
- * whatever isn't pencil, and it is stored as ordinary marks on a layer. The photo stays on the device.
+ * the print taken away so only the handwriting is left. Bowings and slurs it recognises can become
+ * printed signs, and a page photographed before is compared with its last photo. The reader checks it
+ * all here, then it is stored as ordinary marks on a layer. The photo stays on the device.
  */
 
 interface PdfPageLike {
@@ -21,30 +40,35 @@ interface PdfDocLike {
   getPage: (n: number) => Promise<unknown>;
 }
 
-export const PENCIL_INK = "#b45f06";
-export const PENCIL_RED = "#c81e1e";
-
 /** A match this strong after trying every page is still well above chance */
 const LIKELY_MATCH = 25;
 
 interface PencilSheet {
-  marks: PencilMark[];
-  /** Marks the reader took off */
-  off: Set<string>;
+  /** Everything lifted from the photo, in the layer's page coordinates */
+  fresh: OverlayMark[];
+  trace: PencilTrace;
+  /** Page height / width */
+  aspect: number;
   photoUrl: string;
-  /** Day the photo was taken, YYYY-MM-DD */
-  takenOn: string;
+  /** When the photo was taken (ISO) */
+  taken: string;
+  /** Marks the reader switched: left out, brought back, gone, still there */
+  flipped: ReadonlySet<string>;
+  /** Signs the reader corrected */
+  signs: ReadonlyMap<string, BowSign | null>;
 }
 
-export interface PencilPageResult {
-  marks: PencilMark[];
-  takenOn: string;
+/** Where the pencil goes */
+export type PencilTarget = number | "new" | "scratch";
+
+export interface PageFit {
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
 }
 
-const day = (ms: number) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+const NO_MARKS: OverlayMark[] = [];
 
 async function photoPixels(file: File) {
   let bitmap: ImageBitmap;
@@ -136,17 +160,28 @@ export function usePencilPhoto({
   currentPage,
   goToPage,
   onMessage,
+  defaultTarget,
+  savedMarks,
+  fitOf,
 }: {
   pdfDoc: PdfDocLike | null;
   currentPage: number;
   goToPage: (page: number) => void;
   onMessage: (message: string) => void;
+  defaultTarget: PencilTarget;
+  /** What the target already holds on an open PDF page */
+  savedMarks: (target: PencilTarget, page: number) => OverlayMark[];
+  /** Layer coordinates to this PDF's page, if they differ */
+  fitOf: (page: number) => PageFit | undefined;
 }) {
   const [sheets, setSheets] = useState<Record<number, PencilSheet>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [showPhoto, setShowPhoto] = useState(false);
+  const [picked, setTarget] = useState<PencilTarget | null>(null);
+  const [printChoice, setPrint] = useState<boolean | null>(null);
   const workerRef = useRef<PencilWorker | null>(null);
   const runRef = useRef(0);
+  const reviews = useRef(new Map<number, { fresh: OverlayMark[]; taken: string; saved: OverlayMark[]; review: PhotoReview }>());
   const sheetsRef = useRef(sheets);
   sheetsRef.current = sheets;
 
@@ -161,6 +196,9 @@ export function usePencilPhoto({
     for (const s of Object.values(sheetsRef.current)) if (s.photoUrl) URL.revokeObjectURL(s.photoUrl);
     setSheets({});
     setShowPhoto(false);
+    setTarget(null);
+    setPrint(null);
+    reviews.current.clear();
   }, [stop]);
   // Another score: nothing here belongs to it
   useEffect(() => close, [pdfDoc, close]);
@@ -248,11 +286,49 @@ export function usePencilPhoto({
           URL.revokeObjectURL(photoUrl);
           return;
         }
+        const when = (await photoDate(photos[i]).catch(() => null)) ?? new Date(photos[i].lastModified || Date.now());
+        const taken = when.toISOString();
+        const fit = fitOf(best.page);
+        const ux = (v: number) => Number((fit ? (v - fit.offsetX) / fit.scaleX : v).toFixed(5));
+        const uy = (v: number) => Number((fit ? (v - fit.offsetY) / fit.scaleY : v).toFixed(5));
+        const fresh = out.marks.map(
+          ({ sign, ...m }): OverlayMark => ({
+            id: `pencil:${m.id}@${when.getTime().toString(36)}`,
+            type: "pencil",
+            x: ux(m.x),
+            y: uy(m.y),
+            x2: ux(m.x2),
+            y2: uy(m.y2),
+            mask: m.mask,
+            color: m.red ? PENCIL_RED : PENCIL_INK,
+            takenOn: taken,
+            ...(sign
+              ? {
+                  printed: {
+                    type: sign.type,
+                    x: ux(sign.x),
+                    y: uy(sign.y),
+                    ...(sign.x2 !== undefined && sign.y2 !== undefined
+                      ? { x2: ux(sign.x2), y2: uy(sign.y2), curveHeight: Number(((sign.curveHeight ?? 0) / (fit?.scaleY ?? 1)).toFixed(5)) }
+                      : {}),
+                  },
+                }
+              : {}),
+          })
+        );
         const old = sheetsRef.current[best.page]?.photoUrl;
         if (old) URL.revokeObjectURL(old);
         setSheets((prev) => ({
           ...prev,
-          [best.page]: { marks: out.marks, off: new Set(), photoUrl, takenOn: day(photos[i].lastModified || Date.now()) },
+          [best.page]: {
+            fresh,
+            trace: out.trace,
+            aspect: out.flat.h / out.flat.w,
+            photoUrl,
+            taken,
+            flipped: new Set(),
+            signs: new Map(),
+          },
         }));
         found.push(best.page);
         guess = Math.min(total, best.page + 1);
@@ -273,32 +349,95 @@ export function usePencilPhoto({
     }
   };
 
-  const setOff = (id: string, off: boolean) =>
+  const change = (patch: (s: PencilSheet) => Partial<PencilSheet>) =>
     setSheets((prev) => {
       const s = prev[currentPage];
-      if (!s || s.off.has(id) === off) return prev;
-      const next = new Set(s.off);
-      if (off) next.add(id);
-      else next.delete(id);
-      return { ...prev, [currentPage]: { ...s, off: next } };
+      return s ? { ...prev, [currentPage]: { ...s, ...patch(s) } } : prev;
     });
+  /** Switch a mark to its other state, or (`to`) set whether it has been switched */
+  const flip = (id: string, to?: boolean) =>
+    change((s) => {
+      if (to !== undefined && s.flipped.has(id) === to) return {};
+      const flipped = new Set(s.flipped);
+      if (!flipped.delete(id)) flipped.add(id);
+      return { flipped };
+    });
+  const setSign = (id: string, sign: BowSign | null) => change((s) => ({ signs: new Map(s.signs).set(id, sign) }));
+  /** For a photo whose date is wrong: it shows the part as it is today */
+  const dateToday = () => change(() => ({ taken: new Date().toISOString() }));
 
-  const results = (): Map<number, PencilPageResult> =>
-    new Map(pages.map((p) => [p, { marks: sheets[p].marks.filter((m) => !sheets[p].off.has(m.id)), takenOn: sheets[p].takenOn }]));
+  const target = picked ?? defaultTarget;
+  const savedOn = (page: number) => (pages.length ? savedMarks(target, page) : NO_MARKS);
+  const reviewOf = (page: number): PhotoReview => {
+    const { fresh, trace, aspect, taken } = sheets[page];
+    const now = savedOn(page);
+    const saved = now.length ? now : NO_MARKS;
+    const had = reviews.current.get(page);
+    if (had && had.fresh === fresh && had.taken === taken && had.saved === saved) return had.review;
+    const fit = fitOf(page);
+    const review = reviewPhoto({
+      fresh,
+      saved,
+      trace,
+      aspect,
+      taken,
+      toPhoto: fit && ((x, y) => [x * fit.scaleX + fit.offsetX, y * fit.scaleY + fit.offsetY]),
+    });
+    reviews.current.set(page, { fresh, taken, saved, review });
+    return review;
+  };
+  // A layer that already shows printed signs goes on doing so
+  const print = printChoice ?? pages.some((p) => savedOn(p).some((m) => m.written));
+  const choicesOf = (page: number): ReviewChoices => ({ flipped: sheets[page].flipped, signs: sheets[page].signs, print });
+
+  const all = pages.map((page) => {
+    const review = reviewOf(page);
+    const choices = choicesOf(page);
+    const on = review.items.filter((i) => stays(i, choices));
+    return {
+      page,
+      review,
+      choices,
+      aspect: sheets[page].aspect,
+      on: on.length,
+      signs: on.map((i) => {
+        const said = choices.signs.get(i.id);
+        return said === undefined ? signOf(i.mark) : said;
+      }),
+      added: on.filter((i) => i.fresh && review.since).length,
+      erased: review.items.filter((i) => !i.fresh && !stays(i, choices)).length,
+    };
+  });
 
   return {
     active,
     busy,
     pages,
     sheet: sheets[currentPage] as PencilSheet | undefined,
+    /** The open page, compared with what the target holds */
+    here: all.find((a) => a.page === currentPage),
     currentPage,
     goToPage,
     showPhoto,
     setShowPhoto,
     addPhotos,
-    setOff,
-    results,
-    kept: pages.reduce((n, p) => n + sheets[p].marks.length - sheets[p].off.size, 0),
+    flip,
+    setSign,
+    dateToday,
+    target,
+    setTarget,
+    print,
+    setPrint,
+    signs: countSigns(all.flatMap((a) => a.signs)),
+    added: all.reduce((n, a) => n + a.added, 0),
+    erased: all.reduce((n, a) => n + a.erased, 0),
+    kept: all.reduce((n, a) => n + a.on, 0),
+    /** Pages photographed before their last saved photo: these can't be saved as they are */
+    older: all.filter((a) => a.review.older).map((a) => a.page),
+    /** Pages with an earlier photo to compare with */
+    compared: all.filter((a) => a.review.since).length,
+    /** The pages to store, by open PDF page */
+    compose: () => new Map(all.map((a) => [a.page, composePage(savedOn(a.page), a.review, a.choices, a.aspect)])),
     stop,
     close,
   };
@@ -306,22 +445,86 @@ export function usePencilPhoto({
 
 export type PencilPhotoState = ReturnType<typeof usePencilPhoto>;
 
-/** The lifted pencil over the page. Clicking a mark takes it off or brings it back; dragging takes off all it touches. */
-export function PencilOverlay({ state, W, H }: { state: PencilPhotoState; W: number; H: number }) {
-  const { sheet, setOff } = state;
+/** The bow signs and slur as small icons */
+function SignIcon({ sign }: { sign: BowSign }) {
+  const d = { down_bow: "M4 13V4h8v9", up_bow: "M4 3l4 10 4-10", slur: "M2 11c3-6 9-6 12 0" }[sign];
+  return (
+    <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={d} />
+      {sign === "down_bow" && <path d="M4 5h8" strokeWidth={3} strokeLinecap="butt" />}
+    </svg>
+  );
+}
+const SIGNS: { sign: BowSign; name: string }[] = [
+  { sign: "down_bow", name: "Down-bow" },
+  { sign: "up_bow", name: "Up-bow" },
+  { sign: "slur", name: "Slur" },
+];
+
+/**
+ * The lifted pencil over the page. As handwriting, tapping a mark takes it off or brings it back, and
+ * dragging takes off all it touches. With printed signs showing, tapping one asks what it should be.
+ */
+export function PencilOverlay({
+  state,
+  W,
+  H,
+  place,
+  draw,
+  ink,
+}: {
+  state: PencilPhotoState;
+  W: number;
+  H: number;
+  /** Layer coordinates to this page, 0..1 */
+  place: (x: number, y: number) => [number, number];
+  /** A printed sign as the viewer draws it */
+  draw: (mark: OverlayMark, color: string) => React.ReactNode;
+  /** The layer's colour; null = as written */
+  ink: string | null;
+}) {
+  const { here, flip } = state;
   const brush = useRef<boolean | null>(null);
-  const shapes = useMemo(
-    () => (sheet?.marks ?? []).map((m) => ({ m, d: placeMaskPath(m.mask, m.x * W, m.y * H, (m.x2 - m.x) * W, (m.y2 - m.y) * H) })),
-    [sheet?.marks, W, H]
+  const [asking, setAsking] = useState<string | null>(null);
+  useEffect(() => setAsking(null), [state.currentPage, state.print, state.target]);
+  const { review, choices, aspect } = here ?? {};
+  const drawn = useMemo(
+    () =>
+      (review?.items ?? []).flatMap((item) => {
+        const hand = inkOf(item.mark);
+        if (!hand || !choices || !aspect) return [];
+        const [x, y] = place(hand.x, hand.y);
+        const [x2, y2] = place(hand.x2, hand.y2);
+        return [{ item, d: placeMaskPath(hand.mask, x * W, y * H, (x2 - x) * W, (y2 - y) * H), box: { x, y, x2, y2 } }];
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [review, aspect, W, H, place]
   );
   if (!state.active) return null;
   const idAt = (e: React.PointerEvent) =>
     (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<SVGElement>("[data-pencil]")?.dataset.pencil;
+  const asked = drawn.find((d) => d.item.id === asking);
+
+  const tap = (item: ReviewItem, on: boolean) => {
+    if (!on || !state.print || choices?.flipped.has(item.id)) {
+      setAsking(null);
+      flip(item.id);
+    } else setAsking(item.id);
+  };
+  const hint = (item: ReviewItem, on: boolean) => {
+    if (item.state === "erased") return on ? "Still on the paper. Click if it was erased." : "Not in the new photo. Click if it is still there.";
+    if (!on) return item.fresh ? "Left out. Click to bring it back." : "Marked as erased. Click to bring it back.";
+    if (state.print) return "Click to change this sign or leave it out.";
+    return item.fresh ? "Click to leave this out." : "Click if this was erased.";
+  };
 
   return (
     <div
       className="absolute inset-0 z-20"
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        setAsking(null);
+      }}
       onPointerDown={(e) => {
         e.stopPropagation();
         if (e.pointerType !== "touch" && e.button === 0) brush.current = true;
@@ -334,49 +537,155 @@ export function PencilOverlay({ state, W, H }: { state: PencilPhotoState; W: num
           return;
         }
         const id = idAt(e);
-        if (id && Math.hypot(e.movementX, e.movementY) > 0) setOff(id, true);
+        const item = id && Math.hypot(e.movementX, e.movementY) > 0 && review?.items.find((i) => i.id === id);
+        // Only what the photo added: wiping must not mark older pencil as erased
+        if (item && item.fresh) flip(item.id, !item.leftOut);
       }}
       onPointerUp={() => {
         brush.current = null;
       }}
     >
-      {sheet && state.showPhoto && sheet.photoUrl && (
+      {state.sheet && state.showPhoto && state.sheet.photoUrl && (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={sheet.photoUrl} alt="Your photo, flattened onto this page" draggable={false} className="absolute inset-0 h-full w-full" />
+        <img src={state.sheet.photoUrl} alt="Your photo, flattened onto this page" draggable={false} className="absolute inset-0 h-full w-full" />
       )}
-      {sheet && (
+      {choices && aspect && (
         <svg viewBox={`0 0 ${W} ${H}`} className="absolute inset-0 h-full w-full select-none">
-          {shapes.map(({ m, d }) => {
-            const off = sheet.off.has(m.id);
-            const color = m.red ? PENCIL_RED : PENCIL_INK;
+          {drawn.map(({ item, d, box }) => {
+            const on = stays(item, choices);
+            const mark = shown(item, choices, aspect);
+            const gone = !on && !item.fresh;
+            const color = item.state === "added" ? ADDED : (ink ?? item.mark.color ?? PENCIL_INK);
+            const sign = on && Boolean(mark.written);
+            const line = gone ? ERASED : on ? color : "#78716c";
             return (
               <g
-                key={m.id}
-                data-pencil={m.id}
+                key={item.id}
+                data-pencil={item.id}
+                data-state={on ? item.state : gone ? "erased" : "out"}
                 style={{ cursor: "pointer" }}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
-                  e.currentTarget.dataset.was = off ? "off" : "on";
+                  e.currentTarget.dataset.was = on ? "on" : "off";
                 }}
-                onClick={(e) => setOff(m.id, e.currentTarget.dataset.was !== "off")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // Already wiped by the drag that ends here
+                  if (e.currentTarget.dataset.was === (on ? "on" : "off")) tap(item, on);
+                }}
               >
-                <title>{off ? "Left out. Click to bring it back." : "Click to leave this out."}</title>
+                <title>{hint(item, on)}</title>
                 <path d={d} fill="transparent" stroke="transparent" strokeWidth={10} />
                 <path
                   d={d}
-                  fill={off ? "#78716c" : color}
-                  fillOpacity={off ? 0.1 : state.showPhoto ? 0.35 : 0.95}
-                  stroke={off ? "#78716c" : color}
-                  strokeOpacity={off ? 0.7 : state.showPhoto ? 0.9 : 0}
-                  strokeWidth={0.6}
-                  strokeDasharray={off ? "2 1.5" : undefined}
+                  fill={line}
+                  fillOpacity={gone ? 0.16 : !on ? 0.08 : sign ? 0.2 : state.showPhoto ? 0.35 : 0.95}
+                  stroke={line}
+                  strokeOpacity={gone ? 0.9 : !on ? 0.7 : state.showPhoto && !sign ? 0.9 : 0}
+                  strokeWidth={gone ? 1.1 : 0.6}
+                  strokeDasharray={on ? undefined : "2 1.5"}
                   strokeLinejoin="round"
                 />
+                {sign && <g className="pointer-events-none">{draw(mark, color)}</g>}
+                {asking === item.id && (
+                  <rect
+                    x={box.x * W - 5}
+                    y={box.y * H - 5}
+                    width={(box.x2 - box.x) * W + 10}
+                    height={(box.y2 - box.y) * H + 10}
+                    rx={4}
+                    fill="none"
+                    stroke="#9a7432"
+                    strokeWidth={1.5}
+                    className="pointer-events-none"
+                  />
+                )}
               </g>
             );
           })}
         </svg>
       )}
+      {asked && (
+        <SignMenu
+          key={asked.item.id}
+          box={asked.box}
+          now={choices?.signs.has(asked.item.id) ? (choices.signs.get(asked.item.id) ?? null) : signOf(asked.item.mark)}
+          fresh={asked.item.fresh}
+          onSign={(sign) => {
+            state.setSign(asked.item.id, sign);
+            setAsking(null);
+          }}
+          onRemove={() => {
+            flip(asked.item.id);
+            setAsking(null);
+          }}
+          onClose={() => setAsking(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function SignMenu({
+  box,
+  now,
+  fresh,
+  onSign,
+  onRemove,
+  onClose,
+}: {
+  box: { x: number; y: number; x2: number; y2: number };
+  now: BowSign | null;
+  fresh: boolean;
+  onSign: (sign: BowSign | null) => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const mid = (box.x + box.x2) / 2;
+  const below = box.y < 0.12;
+  const button = (on: boolean) =>
+    `inline-flex h-9 sm:h-8 min-w-9 sm:min-w-8 items-center justify-center rounded-md px-2 cursor-pointer ${FOCUS} ${
+      on ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.06] hover:text-stone-100"
+    }`;
+  return (
+    <div
+      ref={ref}
+      role="group"
+      aria-label="What this mark is"
+      className="absolute z-10 flex w-max items-center gap-0.5 rounded-lg border border-stone-700 bg-[#1c1915] p-1 text-xs shadow-xl"
+      style={{
+        left: `${mid * 100}%`,
+        top: `${(below ? box.y2 : box.y) * 100}%`,
+        // Towards the middle of the page near its edges
+        transform: `translate(${-Math.max(8, Math.min(92, mid * 100))}%, ${below ? "8px" : "calc(-100% - 8px)"})`,
+      }}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {SIGNS.map(({ sign, name }) => (
+        <button key={sign} type="button" title={name} aria-label={name} aria-pressed={now === sign} onClick={() => onSign(sign)} className={button(now === sign)}>
+          <SignIcon sign={sign} />
+        </button>
+      ))}
+      <button type="button" aria-pressed={now === null} onClick={() => onSign(null)} className={button(now === null)}>
+        Pencil
+      </button>
+      <span className="mx-0.5 h-4 w-px bg-stone-700/80" aria-hidden />
+      <button type="button" onClick={onRemove} className={button(false)}>
+        {fresh ? "Leave out" : "Erased"}
+      </button>
     </div>
   );
 }
@@ -391,27 +700,31 @@ export function PencilBar({
   cannotSave,
   note,
   saving,
+  ink,
+  onInk,
   onSave,
   onAddPhotos,
 }: {
   state: PencilPhotoState;
-  /** The reader's own layers for this part; `pencilPages`: pages that already hold lifted pencil */
-  layers: { id: number; title: string; pencilPages: number[] }[];
+  /** The reader's own layers for this part */
+  layers: { id: number; title: string }[];
   defaultTitle: string;
   /** Why this can't be stored on a layer (signed out, unknown edition), if it can't */
   cannotSave: string | null;
   /** Something else saving will do */
   note: string | null;
   saving: boolean;
-  onSave: (target: number | "new" | "scratch", title: string) => void;
+  /** The colour of the chosen layer; null = as written */
+  ink: string | null;
+  onInk: (color: string | null) => void;
+  onSave: (title: string) => void;
   onAddPhotos: () => void;
 }) {
-  const [target, setTarget] = useState<number | "new">("new");
   const [title, setTitle] = useState(defaultTitle);
-  const { sheet, busy, pages, currentPage, kept } = state;
-  const chosen = layers.find((l) => l.id === target);
-  const replaced = chosen ? pages.filter((p) => chosen.pencilPages.includes(p)) : [];
-  const here = sheet ? sheet.marks.length - sheet.off.size : 0;
+  const [inks, setInks] = useState(false);
+  const { sheet, here, busy, pages, currentPage, kept, target, print, signs, older } = state;
+  const review = here?.review;
+  const compared = Boolean(review?.since);
 
   return (
     <div
@@ -419,121 +732,174 @@ export function PencilBar({
       aria-label="Pencil from a photo"
       className="max-w-full rounded-xl bg-[#1c1915]/95 border border-stone-700 px-2.5 py-2 text-xs text-stone-300 shadow-xl"
     >
-      <div className="flex flex-wrap items-center gap-1.5">
-        {busy ? (
-          <>
-            <span className="inline-flex items-center gap-2 pr-1" role="status">
-              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[#d4af6a]" aria-hidden />
-              <span className="first-letter:uppercase tabular-nums">{busy}…</span>
-            </span>
-            <button type="button" onClick={pages.length ? state.stop : state.close} className={QUIET}>
-              Stop
-            </button>
-          </>
-        ) : (
-          <>
-            <span className="inline-flex items-center gap-1" role="group" aria-label="Pages with pencil">
-              {pages.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  aria-pressed={p === currentPage}
-                  onClick={() => state.goToPage(p)}
-                  className={`h-8 sm:h-7 rounded-md px-2 tabular-nums cursor-pointer ${FOCUS} ${
-                    p === currentPage ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100"
-                  }`}
-                >
-                  {pages.length > 1 && pages.length > 4 ? p : `Page ${p}`}
-                </button>
-              ))}
-            </span>
-            <button
-              type="button"
-              aria-pressed={state.showPhoto}
-              disabled={!sheet}
-              onClick={() => state.setShowPhoto(!state.showPhoto)}
-              title="Compare with your photo"
-              className={`${QUIET} ${state.showPhoto ? "bg-[#d4af6a]/20 text-[#e3c27d] border-[#d4af6a]/40" : ""}`}
-            >
-              <ImageIcon className="w-3.5 h-3.5" aria-hidden />
-              Photo
-            </button>
-            <button type="button" onClick={onAddPhotos} className={QUIET}>
-              <Camera className="w-3.5 h-3.5" aria-hidden />
-              Add photo
-            </button>
-
-            <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
-
-            {cannotSave ? (
+      <div className="flex items-start gap-1.5">
+        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+          {busy ? (
+            <>
+              <span className="inline-flex items-center gap-2 pr-1" role="status">
+                <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-[#d4af6a]" aria-hidden />
+                <span className="first-letter:uppercase tabular-nums">{busy}…</span>
+              </span>
+              <button type="button" onClick={pages.length ? state.stop : state.close} className={QUIET}>
+                Stop
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1" role="group" aria-label="Pages with pencil">
+                {pages.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={p === currentPage}
+                    onClick={() => state.goToPage(p)}
+                    className={`h-8 sm:h-7 rounded-md px-2 tabular-nums cursor-pointer ${FOCUS} ${
+                      p === currentPage ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100"
+                    }`}
+                  >
+                    {pages.length > 4 ? p : `Page ${p}`}
+                  </button>
+                ))}
+              </span>
               <button
                 type="button"
-                disabled={kept === 0}
-                onClick={() => onSave("scratch", title)}
-                className={`h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
+                aria-pressed={state.showPhoto}
+                disabled={!sheet}
+                onClick={() => state.setShowPhoto(!state.showPhoto)}
+                title="Compare with your photo"
+                className={`${QUIET} ${state.showPhoto ? "bg-[#d4af6a]/20 text-[#e3c27d] border-[#d4af6a]/40" : ""}`}
               >
-                Keep for now
+                <ImageIcon className="w-3.5 h-3.5" aria-hidden />
+                Photo
               </button>
-            ) : (
-              <>
-                {layers.length > 0 && (
-                  <select
-                    aria-label="Save to"
-                    value={String(target)}
-                    onChange={(e) => setTarget(e.target.value === "new" ? "new" : Number(e.target.value))}
-                    className={`h-8 sm:h-7 max-w-44 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
-                  >
-                    <option value="new">New layer</option>
-                    {layers.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.title}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {target === "new" && (
-                  <input
-                    aria-label="Layer name"
-                    value={title}
-                    maxLength={140}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className={`h-8 sm:h-7 w-52 min-w-0 rounded-md border border-stone-700 bg-stone-900 px-2 text-stone-100 ${FOCUS}`}
-                  />
-                )}
+              <button type="button" onClick={onAddPhotos} className={QUIET}>
+                <Camera className="w-3.5 h-3.5" aria-hidden />
+                Add photo
+              </button>
+
+              <span className="hidden sm:block h-4 w-px bg-stone-700/80" aria-hidden />
+
+              {cannotSave ? (
                 <button
                   type="button"
-                  disabled={saving || kept === 0 || (target === "new" && !title.trim())}
-                  onClick={() => onSave(target, title.trim())}
-                  className={`inline-flex items-center gap-1.5 h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
+                  disabled={kept === 0 || older.length > 0}
+                  onClick={() => onSave(title)}
+                  className={`h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
                 >
-                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
-                  Save
+                  Keep for now
                 </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={state.close}
-              title="Discard the photo and its pencil"
-              aria-label="Discard"
-              className={`inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer ${FOCUS}`}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </>
+              ) : (
+                <>
+                  {layers.length > 0 && (
+                    <select
+                      aria-label="Save to"
+                      value={String(target)}
+                      onChange={(e) => state.setTarget(e.target.value === "new" ? "new" : Number(e.target.value))}
+                      className={`h-8 sm:h-7 max-w-36 sm:max-w-44 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 cursor-pointer ${FOCUS}`}
+                    >
+                      <option value="new">New layer</option>
+                      {layers.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {target === "new" && (
+                    <input
+                      aria-label="Layer name"
+                      value={title}
+                      maxLength={140}
+                      onChange={(e) => setTitle(e.target.value)}
+                      className={`h-8 sm:h-7 w-52 min-w-0 rounded-md border border-stone-700 bg-stone-900 px-2 text-stone-100 ${FOCUS}`}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded={inks}
+                    onClick={() => setInks(!inks)}
+                    title="Colour of this layer"
+                    className={QUIET}
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full ring-1 ring-stone-500"
+                      style={{ backgroundColor: ink ?? PENCIL_INK }}
+                      aria-hidden
+                    />
+                    Colour
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || (kept === 0 && state.erased === 0) || older.length > 0 || (target === "new" && !title.trim())}
+                    onClick={() => onSave(title.trim())}
+                    className={`inline-flex items-center gap-1.5 h-8 sm:h-7 rounded-md bg-[#d4af6a] px-3 font-semibold text-[#161411] hover:bg-[#e3c27d] disabled:opacity-40 cursor-pointer disabled:cursor-default ${FOCUS}`}
+                  >
+                    {saving && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden />}
+                    Save
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        {!busy && (
+          <button
+            type="button"
+            onClick={state.close}
+            title="Discard the photo and its pencil"
+            aria-label="Discard"
+            className={`inline-flex shrink-0 h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md hover:bg-white/[0.06] hover:text-stone-100 cursor-pointer ${FOCUS}`}
+          >
+            <X className="w-3.5 h-3.5" aria-hidden />
+          </button>
         )}
       </div>
+      {!busy && inks && !cannotSave && (
+        <div className="pt-1.5">
+          <InkPicker value={ink} onChange={onInk} label="Colour of this layer" />
+        </div>
+      )}
+      {!busy && signs && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+          <span className="tabular-nums">
+            {signs} found{pages.length > 1 ? ` on ${pages.length} pages` : ""}.
+          </span>
+          <button type="button" aria-pressed={print} onClick={() => state.setPrint(!print)} className={`${QUIET} text-[#e3c27d]`}>
+            {print ? "Show as pencil" : "Change to printed signs"}
+          </button>
+        </div>
+      )}
+      {!busy && review?.older && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-0.5 pt-1.5 text-stone-200">
+          <span>
+            This photo is dated {shortDate(review.stamp)}, earlier than the last one saved here{review.since ? ` (${shortDate(review.since)})` : ""}.
+          </span>
+          <button type="button" onClick={state.dateToday} className={QUIET}>
+            Use today&apos;s date
+          </button>
+        </div>
+      )}
+      {!busy && compared && review && here && !review.older && (
+        <div className="flex flex-wrap items-center gap-x-2.5 px-0.5 pt-1.5 text-stone-200">
+          <ChangeCount added={here.added} erased={here.erased} />
+          <span className="text-stone-400">since {shortDate(review.since as string)}</span>
+        </div>
+      )}
       {!busy && (
-        <p className="px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
-          {!sheet
+        <p className="max-w-[90ch] px-0.5 pt-1 text-[11px] leading-snug text-stone-400">
+          {!sheet || !review
             ? "No photo of this page. Choose a page above to check its pencil."
-            : here === 0 && sheet.marks.length === 0
+            : review.items.length === 0
               ? "No handwriting found on this page."
-              : "Tap anything that isn't pencil to leave it out; tap again to bring it back."}
+              : [
+                  print
+                    ? "Tap a sign to change it or leave it out."
+                    : "Tap anything that isn't pencil to leave it out; tap again to bring it back.",
+                  compared && here && here.erased > 0 ? "Tap an erased mark if it is still there." : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
           {cannotSave || note ? ` ${cannotSave ?? note}` : ""}
-          {replaced.length > 0
-            ? ` Saving replaces the earlier pencil on page${replaced.length > 1 ? "s" : ""} ${replaced.join(", ")}.`
-            : ""}
         </p>
       )}
     </div>

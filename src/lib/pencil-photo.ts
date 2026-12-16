@@ -11,6 +11,9 @@
  * Pure arrays, no DOM: runs in `pencil-photo.worker.ts`. Photos never leave the device.
  */
 
+import { readSign, type SignRead } from "./pencil-signs";
+import type { PrintedSign } from "./score-backbone";
+
 export interface GrayImage {
   a: Float32Array;
   w: number;
@@ -28,10 +31,23 @@ export interface PencilMark {
   mask: string;
   /** Written with a coloured pencil */
   red: boolean;
+  /** The bowing or slur it was read as */
+  sign: PrintedSign | null;
 }
+
+/** One value per 2 x 2 page pixels: darkness the print doesn't explain, times TRACE_SCALE; NO_TRACE = can't tell */
+export interface PencilTrace {
+  data: Uint8Array<ArrayBuffer>;
+  w: number;
+  h: number;
+}
+export const TRACE_SCALE = 400;
+export const NO_TRACE = 255;
 
 export interface PencilPage {
   marks: PencilMark[];
+  /** How dark this photo is beyond the print, to tell whether an earlier mark is still there */
+  trace: PencilTrace;
   /** The photo, flattened onto the PDF page */
   flat: { data: Uint8ClampedArray<ArrayBuffer>; w: number; h: number };
   /** Typical remaining misalignment, in pixels of an 1800 px wide page */
@@ -720,6 +736,143 @@ function simplify(loop: [number, number][], tol: number): [number, number][] {
   return loop.filter((_, i) => keep[i]);
 }
 
+/** Pixels that belong together: each within `reach` of another one of its group. */
+function groups(on: Uint8Array, W: number, H: number, reach: number): number[][] {
+  const seen = new Uint8Array(on.length);
+  const out: number[][] = [];
+  for (let i = 0; i < on.length; i++) {
+    if (!on[i] || seen[i]) continue;
+    const q = [i];
+    seen[i] = 1;
+    for (let k = 0; k < q.length; k++) {
+      const x = q[k] % W;
+      const y = (q[k] / W) | 0;
+      for (let Y = Math.max(0, y - reach); Y <= Math.min(H - 1, y + reach); Y++)
+        for (let X = Math.max(0, x - reach); X <= Math.min(W - 1, x + reach); X++) {
+          const r = Y * W + X;
+          if (on[r] && !seen[r]) {
+            seen[r] = 1;
+            q.push(r);
+          }
+        }
+    }
+    out.push(q);
+  }
+  return out;
+}
+
+interface Boxed {
+  x0: number;
+  y0: number;
+  w: number;
+  h: number;
+  bit: Uint8Array;
+}
+
+/** Page pixels as a bitmap of just their own box. */
+export function boxOf(px: ArrayLike<number>, W: number): Boxed {
+  let x0 = W;
+  let x1 = 0;
+  let y0 = Infinity;
+  let y1 = 0;
+  for (let i = 0; i < px.length; i++) {
+    const x = px[i] % W;
+    const y = (px[i] / W) | 0;
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  const w = x1 + 1 - x0;
+  const h = y1 + 1 - y0;
+  const bit = new Uint8Array(w * h);
+  for (let i = 0; i < px.length; i++) bit[(((px[i] / W) | 0) - y0) * w + (px[i] % W) - x0] = 1;
+  return { x0, y0, w, h, bit };
+}
+
+/** A bitmap's outline as SVG path data, in thousandths of its box. */
+export function outlineOf({ w, h, bit }: Boxed): string {
+  return outlines((x, y) => x >= 0 && y >= 0 && x < w && y < h && bit[y * w + x] === 1, 0, 0, w - 1, h - 1)
+    .map((l) => simplify(l, 0.9))
+    .filter((l) => l.length >= 3)
+    .map((l) => `M${l.map(([x, y]) => `${Math.round((x / w) * 1000)} ${Math.round((y / h) * 1000)}`).join("L")}Z`)
+    .join("");
+}
+
+interface Piece {
+  px: number[];
+  sign: SignRead | null;
+}
+
+/**
+ * Handwriting as signs: a bow sign that only touches its neighbour is taken apart from it, and a
+ * slur that printed notes cut into pieces is put together again.
+ */
+function signPieces(found: number[][], W: number, H: number): Piece[] {
+  const read = (px: number[], pieces = false) => {
+    const b = boxOf(px, W);
+    return readSign(b.bit, b.w, b.h, pieces);
+  };
+  const out: Piece[] = [];
+  for (const px of found) {
+    const sign = read(px);
+    if (sign || px.length < 200) {
+      out.push({ px, sign });
+      continue;
+    }
+    const b = boxOf(px, W);
+    const parts = groups(b.bit, b.w, b.h, 1).map((g) => {
+      const at = g.map((p) => ((p / b.w) | 0) * W + (p % b.w) + b.y0 * W + b.x0);
+      return { px: at, sign: at.length >= 60 ? read(at) : null };
+    });
+    if (parts.length < 2 || !parts.some((p) => p.sign)) {
+      out.push({ px, sign: null });
+      continue;
+    }
+    const rest = parts.filter((p) => !p.sign).flatMap((p) => p.px);
+    out.push(...parts.filter((p) => p.sign));
+    if (rest.length >= 60) out.push({ px: rest, sign: null });
+  }
+
+  // Thin pieces that may be parts of one slur
+  const thin = out
+    .filter((p) => !p.sign || p.sign.type === "slur")
+    .map((piece) => ({ piece, b: boxOf(piece.px, W) }))
+    .filter(({ piece, b }) => Math.max(b.w, b.h) >= 14 && piece.px.length / Math.hypot(b.w, b.h) < 9);
+  const tried = new Map<Piece, Map<Piece, SignRead | null>>();
+  const together = (a: Piece, b: Piece) => {
+    const known = tried.get(a) ?? new Map<Piece, SignRead | null>();
+    tried.set(a, known);
+    if (!known.has(b)) known.set(b, read([...a.px, ...b.px], true));
+    return known.get(b) ?? null;
+  };
+  for (;;) {
+    let best: { i: number; j: number; sign: SignRead } | null = null;
+    for (let i = 0; i < thin.length; i++)
+      for (let j = 0; j < thin.length; j++) {
+        const a = thin[i].b;
+        const c = thin[j].b;
+        if (i === j || a.x0 > c.x0) continue;
+        const gap = c.x0 - (a.x0 + a.w);
+        if (gap < -14 || gap > Math.min(90, 12 + 0.6 * Math.max(a.w, c.w))) continue;
+        if (Math.max(a.y0, c.y0) - Math.min(a.y0 + a.h, c.y0 + c.h) > 26) continue;
+        const sign = together(thin[i].piece, thin[j].piece);
+        if (sign?.type === "slur" && (!best || sign.doubt < best.sign.doubt)) best = { i, j, sign };
+      }
+    if (!best) break;
+    const { i, j, sign } = best;
+    const px = [...thin[i].piece.px, ...thin[j].piece.px];
+    const gone = [thin[i].piece, thin[j].piece];
+    const piece = { px, sign };
+    for (const g of gone) out.splice(out.indexOf(g), 1);
+    out.push(piece);
+    const left = thin.filter((_, k) => k !== i && k !== j);
+    thin.length = 0;
+    thin.push(...left, { piece, b: boxOf(px, W) });
+  }
+  return out;
+}
+
 const PENCIL_HI = 0.17;
 const PENCIL_LO = 0.085;
 /** Pieces this close together (page pixels) are parts of one sign */
@@ -854,54 +1007,53 @@ export function extractPencil(photo: PreparedPhoto, page: GrayImage, start: Homo
   }
 
   // One mark per sign
-  const label = new Int32Array(size);
   const marks: PencilMark[] = [];
-  for (let i = 0; i < size; i++) {
-    if (!keep[i] || label[i]) continue;
-    const tag = marks.length + 1;
-    const q = [i];
-    label[i] = tag;
-    let x0 = W;
-    let x1 = 0;
-    let y0 = H;
-    let y1 = 0;
+  for (const { px, sign } of signPieces(groups(keep, W, H, SAME_SIGN), W, H)) {
+    const b = boxOf(px, W);
+    if (px.length < 45) continue;
+    // A thin sliver along the edge is the table behind the paper
+    const atEdge = b.x0 < 3 || b.y0 < 3 || b.x0 + b.w > W - 3 || b.y0 + b.h > H - 3;
+    if (atEdge && Math.min(b.w, b.h) <= 8) continue;
     let warm = 0;
     let free = 0;
-    for (let k = 0; k < q.length; k++) {
-      const p = q[k];
-      const x = p % W;
-      const y = (p / W) | 0;
+    for (const p of px)
       if (near[p] < 0.05) {
         warm += tint[p];
         free++;
       }
-      if (x < x0) x0 = x;
-      if (x > x1) x1 = x;
-      if (y < y0) y0 = y;
-      if (y > y1) y1 = y;
-      for (let Y = Math.max(0, y - SAME_SIGN); Y <= Math.min(H - 1, y + SAME_SIGN); Y++)
-        for (let X = Math.max(0, x - SAME_SIGN); X <= Math.min(W - 1, x + SAME_SIGN); X++) {
-          const r = Y * W + X;
-          if (keep[r] && !label[r]) {
-            label[r] = tag;
-            q.push(r);
-          }
-        }
-    }
-    const bw = x1 + 1 - x0;
-    const bh = y1 + 1 - y0;
-    const at = (x: number, y: number) => x >= x0 && x <= x1 && y >= y0 && y <= y1 && label[y * W + x] === tag;
-    const mask = outlines(at, x0, y0, x1, y1)
-      .map((l) => simplify(l, 0.9))
-      .filter((l) => l.length >= 3)
-      .map((l) => `M${l.map(([x, y]) => `${Math.round(((x - x0) / bw) * 1000)} ${Math.round(((y - y0) / bh) * 1000)}`).join("L")}Z`)
-      .join("");
+    const mask = outlineOf(b);
+    if (!mask) continue;
     marks.push({
-      id: `${x0}-${y0}-${x1}-${y1}`,
-      x: x0 / W, y: y0 / H, x2: (x1 + 1) / W, y2: (y1 + 1) / H,
+      id: `${b.x0}-${b.y0}-${b.x0 + b.w - 1}-${b.y0 + b.h - 1}`,
+      x: b.x0 / W, y: b.y0 / H, x2: (b.x0 + b.w) / W, y2: (b.y0 + b.h) / H,
       mask,
       red: free > 0 && warm / free > 22,
+      sign: sign && {
+        type: sign.type,
+        x: (b.x0 + sign.x) / W,
+        y: (b.y0 + sign.y) / H,
+        ...(sign.type === "slur"
+          ? { x2: (b.x0 + (sign.x2 ?? 0)) / W, y2: (b.y0 + (sign.y2 ?? 0)) / H, curveHeight: (sign.bulge ?? 0) / H }
+          : {}),
+      },
     });
   }
-  return { marks: marks.filter((m) => m.mask), flat: { data: flat, w: W, h: H }, error };
+
+  // Darkest spot within the misalignment that may remain; nothing can be said under print or off the photo
+  const tw = W >> 1;
+  const th = H >> 1;
+  const trace = new Uint8Array(tw * th);
+  {
+    const dark = extreme(rest, W, H, 4, 1);
+    const outside = new Uint8Array(size);
+    walk(W, H, Hm, bend, (i, x, y) => {
+      if (x < 0 || y < 0 || x >= photo.w - 1 || y >= photo.h - 1) outside[i] = 1;
+    });
+    for (let y = 0; y < th; y++)
+      for (let x = 0; x < tw; x++) {
+        const i = 2 * y * W + 2 * x;
+        trace[y * tw + x] = outside[i] || near[i] > 0.25 ? NO_TRACE : Math.min(NO_TRACE - 1, dark[i] * TRACE_SCALE);
+      }
+  }
+  return { marks, trace: { data: trace, w: tw, h: th }, flat: { data: flat, w: W, h: H }, error };
 }

@@ -5,6 +5,7 @@ import {
   apiOptions,
   createUserScopedSupabase,
 } from "@/lib/api";
+import { countMarks } from "@/lib/score-backbone";
 import type { Json } from "@/types/database";
 
 export const dynamic = "force-dynamic";
@@ -176,7 +177,7 @@ export async function PUT(
       page_revision: (existing?.page_revision ?? 0) + 1,
       marks: marks as unknown as Json,
       strokes: strokes as unknown as Json,
-      mark_count: marks.length + strokes.length,
+      mark_count: countMarks(marks) + strokes.length,
       updated_at: now,
     };
   });

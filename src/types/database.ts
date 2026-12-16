@@ -2438,6 +2438,8 @@ export type Database = {
           fork_count: number;
           is_locked: boolean;
           coordinate_space: string;
+          /** One colour for the whole layer (#rrggbb); null = as drawn */
+          color: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -2464,6 +2466,7 @@ export type Database = {
           fork_count?: number;
           is_locked?: boolean;
           coordinate_space?: string;
+          color?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -2490,6 +2493,7 @@ export type Database = {
           fork_count?: number;
           is_locked?: boolean;
           coordinate_space?: string;
+          color?: string | null;
           created_at?: string;
           updated_at?: string;
         };

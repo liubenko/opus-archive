@@ -73,7 +73,8 @@ export async function GET(
  * Supports:
  *   - { action: "fork", title?, author_name?, visibility? } -> atomic fork + copy all pages
  *   - { action: "vote" } -> toggle deduplicated upvote
- *   - Metadata updates: title, description, layer_type, visibility, is_locked, tradition_tag, instrument, ensemble_id
+ *   - Metadata updates: title, description, layer_type, visibility, is_locked, tradition_tag, instrument, ensemble_id,
+ *     color (#rrggbb for the whole layer, null = as drawn)
  */
 export async function PATCH(
   request: Request,
@@ -117,6 +118,11 @@ export async function PATCH(
     );
     if (forkErr || !newLayerId) {
       return apiError(forkErr?.message || "Failed to fork layer", 400);
+    }
+
+    const { data: source } = await auth.client.from("score_layers").select("color").eq("id", layerId).single();
+    if (source?.color) {
+      await auth.client.from("score_layers").update({ color: source.color }).eq("id", newLayerId);
     }
 
     const { data: forked } = await auth.client
@@ -172,6 +178,9 @@ export async function PATCH(
   }
   if (typeof body.instrument === "string") {
     updates.instrument = body.instrument.trim().slice(0, 60) || null;
+  }
+  if (body.color === null || (typeof body.color === "string" && /^#[0-9a-f]{6}$/i.test(body.color))) {
+    updates.color = body.color;
   }
   if (body.ensemble_id === null) {
     updates.ensemble_id = null;
