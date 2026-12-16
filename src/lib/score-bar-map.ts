@@ -266,6 +266,18 @@ export function measuresFromCount(count: number, firstNumber = 1): BarMeasure[] 
   }));
 }
 
+/** Where a counted list came from: finished, or still open (its last bar not marked yet). */
+export const COUNTED_SOURCE = "Bar count";
+export const OPEN_COUNT_SOURCE = "Bar count, not finished";
+
+/** Cuts or extends a counted list to `count` bars; the bars kept keep their repeats and endings. */
+export function resizeMeasures(measures: BarMeasure[], count: number): BarMeasure[] {
+  if (count <= measures.length) return count === measures.length ? measures : measures.slice(0, Math.max(0, count));
+  const last = measures.length ? parseInt(measures[measures.length - 1].n, 10) : 0;
+  const next = (Number.isFinite(last) ? last : measures.length) + 1;
+  return [...measures, ...measuresFromCount(count - measures.length, next)];
+}
+
 /** Reads .musicxml / .xml text, or unzips a compressed .mxl in the browser. */
 export async function readMusicXmlFile(file: File): Promise<string> {
   const buf = new Uint8Array(await file.arrayBuffer());

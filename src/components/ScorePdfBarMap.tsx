@@ -10,7 +10,7 @@
  * repeats and pauses) and sync it to a recording (tap downbeats, slow the
  * recording down, drag bar edges on a timing strip); everyone else sees the result.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
   ChevronDown,
@@ -58,6 +58,9 @@ import {
   splitBox,
   timeAtBar,
   upsertTap,
+  COUNTED_SOURCE,
+  OPEN_COUNT_SOURCE,
+  resizeMeasures,
   type BarBox,
   type BarMeasure,
   type BarSyncPoint,
@@ -87,8 +90,19 @@ interface Draft {
   boxes: BarBox[];
   /** Index in `boxes` where the movement's first measure starts */
   start: number;
+  /** Counting on the page: the list covers every box until the last bar is marked */
+  open?: boolean;
   dirty: boolean;
 }
+
+/** While the count is open, the list is as long as the boxes from bar 1 on. */
+function fitOpenCount(d: Draft | null): Draft | null {
+  if (!d?.open) return d;
+  const measures = resizeMeasures(d.measures, d.boxes.length - d.start);
+  return measures === d.measures ? d : { ...d, measures, open: measures.length > 0 };
+}
+
+const isCounted = (d: Draft) => d.source === COUNTED_SOURCE || d.source === OPEN_COUNT_SOURCE;
 
 interface SyncSession {
   taps: BarSyncPoint[];
@@ -202,7 +216,10 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [followBars, setFollowBars] = useState(false);
   const [movement, setMovement] = useState(1);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraftState] = useState<Draft | null>(null);
+  const setDraft = useCallback((next: Draft | null | ((d: Draft | null) => Draft | null)) => {
+    setDraftState((d) => fitOpenCount(typeof next === "function" ? next(d) : next));
+  }, []);
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [splitArmed, setSplitArmed] = useState(false);
@@ -543,6 +560,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       source: saved?.musicxml_source ?? null,
       boxes: saved?.bars ? saved.bars.map((b) => ({ ...b })) : [],
       start: 0,
+      open: saved?.musicxml_source === OPEN_COUNT_SOURCE,
       dirty: false,
     });
     setEditing(true);
@@ -556,10 +574,14 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         .select("measures, musicxml_source, score_files!inner(work_id, part_name, imslp_filename)")
         .eq("score_files.work_id", workId)
         .eq("movement_number", movement)
-        .limit(1);
-      const row = (data ?? [])[0] as unknown as
-        | { measures: BarMeasure[]; musicxml_source: string | null; score_files: { part_name: string | null; imslp_filename: string | null } }
-        | undefined;
+        .limit(10);
+      type PartRow = {
+        measures: BarMeasure[];
+        musicxml_source: string | null;
+        score_files: { part_name: string | null; imslp_filename: string | null };
+      };
+      // A part still being counted doesn't know its last bar yet
+      const row = ((data ?? []) as unknown as PartRow[]).find((x) => x.musicxml_source !== OPEN_COUNT_SOURCE);
       if (!row?.measures?.length) return;
       setDraft((d) =>
         d && d.movement === movement && d.measures.length === 0
@@ -589,6 +611,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
                 ...d,
                 measures,
                 source: `${file.name}${used ? ` (${used})` : ""}`,
+                open: false,
                 dirty: true,
               }
             : d
@@ -609,10 +632,20 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const setBarCount = useCallback((count: number) => {
     if (!Number.isFinite(count) || count < 1) return;
     setDraft((d) =>
-      d ? { ...d, measures: measuresFromCount(count), source: "Bar count", dirty: true } : d
+      d
+        ? {
+            ...d,
+            // Correcting a count keeps the repeats already marked
+            measures: isCounted(d) ? resizeMeasures(d.measures, count) : measuresFromCount(count),
+            source: COUNTED_SOURCE,
+            open: false,
+            dirty: true,
+          }
+        : d
     );
-  }, []);
+  }, [setDraft]);
 
+  const hasList = Boolean(draft?.measures.length);
   const detectBars = useCallback(async () => {
     if (!pdfDoc) return;
     setError(null);
@@ -662,8 +695,14 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       return { ...d, boxes: found, start, dirty: true };
     });
     setSelected(null);
-    toast(`Found ${found.length} bars on ${total} pages. Click the first box of a line and pin the bar number printed there.`);
-  }, [pdfDoc, pageOffset, toast]);
+    toast(
+      `Found ${found.length} bars on ${total} pages. ${
+        hasList
+          ? "Click the first box of a line and pin the bar number printed there."
+          : "Click the movement's first bar and pin it as 1."
+      }`
+    );
+  }, [pdfDoc, pageOffset, toast, hasList, setDraft]);
 
   const editBoxes = useCallback((fn: (boxes: BarBox[], start: number) => { boxes: BarBox[]; start: number } | null) => {
     setDraft((d) => {
@@ -677,9 +716,28 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const pinSelected = useCallback(
     (label: string) => {
       if (selected === null || !draft) return;
-      const index = draft.measures.findIndex((m) => m.n === label.trim());
+      const wanted = label.trim();
+      const counting = draft.open || !draft.measures.length;
+      let measures = draft.measures;
+      let index = measures.findIndex((m) => m.n === wanted);
+      if (index < 0 && counting && /^\d{1,4}$/.test(wanted)) {
+        // No list yet, or a number past its end: count on from what is there
+        if (!measures.length) measures = measuresFromCount(1, wanted === "0" ? 0 : 1);
+        const add = Number(wanted) - parseInt(measures[measures.length - 1].n, 10);
+        if (add > 0) measures = resizeMeasures(measures, measures.length + add);
+        index = measures.findIndex((m) => m.n === String(Number(wanted)));
+      }
       if (index < 0) {
-        setError(`Bar ${label.trim()} isn't in this movement's bar list.`);
+        setError(
+          counting
+            ? "Type the bar's number, for example 1."
+            : `This movement's bar list ends at bar ${measures[measures.length - 1].n}, so there is no bar ${wanted}.`
+        );
+        return;
+      }
+      const pinnedBefore = draft.boxes.some((b, i) => i < selected && typeof b.a === "number" && b.a < index);
+      if (counting && !pinnedBefore && selected < index) {
+        setError(`Only ${selected} bars come before this one. Pin the movement's first bar as 1, then pin bar ${wanted}.`);
         return;
       }
       setError(null);
@@ -689,12 +747,33 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         return b;
       });
       const fitted = fitToAnchors(pinned, draft.start);
-      setDraft({ ...draft, boxes: fitted.boxes, start: fitted.start, dirty: true });
+      setDraft({
+        ...draft,
+        ...(counting ? { measures, open: true, source: OPEN_COUNT_SOURCE } : {}),
+        boxes: fitted.boxes,
+        start: fitted.start,
+        dirty: true,
+      });
       // Fitting moves boxes around: keep the pinned one selected
       setSelected(fitted.boxes.findIndex((b) => b.a === index));
     },
-    [selected, draft]
+    [selected, draft, setDraft]
   );
+
+  /** The movement ends on the selected bar; pressed again on the last bar, the count opens again. */
+  const toggleLastBar = useCallback(() => {
+    if (selected === null || !draft || !isCounted(draft)) return;
+    const end = (restGroup(draft.boxes, selected)?.[1] ?? selected) - draft.start;
+    if (end < 0) return;
+    setError(null);
+    if (!draft.open && end === draft.measures.length - 1) {
+      setDraft({ ...draft, open: true, source: OPEN_COUNT_SOURCE, dirty: true });
+      return;
+    }
+    const measures = resizeMeasures(draft.measures, end + 1);
+    setDraft({ ...draft, measures, open: false, source: COUNTED_SOURCE, dirty: true });
+    toast(`The movement ends at bar ${measures[end].n}.`);
+  }, [selected, draft, setDraft, toast]);
 
   const unpinSelected = useCallback(() => {
     if (selected === null) return;
@@ -705,12 +784,8 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   }, [selected, editBoxes]);
 
   const markStart = useCallback(() => {
-    if (!draft?.measures.length) {
-      if (selected !== null) editBoxes((boxes) => ({ boxes, start: selected }));
-      return;
-    }
-    pinSelected(draft.measures[0].n);
-  }, [draft, selected, editBoxes, pinSelected]);
+    if (draft) pinSelected(draft.measures[0]?.n ?? "1");
+  }, [draft, pinSelected]);
 
   const mergeSelected = useCallback(() => {
     if (selected === null) return;
@@ -954,7 +1029,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       return rest;
     });
     if (!draft.measures.length) {
-      setError("Load the movement's MusicXML or enter its bar count first.");
+      setError("Pin the movement's first bar as 1 first.");
       return;
     }
     setSaving(true);
@@ -985,7 +1060,9 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setMaps((m) => ({ ...m, [draft.movement]: data as unknown as ScoreBarMapRow }));
     setDraft((d) => (d ? { ...d, dirty: false } : d));
     toast(
-      bars.length < draft.measures.length
+      draft.open
+        ? "Saved. Mark the movement's last bar when you get there."
+        : bars.length < draft.measures.length
         ? `Saved ${bars.length} of ${draft.measures.length} bars. The rest still need placing.`
         : `Saved all ${bars.length} bars of movement ${draft.movement}.`
     );
@@ -1447,6 +1524,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     setSplitArmed,
     splitAt,
     markStart,
+    toggleLastBar,
     pinSelected,
     unpinSelected,
     mergeSelected,
@@ -1764,7 +1842,9 @@ export function BarMapPageOverlay({
               title={
                 inMovement
                   ? `Bar ${m?.n ?? ""}${rest ? ` (multi-bar rest of ${rest[1] - rest[0] + 1})` : ""}${typeof box.a === "number" ? " (pinned)" : ""}`
-                  : "Not part of this movement"
+                  : draft?.measures.length
+                    ? "Not part of this movement"
+                    : "No number yet. Pin the movement's first bar as 1"
               }
               className={`absolute rounded-[3px] border transition-colors ${
                 isSelected
@@ -2023,6 +2103,23 @@ function MergeSettle({ view, onDone }: { view: MergeView; onDone: () => void }) 
 function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box: BarBox; index: number }) {
   const draft = s.draft;
   const [more, setMore] = useState(false);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  // Slide left when the tools would run off the right edge of the page
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    const page = el?.offsetParent as HTMLElement | null;
+    if (!el || !page) return;
+    const fit = () => {
+      const left = box.x0 > 0.55 ? box.x1 * page.clientWidth - el.offsetWidth : box.x0 * page.clientWidth;
+      const max = page.clientWidth - el.offsetWidth - 4;
+      el.style.transform = `translateX(${Math.round(Math.max(4, Math.min(left, max)) - left)}px)`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    ro.observe(page);
+    return () => ro.disconnect();
+  }, [box.x0, box.x1]);
   if (!draft) return null;
   const bar = index - draft.start;
   const m = bar >= 0 && bar < draft.measures.length ? draft.measures[bar] : null;
@@ -2033,6 +2130,23 @@ function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box:
   const ending = m?.e?.join(",") ?? "";
   const above = box.y0 > 0.14;
   const anchorRight = box.x0 > 0.55;
+  // Counted on the page, so the last bar is marked here. A MusicXML list already ends where it should
+  const canEnd = isCounted(draft) && bar >= 0;
+  const endBar = (rest ? rest[1] : index) - draft.start;
+  const isLast = !draft.open && endBar === draft.measures.length - 1;
+  const lastBar = (
+    <button
+      type="button"
+      title={isLast ? "The movement ends here. Click to go on counting" : "The movement ends with this bar"}
+      aria-pressed={isLast}
+      onClick={s.toggleLastBar}
+      className={`h-7 whitespace-nowrap rounded-md px-2 transition-colors cursor-pointer ${
+        isLast ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
+      }`}
+    >
+      Last bar
+    </button>
+  );
   const style: React.CSSProperties = {
     ...(anchorRight ? { right: `${(1 - box.x1) * 100}%` } : { left: `${box.x0 * 100}%` }),
     ...(above ? { bottom: `calc(${(1 - box.y0) * 100}% + 20px)` } : { top: `calc(${box.y1 * 100}% + 8px)` }),
@@ -2041,6 +2155,7 @@ function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box:
 
   return (
     <div
+      ref={barRef}
       role="toolbar"
       aria-label={m ? `Bar ${m.n}` : "Box outside this movement"}
       className="opus-bar-toolbar absolute z-[4] flex w-max max-w-[min(560px,96%)] flex-col gap-1 rounded-xl border border-stone-700/90 bg-stone-950/95 p-1 text-[11px] text-stone-200 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.7)] backdrop-blur-md"
@@ -2051,8 +2166,9 @@ function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box:
       {/* Row 1: which bar, and the box itself */}
       <div className="flex flex-wrap items-center gap-0.5">
         <PinField
-          key={`pin-${index}-${box.a ?? ""}`}
+          key={`pin-${index}-${box.a ?? ""}-${m?.n ?? ""}`}
           current={m?.n ?? ""}
+          suggested={draft.measures.length ? "" : "1"}
           pinned={pinned}
           onPin={s.pinSelected}
           onUnpin={s.unpinSelected}
@@ -2149,8 +2265,15 @@ function BarToolbar({ state: s, box, index }: { state: ScorePdfBarMapState; box:
           <ToolIcon label="Longer pause" onClick={() => s.updateMeasure(bar, { hold: hold + 1 })}>
             <Plus className="w-3 h-3" />
           </ToolIcon>
+          {canEnd && (
+            <>
+              {sep}
+              {lastBar}
+            </>
+          )}
         </div>
       )}
+      {!m && canEnd && <div className="flex items-center border-t border-stone-800/80 pt-1">{lastBar}</div>}
     </div>
   );
 }
@@ -2215,16 +2338,19 @@ function ToolText({
 /** "Bar [61] 📌": type the number printed at a line start and pin it; the line refits. */
 function PinField({
   current,
+  suggested,
   pinned,
   onPin,
   onUnpin,
 }: {
   current: string;
+  /** Filled in when the box has no number */
+  suggested: string;
   pinned: boolean;
   onPin: (label: string) => void;
   onUnpin: () => void;
 }) {
-  const [value, setValue] = useState(current);
+  const [value, setValue] = useState(current || suggested);
   const changed = value.trim() !== "" && value.trim() !== current;
   return (
     <form
@@ -2978,6 +3104,15 @@ export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
   useEffect(() => {
     if (noBars) setSheet("setup");
   }, [noBars]);
+  const open = Boolean(draft?.open);
+  // Pinning bar 1 started the count: give the page its room back
+  useEffect(() => {
+    if (open) setSheet(null);
+  }, [open]);
+  const commitCount = () => {
+    if (countInput) s.setBarCount(Number(countInput));
+    setCountInput("");
+  };
   if (!s.editing || !draft) return null;
   const placed = Math.max(0, Math.min(draft.measures.length, draft.boxes.length - draft.start));
   const total = draft.measures.length;
@@ -2997,10 +3132,14 @@ export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
           {toRoman(draft.movement)}. {title}
         </span>
         <span
-          className={`font-mono tabular-nums ${total && placed === total ? "text-stone-400" : "text-amber-300/90"}`}
-          title="Boxes placed for the movement's bars"
+          className={`font-mono tabular-nums ${total && placed === total && !draft.open ? "text-stone-400" : "text-amber-300/90"}`}
+          title={
+            draft.open
+              ? "Click the movement's last bar and press Last bar to finish the count"
+              : "Boxes placed for the movement's bars"
+          }
         >
-          {total ? `${placed}/${total}` : "no bar list"}
+          {draft.open ? "last bar not marked" : total ? `${placed}/${total}` : "not numbered yet"}
         </span>
 
         <span className="flex-1" />
@@ -3049,7 +3188,13 @@ export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
           <div>
             <p className="text-stone-200">Bars in this movement</p>
             <p className="mt-0.5 text-stone-500">
-              {total ? `${total} bars · ${draft.source ?? "typed in"}` : "Load its MusicXML (.musicxml or .mxl) or type the bar count."}
+              {draft.open
+                ? "Click the movement's last bar and press Last bar to finish the count."
+                : total
+                  ? `${total} bars · ${draft.source ?? "typed in"}`
+                  : draft.boxes.length
+                    ? "Click the first bar on the page and pin it as 1. Or load a MusicXML file, or type the number of bars."
+                    : "Press Find bars, then click the first bar and pin it as 1. Or load a MusicXML file, or type the number of bars."}
             </p>
             <div className="mt-1.5 flex items-center gap-1.5">
               <DockButton onClick={() => fileRef.current?.click()}>Load MusicXML</DockButton>
@@ -3070,9 +3215,9 @@ export function BarMapEditDock({ state }: { state: ScorePdfBarMapState }) {
                 value={countInput}
                 onChange={(e) => setCountInput(e.target.value.replace(/\D/g, ""))}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") s.setBarCount(Number(countInput));
+                  if (e.key === "Enter") commitCount();
                 }}
-                onBlur={() => countInput && s.setBarCount(Number(countInput))}
+                onBlur={commitCount}
                 placeholder="Bars"
                 aria-label="Bar count"
                 className="h-7 w-16 rounded-md border border-stone-700 bg-stone-900 px-1.5 text-stone-200 outline-none focus:border-[#d4af6a]/70"
