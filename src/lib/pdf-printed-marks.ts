@@ -68,7 +68,7 @@ const TH = 20;
 // ------------------------------------------------------------------
 
 /** Area-samples a binary glyph into a small zero-mean, unit-norm bitmap. */
-function normalizeGlyph(at: (x: number, y: number) => number, w: number, h: number): Float32Array {
+export function normalizeGlyph(at: (x: number, y: number) => number, w: number, h: number): Float32Array {
   const out = new Float32Array(TW * TH);
   for (let ty = 0; ty < TH; ty++) {
     for (let tx = 0; tx < TW; tx++) {
@@ -111,6 +111,15 @@ function normalizeGlyph(at: (x: number, y: number) => number, w: number, h: numb
   norm = Math.sqrt(norm) || 1;
   for (let i = 0; i < soft.length; i++) soft[i] /= norm;
   return soft;
+}
+
+/** How alike a glyph and a template are, -1..1. Shapes of a clearly different width don't match. */
+export function glyphSimilarity(data: Float32Array, aspect: number, t: GlyphTemplate): number {
+  const ratio = aspect / t.aspect;
+  if (ratio < 0.5 || ratio > 2) return -1;
+  let dot = 0;
+  for (let i = 0; i < data.length; i++) dot += data[i] * t.data[i];
+  return dot - Math.abs(Math.log(ratio)) * 0.12;
 }
 
 let cachedTemplates: GlyphTemplate[] | null = null;

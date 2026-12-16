@@ -80,7 +80,7 @@ import {
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { rememberPdfFit } from "@/lib/pdf-fit";
 import { partLabel, partNameFromFile, partRank } from "@/lib/score-parts";
-import { ComparePanel, type ComparePart, type CompareView, type Crop, type PlacePoint } from "@/components/ScorePdfCompare";
+import { ComparePanel, type ComparePart, type CompareView, type Crop, type MarkSpot, type PlacePoint } from "@/components/ScorePdfCompare";
 import { PhotosMenu } from "@/components/ScorePdfPhotos";
 import type {
   Json,
@@ -4973,22 +4973,50 @@ export function ScorePdfPreviewModal({
     );
   }
 
+  /** The box a mark takes up on a 1000-wide page */
+  const spotOf = (mark: OverlayMark, place: PlacePoint, height: number): MarkSpot => {
+    const [x, y] = place(mark.x, mark.y);
+    const [x2, y2] = place(mark.x2 ?? mark.x, mark.y2 ?? mark.y);
+    const spot = { x0: Math.min(x, x2), x1: Math.max(x, x2), y0: Math.min(y, y2), y1: Math.max(y, y2) };
+    const sign = signOf(mark) ?? mark.type;
+    // Handwriting that wasn't recognised is most often a bowing too
+    const bow = sign === "down_bow" || sign === "up_bow" || sign === "pencil";
+    if (mark.type === "pencil" || mark.type === "whiteout") return { ...spot, bow };
+    // Signs are drawn around their point, slurs arch away from their ends
+    const bend = mark.type === "slur" ? (mark.curveHeight ?? 0) : 0;
+    const half = 9 * (mark.scale ?? 1) * markScale;
+    return {
+      bow,
+      x0: spot.x0 - half / 1000,
+      x1: spot.x1 + half / 1000,
+      y0: spot.y0 + Math.min(0, bend) - half / height,
+      y1: spot.y1 + Math.max(0, bend) + half / height,
+    };
+  };
+  const marksOnPage = (layerId: number, page: number, place: PlacePoint, height: number): MarkSpot[] =>
+    marksAt(layerPagesById[layerId]?.[page]?.marks ?? [], null, handwritten.has(layerId))
+      .filter(({ mark }) => mark.type !== "whiteout")
+      .map(({ mark }) => spotOf(mark, place, height));
+
   /** A layer's marks inside one cut-out of a page of any part */
-  const drawMarksFor = (layerId: number, page: number, place: PlacePoint, height: number, crop: Crop) => {
+  const drawMarksFor = (
+    layerId: number,
+    page: number,
+    place: PlacePoint,
+    height: number,
+    crop: Crop,
+    own: (spot: MarkSpot) => boolean
+  ) => {
     const bucket = layerPagesById[layerId]?.[page];
     if (!bucket) return null;
     const layer = layers.find((l) => l.id === layerId);
     const fallback = LAYER_COLORS[layer?.layer_type ?? ""] ?? "#b91c1c";
     const ink = inkOfLayer(layerId);
     const marks = marksAt(bucket.marks, null, handwritten.has(layerId)).filter(({ mark }) => {
-      const [x, y] = place(mark.x, mark.y);
-      const [x2, y2] = place(mark.x2 ?? mark.x, mark.y2 ?? mark.y);
-      const far = 0.03;
-      return (
-        Math.max(x, x2) > crop.x0 - far && Math.min(x, x2) < crop.x1 + far &&
-        // Bowings of the line above or below can reach into the cut-out
-        (y + y2) / 2 > crop.y0 && (y + y2) / 2 < crop.y1
-      );
+      const spot = spotOf(mark, place, height);
+      if (spot.x1 < crop.x0 || spot.x0 > crop.x1 || spot.y1 < crop.y0 || spot.y0 > crop.y1) return false;
+      // Covers belong to the print under them, whichever line it is on
+      return mark.type === "whiteout" || own(spot);
     });
     const draw = (cover: boolean) =>
       marks
@@ -7372,6 +7400,7 @@ export function ScorePdfPreviewModal({
           view={compare}
           onView={setCompare}
           playingBar={barMap.isPlaying && barMap.active ? (barMap.measures[barMap.active.index]?.n ?? null) : null}
+          marksOn={marksOnPage}
           drawMarks={drawMarksFor}
           isAdmin={isAdmin}
           onMapOpenPart={() => {

@@ -1192,6 +1192,21 @@ export function analyzeInkBuffer(
     const d1 = Math.max(d0 + 1, Math.round(sp * 0.45));
     return filled(yTop + d0, yTop + d1) && filled(yBot - d1, yBot - d0);
   };
+  // A filled notehead on one side of the line makes it a stem. A slur or a beam lying on a
+  // staff line is thinner, or runs past on both sides
+  const headBeside = (x0: number, x1: number, yTop: number, yBot: number, sp: number) => {
+    const w = Math.max(3, Math.round(sp * 0.7));
+    const h = Math.max(3, Math.round(sp * 0.62));
+    const solid = (xa: number) => {
+      for (let y = Math.max(0, Math.round(yTop - sp * 0.5)); y + h <= Math.min(H, yBot + sp * 0.5); y++) {
+        let ink = 0;
+        for (let yy = y; yy < y + h; yy++) for (let x = xa; x < xa + w; x++) ink += rawInk[yy * W + x] ?? 0;
+        if (ink / (w * h) >= 0.88) return true;
+      }
+      return false;
+    };
+    return solid(x0 - 1 - w) !== solid(x1 + 2);
+  };
   for (let si = 0; si < stavesPx.length; si++) {
     const st = stavesPx[si];
     const sp = st.staffSpace;
@@ -1225,6 +1240,8 @@ export function analyzeInkBuffer(
           const rightSide = Math.min(W - 1, xEndRun + 2);
           let leftSpaceInk = 0;
           let rightSpaceInk = 0;
+          let leftOfEdge = 0;
+          let rightOfEdge = 0;
           const probeYs = [
             Math.round(yTop + sp * 0.5),
             Math.round(yTop + sp * 1.5),
@@ -1235,13 +1252,23 @@ export function analyzeInkBuffer(
             if (py >= 0 && py < H) {
               leftSpaceInk += cleanInk[py * W + leftSide];
               rightSpaceInk += cleanInk[py * W + rightSide];
+              // A line that leans a little on the page is beside its own column on some rows:
+              // look past its edge there, not past the column's
+              const row = py * W;
+              let a = x;
+              let b = xEndRun;
+              while (a > 0 && b - a < maxBarWidth && rawInk[row + a - 1]) a--;
+              while (b < W - 1 && b - a < maxBarWidth && rawInk[row + b + 1]) b++;
+              const leans = b - a + 1 <= Math.min(maxBarWidth, width + 3);
+              leftOfEdge += cleanInk[row + (leans ? Math.max(0, a - 2) : leftSide)];
+              rightOfEdge += cleanInk[row + (leans ? Math.min(W - 1, b + 2) : rightSide)];
             }
           }
           // Clear paper on both sides (one slur or tie crossing allowed per side):
           // a stem has its notehead beside it, a time signature its digits
           if (
-            leftSpaceInk <= 1 &&
-            rightSpaceInk <= 1 &&
+            ((leftSpaceInk <= 1 && rightSpaceInk <= 1) ||
+              (leftOfEdge <= 1 && rightOfEdge <= 1 && !headBeside(x, xEndRun, yTop, yBot, sp))) &&
             reachesOuterLines(x, xEndRun, yTop, yBot, sp) &&
             !isStemThrough(si, x, xEndRun, yTop, yBot, sp)
           ) {
@@ -1250,10 +1277,60 @@ export function analyzeInkBuffer(
             continue;
           }
         }
+        // The thick line of a repeat sign or a final barline, with its thin one beside it
+        let thickEnd = xEndRun;
+        const full = (cx: number) => {
+          let ink = 0;
+          for (let y = yTop; y <= yBot; y++) ink += rawInk[y * W + cx];
+          return ink / spanH >= 0.86;
+        };
+        while (thickEnd + 1 <= xMax && thickEnd - x < sp * 1.2 && full(thickEnd + 1)) thickEnd++;
+        const thick = thickEnd - x + 1;
+        if (thick >= sp * 0.4 && thick <= sp * 1.1 && reachesOuterLines(x, thickEnd, yTop, yBot, sp)) {
+          const thinNear = (from: number, dir: 1 | -1) => {
+            let clear = false;
+            for (let k = 1; k <= Math.round(sp * 0.9); k++) {
+              const on = full(from + dir * k);
+              if (on && clear) return true;
+              if (!on) clear = true;
+            }
+            return false;
+          };
+          if (thinNear(thickEnd, 1) || thinNear(x, -1)) {
+            const last = barXs[barXs.length - 1];
+            if (last === undefined || x - last > sp * 1.5) barXs.push((x + thickEnd) * 0.5);
+            x = thickEnd + Math.max(4, Math.round(sp * 1.1));
+            continue;
+          }
+        }
         x = xEndRun + 1;
         continue;
       }
       x++;
+    }
+
+    // The stem of a worn half note can look like a barline, but it is much thinner than its neighbours
+    const thickness = barXs.map((bx) => {
+      const yTop = st.localTopY(bx);
+      const widths: number[] = [];
+      for (let y = Math.round(yTop + sp * 0.25); y < st.localBottomY(bx); y += 2) {
+        if (cleanInk[y * W + Math.round(bx)] === 0) continue;
+        let a = Math.round(bx);
+        let b = a;
+        while (a > 0 && b - a < sp && rawInk[y * W + a - 1]) a--;
+        while (b < W - 1 && b - a < sp && rawInk[y * W + b + 1]) b++;
+        widths.push(b - a + 1);
+      }
+      widths.sort((a, b) => a - b);
+      return widths[widths.length >> 1] ?? 0;
+    });
+    // Wider than any barline: a stem measured along its beams
+    const lines = thickness.filter((t) => t > 0 && t <= maxBarWidth).sort((a, b) => a - b);
+    const usual = lines[lines.length >> 1] ?? 0;
+    if (usual >= 3 && lines.length >= 4) {
+      for (let i = barXs.length - 1; i >= 0; i--) {
+        if (thickness[i] > 0 && thickness[i] <= usual * 0.5) barXs.splice(i, 1);
+      }
     }
 
     barlinesPxByStaff.push(barXs);

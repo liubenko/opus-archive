@@ -46,6 +46,11 @@ export interface Crop {
   y1: number;
 }
 
+/** A mark on the page: its box (0..1) and whether it is a bowing */
+export interface MarkSpot extends Crop {
+  bow: boolean;
+}
+
 export type PlacePoint = (x: number, y: number) => [number, number];
 
 /** One PDF that can be cut up: which of its pages is a listed page, and how they line up */
@@ -120,22 +125,52 @@ interface Cell {
   box: BarBox;
   /** Counted in a rest of several bars, which has no music to show */
   rest: boolean;
-  /** Room above and below the box before the next line of music. Bowings sit above their staff, so more of it there. */
-  above: number;
-  below: number;
+  /** Top and bottom line of its staff */
+  top: number;
+  bottom: number;
+  /** Bottom line of the staff above and top line of the staff below, when there is one */
+  over: number | null;
+  under: number | null;
 }
 
-function cellOf(map: ScoreBarMapRow, all: BarBox[], i: number): Cell | null {
+/** `space` is the height of a staff space, as a share of the page */
+function cellOf(map: ScoreBarMapRow, all: BarBox[], i: number, space: number): Cell | null {
   const box = map.bars[i];
   if (!box) return null;
-  let above = box.y0;
-  let below = 1 - box.y1;
+  const middle = (b: BarBox) => (b.y0 + b.y1) / 2;
+  const mid = middle(box);
+  let over: number | null = null;
+  let under: number | null = null;
   for (const b of all) {
-    if (b.p !== box.p) continue;
-    if (b.y1 <= box.y0 + 0.002) above = Math.min(above, (box.y0 - b.y1) * 0.75);
-    if (b.y0 >= box.y1 - 0.002) below = Math.min(below, (b.y0 - box.y1) * 0.25);
+    if (b.p !== box.p || Math.abs(middle(b) - mid) < space * 4) continue;
+    if (middle(b) < mid) over = Math.max(over ?? 0, middle(b) + space * 2);
+    else under = Math.min(under ?? 1, middle(b) - space * 2);
   }
-  return { box, rest: restGroup(map.bars, i) !== null, above: Math.max(0, above), below: Math.max(0, below) };
+  return { box, rest: restGroup(map.bars, i) !== null, top: mid - space * 2, bottom: mid + space * 2, over, under };
+}
+
+/**
+ * Whose mark it is, when it sits between two lines of music. Bowings are written above their staff, so
+ * only one right under the upper staff belongs to that one.
+ */
+function ownsMark(c: Cell, spot: MarkSpot): boolean {
+  const y = (spot.y0 + spot.y1) / 2;
+  const share = spot.bow ? 0.2 : 0.4;
+  return (c.over === null || y >= c.over + (c.top - c.over) * share) && (c.under === null || y < c.bottom + (c.under - c.bottom) * share);
+}
+
+/** Staff spaces to show above and below the staff: the paper up to the next line, and every mark in full */
+function roomFor(c: Cell, spots: MarkSpot[], space: number): { above: number; below: number } {
+  const gapOver = c.over === null ? 6 : (c.top - c.over) / space;
+  const gapUnder = c.under === null ? 6 : (c.under - c.bottom) / space;
+  let above = Math.max(2.5, Math.min(5, gapOver * 0.85));
+  let below = Math.max(2.5, Math.min(4, gapUnder * 0.6));
+  for (const m of spots) {
+    if (m.x1 < c.box.x0 || m.x0 > c.box.x1 || !ownsMark(c, m)) continue;
+    above = Math.max(above, (c.top - m.y0) / space + 0.6);
+    below = Math.max(below, (m.y1 - c.bottom) / space + 0.6);
+  }
+  return { above: Math.min(11, above), below: Math.min(9, below) };
 }
 
 export function ComparePanel({
@@ -149,6 +184,7 @@ export function ComparePanel({
   view,
   onView,
   playingBar,
+  marksOn,
   drawMarks,
   isAdmin,
   onMapOpenPart,
@@ -169,8 +205,10 @@ export function ComparePanel({
   onView: (view: CompareView) => void;
   /** Measure number that is sounding */
   playingBar: string | null;
-  /** The marks of a part's layer on one listed page, in a 1000-wide page */
-  drawMarks: (layerId: number, page: number, place: PlacePoint, height: number, crop: Crop) => React.ReactNode;
+  /** Where the marks of a part's layer are on one listed page, in a 1000-wide page */
+  marksOn: (layerId: number, page: number, place: PlacePoint, height: number) => MarkSpot[];
+  /** The ones that belong in a cut-out */
+  drawMarks: (layerId: number, page: number, place: PlacePoint, height: number, crop: Crop, own: (spot: MarkSpot) => boolean) => React.ReactNode;
   isAdmin: boolean;
   onMapOpenPart: () => void;
   onOpenPart: (fileId: number) => void;
@@ -348,12 +386,13 @@ export function ComparePanel({
     const map = mapsOf(part.fileId)[movement];
     if (!map?.bars.length) return { part, cells: null, space: 0 };
     const all = Object.values(mapsOf(part.fileId)).flatMap((m) => m.bars);
+    // Height of a staff space, as a share of the page
+    const space = median(map.bars.map((b) => b.y1 - b.y0)) / BOX_SPACES;
     const cells = bars.map((n) => {
       const i = map.measures.findIndex((m) => m.n === n);
-      return i < 0 ? null : cellOf(map, all, i);
+      return i < 0 ? null : cellOf(map, all, i, space);
     });
-    // Height of a staff space, as a share of the page
-    return { part, cells, space: median(map.bars.map((b) => b.y1 - b.y0)) / BOX_SPACES };
+    return { part, cells, space };
   });
 
   const wanted = rows.flatMap(({ part, cells }) => {
@@ -506,13 +545,23 @@ export function ComparePanel({
             <ul className="space-y-2">
               {laid.map(({ part, cells, space, src }) => {
                 const isOpen = part.fileId === openFileId;
-                const above = cells ? Math.min(space * 5, ...cells.flatMap((c) => (c && !c.rest ? [c.above] : []))) : 0;
-                const below = cells ? Math.min(space * 2, ...cells.flatMap((c) => (c && !c.rest ? [c.below] : []))) : 0;
+                const placeOn = (p: number): PlacePoint => {
+                  const fit = src && src !== "missing" ? src.fitOf(p) : undefined;
+                  return (x, y) => (fit ? [x * fit.scaleX + fit.offsetX, y * fit.scaleY + fit.offsetY] : [x, y]);
+                };
+                // The bars of a row share one height: what the fullest of them needs
+                const rooms = (cells ?? []).flatMap((c) =>
+                  c && !c.rest && c.img
+                    ? [roomFor(c, part.layerId === null ? [] : marksOn(part.layerId, c.box.p, placeOn(c.page), 1000 * c.img.aspect), space)]
+                    : []
+                );
+                const above = Math.max(2.5, ...rooms.map((r) => r.above)) * space;
+                const below = Math.max(2.5, ...rooms.map((r) => r.below)) * space;
                 // Nothing but rests needs no room
                 const silent = Boolean(cells?.every((c) => !c || c.rest));
                 const page = cells?.find((c) => c && !c.rest)?.box.p;
                 const photo = page === undefined ? undefined : part.photographed[page];
-                const tall = silent ? 28 : ((BOX_SPACES * space + above + below) / Math.max(0.0001, space)) * SPACE * zoom;
+                const tall = silent ? 28 : ((4 * space + above + below) / Math.max(0.0001, space)) * SPACE * zoom;
                 return (
                   <li key={part.fileId} className={wide ? "flex items-center" : ""}>
                     <div className={wide ? "w-28 shrink-0 pr-2" : "flex items-baseline gap-2 pb-1"}>
@@ -581,14 +630,13 @@ export function ComparePanel({
                                 {!c ? "No such bar" : <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-label="Loading" />}
                               </div>
                             );
-                          const fit = src.fitOf(c.page);
-                          const place: PlacePoint = (x, y) =>
-                            fit ? [x * fit.scaleX + fit.offsetX, y * fit.scaleY + fit.offsetY] : [x, y];
+                          const place = placeOn(c.page);
                           const H = 1000 * c.img.aspect;
                           // Every bar gets the same height around its staff, however its box was drawn
-                          const mid = (c.box.y0 + c.box.y1) / 2;
-                          const half = (BOX_SPACES * space) / 2;
-                          const crop: Crop = { x0: c.box.x0, x1: c.box.x1, y0: mid - half - above, y1: mid + half + below };
+                          const crop: Crop = { x0: c.box.x0, x1: c.box.x1, y0: c.top - above, y1: c.bottom + below };
+                          // Print of the next lines of music steps back, so it isn't read as this bar's
+                          const upTo = c.over === null ? crop.y0 : c.over + (c.top - c.over) * 0.15;
+                          const downFrom = c.under === null ? crop.y1 : c.bottom + (c.under - c.bottom) * 0.65;
                           return (
                             <div key={bars[i]} style={style} className="shrink-0">
                               <svg
@@ -600,7 +648,13 @@ export function ComparePanel({
                                 preserveAspectRatio="xMinYMid meet"
                               >
                                 <image href={c.img.url} x={0} y={0} width={1000} height={H} preserveAspectRatio="none" />
-                                {part.layerId !== null && drawMarks(part.layerId, c.box.p, place, H, crop)}
+                                {[
+                                  [crop.y0, upTo],
+                                  [downFrom, crop.y1],
+                                ].map(([a, b], k) =>
+                                  b > a ? <rect key={k} x={crop.x0 * 1000} y={a * H} width={(crop.x1 - crop.x0) * 1000} height={(b - a) * H} fill="#fff" fillOpacity={0.75} /> : null
+                                )}
+                                {part.layerId !== null && drawMarks(part.layerId, c.box.p, place, H, crop, (spot) => ownsMark(c, spot))}
                               </svg>
                             </div>
                           );
