@@ -40,8 +40,9 @@ export function markCategoryOf(type: OverlayMarkType): MarkCategory | null {
     case "cut_box":
       return "cuts";
     case "whiteout":
+    case "pencil":
     case "comment":
-      return null; // never recoloured: masking tape stays paper-white, notes keep their pill
+      return null; // never recoloured: masking tape stays paper-white, lifted pencil keeps its ink, notes keep their pill
     default:
       return "text";
   }
