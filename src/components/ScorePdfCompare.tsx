@@ -1,20 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Loader2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { toRoman } from "@/components/ScorePdfBarMap";
 import { shortDate } from "@/components/ScorePdfLayerTools";
 import { VButton, VFOCUS, VIcon, VSegmented, WELL } from "@/components/ScoreViewerUi";
 import type { PageFit } from "@/components/ScorePdfPencil";
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
-import { readPdfFit } from "@/lib/pdf-fit";
+import { notationInEdition, readPdfFit } from "@/lib/pdf-fit";
+import { analyzePdfPageNotation, type PageNotationMap } from "@/lib/pdf-note-snap";
 import { restGroup, type BarBox, type BarMeasure, type ScoreBarMapRow } from "@/lib/score-bar-map";
 import { supabase } from "@/lib/supabase";
 
 /**
  * The same bars of every part under each other, cut out of their own PDF pages with the bowings on
  * them. Bars are found by their number, so each part needs a bar map for the movement. The PDFs come
- * from this browser; nothing is uploaded.
+ * from this browser; nothing is uploaded. While annotating, every row takes the same tools as the page:
+ * the viewer owns the tools and the marks, a row only says where on which page the pen is (`CompareDesk`).
  */
 
 interface PdfDocLike {
@@ -26,6 +28,9 @@ interface PdfPageLike {
   render: (opts: never) => { promise: Promise<void> };
 }
 
+/** A stored layer, one that is made when it is saved (negative), or the scratch layer */
+export type LayerKey = number | "scratch";
+
 export interface ComparePart {
   fileId: number;
   label: string;
@@ -33,8 +38,9 @@ export interface ComparePart {
   fileName: string | null;
   sha256: string | null;
   pageCount: number | null;
-  /** The layer drawn on it, and when each listed page was last photographed */
-  layerId: number | null;
+  /** The layers drawn on it, the one that is written on, and when each listed page was last photographed */
+  layerKeys: LayerKey[];
+  editKey: LayerKey;
   photographed: Record<number, string>;
   /** Listed even before its bars are mapped */
   wanted: boolean;
@@ -51,9 +57,44 @@ export interface Crop {
 /** A mark on the page: its box (0..1) and whether it is a bowing */
 export interface MarkSpot extends Crop {
   bow: boolean;
+  /** Middle of the line it was written on, when that is known */
+  home?: number;
 }
 
 export type PlacePoint = (x: number, y: number) => [number, number];
+
+/** One line of music in a row, as a place to write on. Positions are the edition's (0..1), like the marks */
+export interface CompareDesk {
+  fileId: number;
+  /** Listed page */
+  page: number;
+  /** Middle of the line on this copy of the page */
+  mid: number;
+  notation: PageNotationMap | null;
+  canvas: HTMLCanvasElement | null;
+  /** Page width / height, and its height when it is 1000 wide */
+  aspect: number;
+  height: number;
+  place: PlacePoint;
+  /** The spot under the pen. Stays on this line, also between two bars and past its end */
+  at: (clientX: number, clientY: number) => [number, number];
+  toScreen: (x: number, y: number) => [number, number] | null;
+}
+
+/** The tool in hand */
+export interface ComparePen {
+  cursor: string;
+  /** Set while it is on the paper */
+  down: { readonly current: unknown };
+  onDown: (e: React.PointerEvent<SVGSVGElement>, desk: CompareDesk) => void;
+  onMove: (e: React.PointerEvent<SVGSVGElement>, desk: CompareDesk) => void;
+  onUp: () => void;
+  onCancel: () => void;
+  onLeave: () => void;
+  drafts: (desk: CompareDesk, place: PlacePoint, height: number) => React.ReactNode;
+  /** `spot` gives percentages of the picture, null outside it */
+  floats: (desk: CompareDesk, spot: (x: number, y: number) => { left: number; top: number } | null) => React.ReactNode;
+}
 
 /** One PDF that can be cut up: which of its pages is a listed page, and how they line up */
 interface Source {
@@ -153,6 +194,7 @@ function cellOf(map: ScoreBarMapRow, all: BarBox[], i: number, space: number): C
  * only one right under the upper staff belongs to that one.
  */
 function ownsMark(c: Cell, spot: MarkSpot): boolean {
+  if (spot.home !== undefined) return Math.abs(spot.home - (c.top + c.bottom) / 2) < c.bottom - c.top;
   const y = (spot.y0 + spot.y1) / 2;
   const share = spot.bow ? 0.2 : 0.4;
   return (c.over === null || y >= c.over + (c.top - c.over) * share) && (c.under === null || y < c.bottom + (c.under - c.bottom) * share);
@@ -172,6 +214,25 @@ function roomFor(c: Cell, spots: MarkSpot[], space: number): { above: number; be
   return { above: Math.min(11, above), below: Math.min(9, below) };
 }
 
+/** A page picture as note finding wants it, then small: only good for telling ink from paper */
+async function readNotation(img: PageImage): Promise<{ map: PageNotationMap; canvas: HTMLCanvasElement }> {
+  const el = new Image();
+  el.src = img.url;
+  await el.decode();
+  const draw = (width: number) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = Math.round(width * img.aspect);
+    canvas.getContext("2d", { willReadFrequently: true })?.drawImage(el, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  };
+  const large = draw(1800);
+  const map = analyzePdfPageNotation(large);
+  large.width = 0;
+  // Its notes must not be taken for those the viewer found on the same page
+  return { map: { ...map, notes: map.notes.map((n) => ({ ...n, id: `row:${n.id}` })) }, canvas: draw(1000) };
+}
+
 export function ComparePanel({
   workId,
   parts: files,
@@ -183,6 +244,8 @@ export function ComparePanel({
   view,
   onView,
   playingBar,
+  follow,
+  pen,
   marksOn,
   drawMarks,
   isAdmin,
@@ -204,10 +267,22 @@ export function ComparePanel({
   onView: (view: CompareView) => void;
   /** Measure number that is sounding */
   playingBar: string | null;
-  /** Where the marks of a part's layer are on one listed page, in a 1000-wide page */
-  marksOn: (layerId: number, page: number, place: PlacePoint, height: number) => MarkSpot[];
+  /** Keep the sounding bar in view */
+  follow: boolean;
+  /** Set while annotating */
+  pen: ComparePen | null;
+  /** Where the marks of a part's layers are on one listed page, in a 1000-wide page */
+  marksOn: (layers: LayerKey[], page: number, place: PlacePoint, height: number) => MarkSpot[];
   /** The ones that belong in a cut-out */
-  drawMarks: (layerId: number, page: number, place: PlacePoint, height: number, crop: Crop, own: (spot: MarkSpot) => boolean) => React.ReactNode;
+  drawMarks: (
+    layers: LayerKey[],
+    page: number,
+    place: PlacePoint,
+    height: number,
+    crop: Crop,
+    own: (spot: MarkSpot) => boolean,
+    desk: CompareDesk | null
+  ) => React.ReactNode;
   isAdmin: boolean;
   onMapOpenPart: () => void;
   onOpenPart: (fileId: number) => void;
@@ -221,6 +296,8 @@ export function ComparePanel({
   const [problem, setProblem] = useState<string | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const [width, setWidth] = useState(0);
+  /** Bars left out so that the others are larger */
+  const [fewer, setFewer] = useState(0);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const alive = useRef(true);
   const asked = useRef(new Set<string>());
@@ -299,7 +376,8 @@ export function ComparePanel({
 
   const wide = width >= 640;
   const room = Math.max(0, width - (wide ? 136 : 24));
-  const count = Math.max(1, Math.min(8, Math.floor(room / 145)));
+  const fitting = Math.max(1, Math.min(8, Math.floor(room / 145)));
+  const count = Math.max(1, Math.min(fitting, fitting - fewer));
   const found = lead.findIndex((m) => m.n === view.at);
   const first = Math.max(0, Math.min(found < 0 ? 0 : found, Math.max(0, lead.length - 1)));
   const bars = lead.slice(first, first + count).map((m) => m.n);
@@ -313,11 +391,11 @@ export function ComparePanel({
   }, [lead, count, movement]);
   // Keep up with the music
   useEffect(() => {
-    if (playingBar === null || bars.includes(playingBar)) return;
+    if (!follow || playingBar === null || bars.includes(playingBar)) return;
     const i = lead.findIndex((m) => m.n === playingBar);
     if (i >= 0) go(i);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playingBar]);
+  }, [playingBar, follow]);
 
   // ---- The PDFs ----
   const shownParts = useMemo(() => parts.filter((p) => mapsOf(p.fileId)[movement]?.bars.length), [parts, mapsOf, movement]);
@@ -419,6 +497,33 @@ export function ComparePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantedKey]);
 
+  // ---- Notes for the tools to hold on to, looked for once somebody writes ----
+  const [notations, setNotations] = useState<Record<string, { map: PageNotationMap | null; canvas: HTMLCanvasElement | null }>>({});
+  const unread = pen ? wanted.map((w) => `${w.part.fileId}:${w.page}`).find((k) => images[k] && !notations[k]) : undefined;
+  const penDown = pen?.down;
+  useEffect(() => {
+    if (!unread) return;
+    let off = false;
+    let timer = 0;
+    const read = async () => {
+      // It takes a moment of full attention: never in the middle of a stroke
+      if (penDown?.current) {
+        timer = window.setTimeout(() => void read(), 250);
+        return;
+      }
+      const found = await readNotation(images[unread]).catch(() => ({ map: null, canvas: null }));
+      if (!off) setNotations((prev) => ({ ...prev, [unread]: found }));
+    };
+    timer = window.setTimeout(() => void read(), 120);
+    return () => {
+      off = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread]);
+  /** The room each row had when the pen went down: rows don't grow under it */
+  const heldRooms = useRef<Record<number, { above: number; below: number }>>({});
+
   /** Page width on screen, so that every part's staff comes out equally tall */
   const pageWidth = (aspect: number, space: number) => SPACE / Math.max(0.001, space * aspect);
   const laid = rows.map(({ part, cells, space }) => {
@@ -439,7 +544,7 @@ export function ComparePanel({
   });
   const columns = bars.map((_, i) => Math.max(40, ...laid.map((r) => r.cells?.[i]?.w ?? 0)));
   const total = columns.reduce((a, b) => a + b, 0);
-  const zoom = Math.max(0.7, Math.min(1.5, room / Math.max(1, total)));
+  const zoom = Math.max(0.7, Math.min(fewer > 0 && fitting > 1 ? 2.4 : 1.5, room / Math.max(1, total)));
 
   const waiting = maps === null;
   const label = `${bars[0] ?? ""}${bars.length > 1 ? `–${bars[bars.length - 1]}` : ""}`;
@@ -449,7 +554,7 @@ export function ComparePanel({
       aria-label="Compare parts"
       className="opus-viewer-dock mb-3 flex max-h-[58%] shrink-0 flex-col overflow-hidden rounded-3xl bg-[#1c1915] text-[13px] text-stone-300 max-sm:mx-2 max-sm:mb-2 sm:mr-3"
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-2 pt-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-2 pt-2.5 max-sm:gap-x-1.5">
         <h2 className="font-serif text-lg text-[#f3efe6]">Compare parts</h2>
         {mapped.length > 1 && (
           <VSegmented
@@ -477,7 +582,7 @@ export function ComparePanel({
               }}
             >
               <label className="inline-flex items-center gap-1.5 text-xs text-stone-400">
-                Bars
+                <span className="max-sm:sr-only">Bars</span>
                 <input
                   value={typed ?? label}
                   inputMode="numeric"
@@ -502,8 +607,20 @@ export function ComparePanel({
             </VIcon>
           </div>
         )}
-        {openFileId !== null && Boolean(openMaps[movement]) && (
-          <span className="hidden text-xs text-stone-400 md:inline">Click a bar on the page to see it here</span>
+        {lead.length > 0 && fitting > 1 && (
+          <div className="flex items-center max-sm:hidden">
+            <VIcon label="Smaller, more bars" disabled={count >= fitting} onClick={() => setFewer(fitting - count - 1)}>
+              <ZoomOut className="h-4 w-4" aria-hidden />
+            </VIcon>
+            <VIcon label="Larger, fewer bars" disabled={count <= 1} onClick={() => setFewer(fitting - count + 1)}>
+              <ZoomIn className="h-4 w-4" aria-hidden />
+            </VIcon>
+          </div>
+        )}
+        {(pen ? shownParts.length > 0 : openFileId !== null && Boolean(openMaps[movement])) && (
+          <span className="hidden text-xs text-stone-400 md:inline">
+            {pen ? "Write on any of the parts" : "Click a bar on the page to see it here"}
+          </span>
         )}
         <VIcon label="Close comparison" onClick={onClose} className="ml-auto">
           <X className="h-4 w-4" aria-hidden />
@@ -543,15 +660,73 @@ export function ComparePanel({
                 // The bars of a row share one height: what the fullest of them needs
                 const rooms = (cells ?? []).flatMap((c) =>
                   c && !c.rest && c.img
-                    ? [roomFor(c, part.layerId === null ? [] : marksOn(part.layerId, c.box.p, placeOn(c.page), 1000 * c.img.aspect), space)]
+                    ? [roomFor(c, marksOn(part.layerKeys, c.box.p, placeOn(c.page), 1000 * c.img.aspect), space)]
                     : []
                 );
-                const above = Math.max(2.5, ...rooms.map((r) => r.above)) * space;
-                const below = Math.max(2.5, ...rooms.map((r) => r.below)) * space;
+                const held = pen?.down.current ? heldRooms.current[part.fileId] : undefined;
+                const room = held ?? {
+                  // Paper to write on
+                  above: Math.max(pen ? 6 : 2.5, ...rooms.map((r) => r.above)),
+                  below: Math.max(pen ? 4 : 2.5, ...rooms.map((r) => r.below)),
+                };
+                heldRooms.current[part.fileId] = room;
+                const above = room.above * space;
+                const below = room.below * space;
                 // Nothing but rests needs no room
                 const silent = Boolean(cells?.every((c) => !c || c.rest));
                 const page = cells?.find((c) => c && !c.rest)?.box.p;
                 const photo = page === undefined ? undefined : part.photographed[page];
+                /** The line a bar is on: its neighbours on the same one */
+                const lineOf = (c: Cell & { page: number }) => {
+                  const k = (cells ?? []).findIndex(
+                    (x) => x && !x.rest && x.page === c.page && Math.abs(x.top - c.top) < c.bottom - c.top
+                  );
+                  return `${part.fileId}:${c.page}:${bars[k]}`;
+                };
+                const deskOf = (c: Cell & { page: number }, aspect: number): CompareDesk => {
+                  const fit = src && src !== "missing" ? src.fitOf(c.page) : undefined;
+                  const place = placeOn(c.page);
+                  const H = 1000 * aspect;
+                  const found = notations[`${part.fileId}:${c.page}`];
+                  const line = lineOf(c);
+                  // Read off the screen each time, so it holds while the panel scrolls or a row changes
+                  const pieces = () =>
+                    [...(bodyRef.current?.querySelectorAll<SVGSVGElement>("svg[data-line]") ?? [])]
+                      .filter((el) => el.dataset.line === line)
+                      .map((el) => ({ box: el.getBoundingClientRect(), view: el.viewBox.baseVal }));
+                  const round = (v: number) => Number(Math.max(0, Math.min(1, v)).toFixed(4));
+                  return {
+                    fileId: part.fileId,
+                    page: c.box.p,
+                    mid: (c.top + c.bottom) / 2,
+                    notation: notationInEdition(found?.map ?? null, fit),
+                    canvas: found?.canvas ?? null,
+                    aspect: 1 / aspect,
+                    height: H,
+                    place,
+                    at: (clientX, clientY) => {
+                      const off = (r: DOMRect) => Math.max(r.left - clientX, clientX - r.right, 0);
+                      const piece = pieces().sort((a, b) => off(a.box) - off(b.box))[0];
+                      if (!piece) return [0, 0];
+                      const share = (v: number, from: number, size: number) => Math.max(0, Math.min(1, (v - from) / Math.max(1, size)));
+                      const x = (piece.view.x + share(clientX, piece.box.left, piece.box.width) * piece.view.width) / 1000;
+                      const y = (piece.view.y + share(clientY, piece.box.top, piece.box.height) * piece.view.height) / H;
+                      return fit
+                        ? [round((x - fit.offsetX) / fit.scaleX), round((y - fit.offsetY) / fit.scaleY)]
+                        : [round(x), round(y)];
+                    },
+                    toScreen: (nx, ny) => {
+                      const [px, py] = place(nx, ny);
+                      const away = (v: SVGRect) => Math.max(v.x - px * 1000, px * 1000 - v.x - v.width, 0);
+                      const piece = pieces().sort((a, b) => away(a.view) - away(b.view))[0];
+                      if (!piece) return null;
+                      return [
+                        piece.box.left + ((px * 1000 - piece.view.x) / piece.view.width) * piece.box.width,
+                        piece.box.top + ((py * H - piece.view.y) / piece.view.height) * piece.box.height,
+                      ];
+                    },
+                  };
+                };
                 const tall = silent ? 28 : ((4 * space + above + below) / Math.max(0.0001, space)) * SPACE * zoom;
                 return (
                   <li key={part.fileId} className={wide ? "flex items-center" : ""}>
@@ -569,7 +744,7 @@ export function ComparePanel({
                         </button>
                       )}
                       <div className="text-xs text-stone-400">
-                        {page === undefined ? "" : photo ? shortDate(photo) : `Page ${page} has no photo`}
+                        {page === undefined ? "" : photo ? shortDate(photo) : Object.keys(part.photographed).length ? `Page ${page} has no photo` : ""}
                       </div>
                     </div>
 
@@ -628,25 +803,47 @@ export function ComparePanel({
                           // Print of the next lines of music steps back, so it isn't read as this bar's
                           const upTo = c.over === null ? crop.y0 : c.over + (c.top - c.over) * 0.15;
                           const downFrom = c.under === null ? crop.y1 : c.bottom + (c.under - c.bottom) * 0.65;
+                          const desk = pen ? deskOf(c, c.img.aspect) : null;
                           return (
                             <div key={bars[i]} style={style} className="shrink-0">
-                              <svg
-                                role="img"
-                                aria-label={`${part.label}, bar ${bars[i]}`}
-                                viewBox={`${crop.x0 * 1000} ${crop.y0 * H} ${(crop.x1 - crop.x0) * 1000} ${(crop.y1 - crop.y0) * H}`}
-                                width={c.w * zoom}
-                                height={tall}
-                                preserveAspectRatio="xMinYMid meet"
-                              >
-                                <image href={c.img.url} x={0} y={0} width={1000} height={H} preserveAspectRatio="none" />
-                                {[
-                                  [crop.y0, upTo],
-                                  [downFrom, crop.y1],
-                                ].map(([a, b], k) =>
-                                  b > a ? <rect key={k} x={crop.x0 * 1000} y={a * H} width={(crop.x1 - crop.x0) * 1000} height={(b - a) * H} fill="#fff" fillOpacity={0.75} /> : null
-                                )}
-                                {part.layerId !== null && drawMarks(part.layerId, c.box.p, place, H, crop, (spot) => ownsMark(c, spot))}
-                              </svg>
+                              <div className="relative" style={{ width: c.w * zoom, height: tall }}>
+                                <svg
+                                  role="img"
+                                  aria-label={`${part.label}, bar ${bars[i]}`}
+                                  viewBox={`${crop.x0 * 1000} ${crop.y0 * H} ${(crop.x1 - crop.x0) * 1000} ${(crop.y1 - crop.y0) * H}`}
+                                  width={c.w * zoom}
+                                  height={tall}
+                                  preserveAspectRatio="xMinYMid meet"
+                                  data-line={lineOf(c)}
+                                  className={`block select-none ${pen ? "touch-none" : ""}`}
+                                  style={{ cursor: pen?.cursor }}
+                                  onPointerDown={pen && desk ? (e) => pen.onDown(e, desk) : undefined}
+                                  onPointerMove={pen && desk ? (e) => pen.onMove(e, desk) : undefined}
+                                  onPointerUp={pen?.onUp}
+                                  onPointerCancel={pen?.onCancel}
+                                  onPointerLeave={pen?.onLeave}
+                                >
+                                  <g className="pointer-events-none">
+                                    <image href={c.img.url} x={0} y={0} width={1000} height={H} preserveAspectRatio="none" />
+                                    {[
+                                      [crop.y0, upTo],
+                                      [downFrom, crop.y1],
+                                    ].map(([a, b], k) =>
+                                      b > a ? <rect key={k} x={crop.x0 * 1000} y={a * H} width={(crop.x1 - crop.x0) * 1000} height={(b - a) * H} fill="#fff" fillOpacity={0.75} /> : null
+                                    )}
+                                  </g>
+                                  {drawMarks(part.layerKeys, c.box.p, place, H, crop, (spot) => ownsMark(c, spot), desk)}
+                                  {pen && desk && pen.drafts(desk, place, H)}
+                                </svg>
+                                {pen &&
+                                  desk &&
+                                  pen.floats(desk, (nx, ny) => {
+                                    const [px, py] = place(nx, ny);
+                                    const left = ((px - crop.x0) / (crop.x1 - crop.x0)) * 100;
+                                    const top = ((py - crop.y0) / (crop.y1 - crop.y0)) * 100;
+                                    return left >= 0 && left <= 100 && top >= 0 && top <= 100 ? { left, top } : null;
+                                  })}
+                              </div>
                             </div>
                           );
                         })}

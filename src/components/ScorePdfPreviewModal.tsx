@@ -82,9 +82,19 @@ import {
   useScorePdfBarMap,
 } from "@/components/ScorePdfBarMap";
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
-import { rememberPdfFit } from "@/lib/pdf-fit";
+import { notationInEdition, rememberPdfFit } from "@/lib/pdf-fit";
 import { partLabel, partNameFromFile, partRank, partTitle } from "@/lib/score-parts";
-import { ComparePanel, type ComparePart, type CompareView, type Crop, type MarkSpot, type PlacePoint } from "@/components/ScorePdfCompare";
+import {
+  ComparePanel,
+  type CompareDesk,
+  type ComparePart,
+  type ComparePen,
+  type CompareView,
+  type Crop,
+  type LayerKey,
+  type MarkSpot,
+  type PlacePoint,
+} from "@/components/ScorePdfCompare";
 import { PhotosPanel } from "@/components/ScorePdfPhotos";
 import type {
   Json,
@@ -404,6 +414,51 @@ interface PageDataBucket {
   page_revision: number;
 }
 
+/** Where the pen is: the open page, or the same line of another part in Compare */
+interface Surface extends Omit<CompareDesk, "fileId" | "mid" | "toScreen"> {
+  /** null = the open page */
+  fileId: number | null;
+  /** Middle of the line it is on, where only one line is shown */
+  mid?: number;
+  layerKey: LayerKey;
+}
+
+/** A layer that is made when its first marks are saved */
+function blankLayer(file: ScoreFile, userId: string | null): PreviewLayerItem {
+  const now = new Date(0).toISOString();
+  return {
+    id: -file.id,
+    score_file_id: file.id,
+    work_id: file.work_id,
+    owner_user_id: userId,
+    author_name: "You",
+    author_role: null,
+    title: `My markings, ${partLabel(file)}`,
+    description: null,
+    layer_type: "mixed",
+    instrument: file.part_name,
+    tradition_tag: null,
+    visibility: "private",
+    ensemble_id: null,
+    share_code: null,
+    parent_layer_id: null,
+    version: 1,
+    page_count_annotated: 0,
+    mark_count: 0,
+    upvotes: 0,
+    fork_count: 0,
+    is_locked: false,
+    coordinate_space: "cropbox_norm",
+    color: null,
+    created_at: now,
+    updated_at: now,
+    score_files: file,
+  };
+}
+
+const hasContent = (pages?: Record<number, PageDataBucket>) =>
+  Object.values(pages ?? {}).some((b) => b.marks.length > 0 || b.strokes.length > 0);
+
 interface HistoryEntry {
   layerKey: number | "scratch";
   page: number;
@@ -443,6 +498,20 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/** A spot on this copy of a page, as the edition counts it */
+function unplace(fit: PageAlignmentMapping["transform"], x: number, y: number): [number, number] {
+  const r = (v: number) => Number(v.toFixed(4));
+  return fit ? [r((x - fit.offsetX) / fit.scaleX), r((y - fit.offsetY) / fit.scaleY)] : [r(x), r(y)];
+}
+
+/** Moves a spot up or down until it is clear of print */
+function clearOfInk(on: Surface, x: number, y: number, way: "up" | "down", step: number): number {
+  const [px, py] = on.place(x, y);
+  const tall = on.place(0, 1)[1] - on.place(0, 0)[1];
+  const clear = avoidCanvasInk(on.canvas, px, py, way, step * tall, 2);
+  return clear === py ? y : y + (clear - py) / tall;
+}
+
 export function ScorePdfPreviewModal({
   isOpen,
   onClose,
@@ -451,7 +520,7 @@ export function ScorePdfPreviewModal({
   workKeySignature,
   initialFile,
   targetPartContext,
-  layers,
+  layers: savedLayers,
   scoreFiles,
   userId,
   accessToken,
@@ -513,6 +582,32 @@ export function ScorePdfPreviewModal({
     Record<number, Record<number, PageDataBucket>>
   >({});
   const [loadingLayers, setLoadingLayers] = useState(false);
+  const layerPagesRef = useRef(layerPagesById);
+  layerPagesRef.current = layerPagesById;
+
+  /** Layers made here a moment ago; the list from the server follows */
+  const [madeLayers, setMadeLayers] = useState<PreviewLayerItem[]>([]);
+  const isMine = useCallback(
+    (l: ScoreLayer) => l.id < 0 || Boolean(userId && l.owner_user_id === userId),
+    [userId]
+  );
+  const knownFiles = useMemo(() => {
+    const open = matchStatus?.matched ? matchStatus.scoreFile : undefined;
+    return open && !scoreFiles.some((f) => f.id === open.id) ? [...scoreFiles, open] : scoreFiles;
+  }, [scoreFiles, matchStatus]);
+  const storedLayers = useMemo(
+    () => [...savedLayers, ...madeLayers.filter((m) => !savedLayers.some((l) => l.id === m.id))],
+    [savedLayers, madeLayers]
+  );
+  // A part nobody here has a layer on gets an empty one to write on. It is stored with its first marks
+  const blankFor = knownFiles
+    .filter((f) => hasContent(layerPagesById[-f.id]) || !storedLayers.some((l) => l.score_file_id === f.id && isMine(l)))
+    .map((f) => f.id)
+    .join(",");
+  const layers = useMemo(() => {
+    const ids = new Set(blankFor ? blankFor.split(",").map(Number) : []);
+    return [...storedLayers, ...knownFiles.filter((f) => ids.has(f.id)).map((f) => blankLayer(f, userId))];
+  }, [storedLayers, blankFor, knownFiles, userId]);
 
   // Visual tuning & Window mode
   const [overlayOpacity, setOverlayOpacity] = useState(0.95);
@@ -734,7 +829,7 @@ export function ScorePdfPreviewModal({
 
   // Per-page detected staves & noteheads
   const [notationByPage, setNotationByPage] = useState<Record<number, PageNotationMap>>({});
-  const [hoveredSnapNote, setHoveredSnapNote] = useState<DetectedPdfNote | null>(null);
+  const [hoveredSnapNote, setHoveredSnapNote] = useState<(DetectedPdfNote & { on: string }) | null>(null);
 
   // Local OMR Pitch Recognition & Per-Staff Clef/Key Overrides + Hybrid AI Vision Overrides (Admin Beta — OFF by default)
   const [noteRecognitionBetaEnabled, setNoteRecognitionBetaEnabled] = useState(false);
@@ -785,8 +880,10 @@ export function ScorePdfPreviewModal({
   // Brief confirmation ripple whenever a gesture drops a mark
   const [dropRipple, setDropRipple] = useState<{
     id: number;
-    leftPct: number;
-    topPct: number;
+    /** The page it is on, and where */
+    on: string;
+    x: number;
+    y: number;
     color: string;
   } | null>(null);
 
@@ -1050,8 +1147,8 @@ export function ScorePdfPreviewModal({
   );
 
   const ownedLayers = useMemo(
-    () => matchingLayers.filter((l) => userId && l.owner_user_id === userId),
-    [matchingLayers, userId]
+    () => matchingLayers.filter(isMine),
+    [matchingLayers, isMine]
   );
 
   // Phase 20: Load canonical work landmarks + stamped score coordinates for the active score file
@@ -1772,14 +1869,43 @@ export function ScorePdfPreviewModal({
     [scratchPages, layerPagesById]
   );
 
+  // ---- Where the pen is: the open page, or a line of a part under it in Compare ----
+  const [desk, setDesk] = useState<CompareDesk | null>(null);
+  /** The same, for handlers that run before the next render */
+  const deskRef = useRef<CompareDesk | null>(null);
+  const penDownRef = useRef<{ x: number; y: number } | null>(null);
+  /** Both are set on every render, further down */
+  const pageSurfaceRef = useRef<Surface | null>(null);
+  const editKeyRef = useRef<(fileId: number) => LayerKey>(() => "scratch");
+  /** The layers on show there */
+  const shownKeysRef = useRef<(fileId: number | null) => LayerKey[]>(() => []);
+  /** Which line a mark was written on, when that was in Compare: there it stays */
+  const homesRef = useRef(new Map<string, number>());
+  const surfaceOf = useCallback(
+    (d: CompareDesk | null): Surface =>
+      d ? { ...d, layerKey: editKeyRef.current(d.fileId) } : (pageSurfaceRef.current as Surface),
+    []
+  );
+  const here = useCallback(() => surfaceOf(deskRef.current), [surfaceOf]);
+  const spotKey = useCallback(
+    (d: { fileId: number | null; page: number } | null) => `${d?.fileId ?? activeScoreFileId}:${d?.page ?? canonicalPage}`,
+    [activeScoreFileId, canonicalPage]
+  );
+  const takeDesk = useCallback(
+    (next: CompareDesk | null) => {
+      if (spotKey(deskRef.current) !== spotKey(next)) setSelectedMarkIds((prev) => (prev.size ? new Set() : prev));
+      deskRef.current = next;
+      setDesk(next);
+    },
+    [spotKey]
+  );
+
   const pushHistorySnapshot = useCallback(() => {
-    const snap = cloneBucket(getActiveBucket(activeEditLayerId, canonicalPage));
-    setUndoStack((prev) => [
-      ...prev.slice(-39),
-      { layerKey: activeEditLayerId, page: canonicalPage, bucket: snap },
-    ]);
+    const on = here();
+    const snap = cloneBucket(getActiveBucket(on.layerKey, on.page));
+    setUndoStack((prev) => [...prev.slice(-39), { layerKey: on.layerKey, page: on.page, bucket: snap }]);
     setRedoStack([]);
-  }, [activeEditLayerId, canonicalPage, getActiveBucket]);
+  }, [here, getActiveBucket]);
 
   const mutateActivePage = useCallback(
     (
@@ -1790,33 +1916,37 @@ export function ScorePdfPreviewModal({
       if (record) {
         pushHistorySnapshot();
       }
+      const { layerKey, page, mid } = here();
       const update = (cur: PageDataBucket): PageDataBucket => {
         const next = updater(cur);
+        const before = new Set(cur.marks);
+        for (const m of next.marks) {
+          if (before.has(m)) continue;
+          if (mid !== undefined) homesRef.current.set(m.id, mid);
+          else homesRef.current.delete(m.id);
+        }
         const marks = rememberDeleted(cur.marks, next.marks);
         return marks === next.marks ? next : { ...next, marks };
       };
-      if (activeEditLayerId === "scratch") {
+      if (layerKey === "scratch") {
         setScratchPages((prev) => {
-          const cur = prev[canonicalPage] ?? { marks: [], strokes: [], page_revision: 0 };
-          return { ...prev, [canonicalPage]: update(cur) };
+          const cur = prev[page] ?? { marks: [], strokes: [], page_revision: 0 };
+          return { ...prev, [page]: update(cur) };
         });
       } else {
-        const lid = activeEditLayerId;
         setLayerPagesById((prev) => {
-          const lMap = prev[lid] ?? {};
-          const cur = lMap[canonicalPage] ?? { marks: [], strokes: [], page_revision: 0 };
-          return {
-            ...prev,
-            [lid]: {
-              ...lMap,
-              [canonicalPage]: update(cur),
-            },
-          };
+          const lMap = prev[layerKey] ?? {};
+          const cur = lMap[page] ?? { marks: [], strokes: [], page_revision: 0 };
+          const next = update(cur);
+          return next === cur ? prev : { ...prev, [layerKey]: { ...lMap, [page]: next } };
         });
-        setDirtyPages((prev) => new Set(prev).add(`${lid}:${canonicalPage}`));
+        setDirtyPages((prev) => {
+          const key = `${layerKey}:${page}`;
+          return prev.has(key) ? prev : new Set(prev).add(key);
+        });
       }
     },
-    [activeEditLayerId, canonicalPage, pushHistorySnapshot]
+    [here, pushHistorySnapshot]
   );
 
   const applyBucketSnapshot = useCallback(
@@ -1930,6 +2060,7 @@ export function ScorePdfPreviewModal({
   const startCleanup = () => {
     // The masks go on the layer being edited, so that layer has to be showing
     if (activeEditLayerId !== "scratch") setVisibleLayerIds((prev) => new Set(prev).add(activeEditLayerId));
+    takeDesk(null);
     setSelectedMarkIds(new Set());
     setHoveredSnapNote(null);
     setAnnotating(true);
@@ -1988,6 +2119,8 @@ export function ScorePdfPreviewModal({
   const setInkOfLayer = async (layer: PreviewLayerItem, color: string | null) => {
     const before = ownInks[layer.id];
     setOwnInks((prev) => ({ ...prev, [layer.id]: color }));
+    // Goes along when the layer is made
+    if (layer.id < 0) return;
     if (!accessToken || !userId || layer.owner_user_id !== userId) {
       // Someone else's layer: this reader's own view of it
       const kept = loadOwnInks();
@@ -2329,11 +2462,11 @@ export function ScorePdfPreviewModal({
     [onClose, closePencil]
   );
   useEffect(() => {
-    if (!isOpen || !(pencilAtRisk || pencilHasNews)) return;
+    if (!isOpen || !(pencilAtRisk || pencilHasNews || dirtyPages.size > 0)) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [isOpen, pencilAtRisk, pencilHasNews]);
+  }, [isOpen, pencilAtRisk, pencilHasNews, dirtyPages.size]);
   /** Another PDF: marks on the scratch layer belong to the one that is open */
   const switchPdf = (file: File) =>
     void leave(() => {
@@ -2349,13 +2482,16 @@ export function ScorePdfPreviewModal({
   // ---- Photos and parts ----
   /** Which bars of all parts are under the score, if any */
   const [compare, setCompare] = useState<CompareView | null>(null);
-  const partFiles = useMemo(() => {
-    const open = matchStatus?.matched ? matchStatus.scoreFile : undefined;
-    const known = open && !scoreFiles.some((f) => f.id === open.id) ? [...scoreFiles, open] : scoreFiles;
-    return known
-      .map((file) => ({ file, label: partLabel(file) }))
-      .sort((a, b) => partRank(a.label) - partRank(b.label) || a.label.localeCompare(b.label));
-  }, [scoreFiles, matchStatus]);
+  const partFiles = useMemo(
+    () =>
+      knownFiles
+        .map((file) => ({ file, label: partLabel(file) }))
+        .sort((a, b) => partRank(a.label) - partRank(b.label) || a.label.localeCompare(b.label)),
+    [knownFiles]
+  );
+  /** The layer written on in each part that isn't open, where it was chosen by hand */
+  const [partLayers, setPartLayers] = useState<Record<number, number>>({});
+  const layersToWriteOn = (fileId: number) => layers.filter((l) => l.score_file_id === fileId && isMine(l));
   const photoLayersOf = (fileId: number) =>
     layers.flatMap((l) => {
       const versions = photoVersions.get(l.id);
@@ -2366,10 +2502,18 @@ export function ScorePdfPreviewModal({
       .filter((l) => l.score_file_id === file.id && Object.values(layerPagesById[l.id] ?? {}).some((b) => b.marks.some(isCurrent)))
       .map((l) => {
         const last = photoVersions.get(l.id)?.[0]?.stamp ?? null;
-        const mine = Boolean(userId && l.owner_user_id === userId);
+        const mine = isMine(l);
         return { id: l.id, last, rank: (last ? stampTime(last) : 0) + (mine ? 2 : 0) + (l.layer_type === "bowings" ? 1 : 0) };
       })
       .sort((a, b) => b.rank - a.rank)[0];
+    const own = layersToWriteOn(file.id);
+    const editKey: LayerKey =
+      file.id === activeScoreFileId
+        ? activeEditLayerId
+        : (own.find((l) => l.id === partLayers[file.id]) ??
+            own.find((l) => l.id === written?.id) ??
+            own.find((l) => hasContent(layerPagesById[l.id])) ??
+            own[0])?.id ?? -file.id;
     return {
       fileId: file.id,
       label,
@@ -2377,7 +2521,8 @@ export function ScorePdfPreviewModal({
       fileName: file.imslp_filename,
       sha256: file.file_sha256,
       pageCount: file.page_count,
-      layerId: written?.id ?? null,
+      layerKeys: [...new Set<LayerKey>([...(written ? [written.id] : []), editKey])],
+      editKey,
       photographed: Object.fromEntries(
         Object.entries(written ? (layerPagesById[written.id] ?? {}) : {}).flatMap(([page, b]) => {
           const stamps = b.marks.flatMap((m) => (m.takenOn ? [m.erasedOn ?? m.takenOn] : []));
@@ -2387,6 +2532,15 @@ export function ScorePdfPreviewModal({
       wanted: Boolean(written) || file.id === activeScoreFileId,
     };
   });
+  editKeyRef.current = (fileId) => compareParts.find((p) => p.fileId === fileId)?.editKey ?? -fileId;
+  shownKeysRef.current = (fileId) =>
+    fileId === null ? [...visibleLayerIds, "scratch"] : (compareParts.find((p) => p.fileId === fileId)?.layerKeys ?? []);
+  // The pen goes back to the page when the line it was on is gone
+  const comparing = compare !== null;
+  useEffect(() => {
+    if (!comparing || !annotating) takeDesk(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparing, annotating, pdfDoc, activeScoreFileId]);
   const openPart = async (fileId: number) => {
     const file = scoreFiles.find((f) => f.id === fileId);
     const pdf = await findCachedPdfInLocalVault({
@@ -2450,7 +2604,8 @@ export function ScorePdfPreviewModal({
 
   const handleDuplicateSelected = useCallback(() => {
     if (selectedMarkIds.size === 0) return;
-    const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+    const on = here();
+    const bucket = getActiveBucket(on.layerKey, on.page);
     const chosen = bucket.marks.filter((m) => selectedMarkIds.has(m.id));
     if (chosen.length === 0) return;
 
@@ -2485,7 +2640,7 @@ export function ScorePdfPreviewModal({
     setSelectedMarkIds(new Set(newIds));
     setTool("select");
     setStatusToast(`Copied ${clones.length} mark${clones.length === 1 ? "" : "s"}. Drag ${clones.length === 1 ? "it" : "them"} into place.`);
-  }, [selectedMarkIds, getActiveBucket, activeEditLayerId, canonicalPage, mutateActivePage]);
+  }, [selectedMarkIds, getActiveBucket, here, mutateActivePage]);
 
   // Global keyboard shortcuts (Undo/Redo, Duplicate, Delete, Tools, Page Nav)
   useEffect(() => {
@@ -2681,6 +2836,7 @@ export function ScorePdfPreviewModal({
 
     const bestByType = new Map<string, PreviewLayerItem>();
     for (const layer of matchingLayers) {
+      if (layer.id < 0) continue;
       const existing = bestByType.get(layer.layer_type);
       if (!existing) {
         bestByType.set(layer.layer_type, layer);
@@ -2706,14 +2862,16 @@ export function ScorePdfPreviewModal({
       visible.add(justSaved.id);
       showLayerNextRef.current = null;
     }
+    for (const l of matchingLayers) if (l.id < 0) visible.add(l.id);
     setVisibleLayerIds(visible);
-    const firstOwned = justSaved ?? matchingLayers.find((l) => userId && l.owner_user_id === userId);
-    setActiveEditLayerId(firstOwned ? firstOwned.id : "scratch");
-  }, [isOpen, activeScoreFileId, matchingLayers, userId]);
+    // Signed out, nothing can be stored: the scratch layer says so
+    const mine = matchingLayers.filter((l) => isMine(l) && (userId || hasContent(layerPagesRef.current[l.id])));
+    setActiveEditLayerId((prev) => justSaved?.id ?? mine.find((l) => l.id === prev)?.id ?? mine[0]?.id ?? "scratch");
+  }, [isOpen, activeScoreFileId, matchingLayers, userId, isMine]);
 
   // Fetch all pages for all available layers when modal opens
   useEffect(() => {
-    if (!isOpen || layers.length === 0) return;
+    if (!isOpen || savedLayers.length === 0) return;
     let cancelled = false;
     const asked = performance.now();
     setLoadingLayers(true);
@@ -2723,7 +2881,7 @@ export function ScorePdfPreviewModal({
       : {};
 
     Promise.all(
-      layers.map(async (layer) => {
+      savedLayers.map(async (layer) => {
         try {
           const res = await fetch(`/api/v1/scores/layers/${layer.id}`, { headers });
           if (!res.ok) return { id: layer.id, pages: [] as ScoreLayerPage[] };
@@ -2755,7 +2913,8 @@ export function ScorePdfPreviewModal({
           const mine = prev[id]?.[page];
           if (mine && next[id]) next[id] = { ...next[id], [page]: mine };
         }
-        return next;
+        // Layers that aren't in the list yet only exist here
+        return { ...prev, ...next };
       });
       setLoadingLayers(false);
     });
@@ -2764,7 +2923,7 @@ export function ScorePdfPreviewModal({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, layers, accessToken]);
+  }, [isOpen, savedLayers, accessToken]);
 
   // Load local PDF in-browser with pdfjs-dist + WASM decoders + SHA-256 & perceptual dHashes
   const loadLocalPdf = useCallback(
@@ -3173,14 +3332,25 @@ export function ScorePdfPreviewModal({
     [activeTransform]
   );
 
-  function getNormalizedCoords(e: React.PointerEvent<SVGSVGElement>): [number, number] {
-    const svg = svgRef.current;
-    if (!svg) return [0, 0];
-    const rect = svg.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-    return [Number(x.toFixed(4)), Number(y.toFixed(4))];
-  }
+  /** The notes as the edition counts positions, like the marks */
+  const pageNotation = useMemo(() => notationInEdition(currentNotation, activeTransform), [currentNotation, activeTransform]);
+  pageSurfaceRef.current = {
+    fileId: null,
+    page: canonicalPage,
+    layerKey: activeEditLayerId,
+    notation: pageNotation,
+    canvas: canvasRef.current,
+    aspect: pageAspect,
+    height: SVG_H,
+    place: mapPoint,
+    at: (clientX, clientY) => {
+      const rect = svgRef.current?.getBoundingClientRect();
+      if (!rect) return [0, 0];
+      const x = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const y = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+      return unplace(activeTransform, x, y);
+    },
+  };
 
   // Zoom-invariant snapped placement along consistent per-staff engraving lanes
   const computeSnappedPlacement = useCallback(
@@ -3188,7 +3358,8 @@ export function ScorePdfPreviewModal({
       nx: number,
       ny: number,
       snapped: DetectedPdfNote | null,
-      placement: "above_bow" | "above_finger" | "below_staff" | "exact"
+      placement: "above_bow" | "above_finger" | "below_staff" | "exact",
+      on: Surface = here()
     ): { x: number; y: number } => {
       if (placement === "exact") {
         return {
@@ -3200,11 +3371,11 @@ export function ScorePdfPreviewModal({
       let fx = snapped ? snapped.x : nx;
       let fy = ny;
 
-      const minFingerGap = (10.5 * markScale) / Math.max(600, SVG_H);
-      const minBowGap = (12.5 * markScale) / Math.max(600, SVG_H);
-      const minNoteFingerGap = (16 * markScale) / Math.max(600, SVG_H);
-      const minNoteBowGap = (18 * markScale) / Math.max(600, SVG_H);
-      const minBelowGap = (15 * markScale) / Math.max(600, SVG_H);
+      const minFingerGap = (10.5 * markScale) / Math.max(600, on.height);
+      const minBowGap = (12.5 * markScale) / Math.max(600, on.height);
+      const minNoteFingerGap = (16 * markScale) / Math.max(600, on.height);
+      const minNoteBowGap = (18 * markScale) / Math.max(600, on.height);
+      const minBelowGap = (15 * markScale) / Math.max(600, on.height);
 
       if (snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
@@ -3215,24 +3386,24 @@ export function ScorePdfPreviewModal({
           const noteIdeal = snapped.y - Math.max(sp * 2.1, minNoteBowGap);
           fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
           if (isAboveStaff) {
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.55, 0.006), 2);
+            fy = clearOfInk(on, fx, fy, "up", Math.max(sp * 0.55, 0.006));
           }
         } else if (placement === "above_finger") {
           const staffIdeal = snapped.staffTopY - Math.max(sp * 1.25, minFingerGap);
           const noteIdeal = snapped.y - Math.max(sp * 1.9, minNoteFingerGap);
           fy = isAboveStaff ? Math.min(staffIdeal, noteIdeal) : staffIdeal;
           if (isAboveStaff) {
-            fy = avoidCanvasInk(canvasRef.current, fx, fy, "up", Math.max(sp * 0.55, 0.006), 2);
+            fy = clearOfInk(on, fx, fy, "up", Math.max(sp * 0.55, 0.006));
           }
         } else {
           fy = Math.max(
             snapped.staffBottomY + Math.max(sp * 1.65, minBelowGap),
             snapped.y + Math.max(sp * 1.9, minBelowGap)
           );
-          fy = avoidCanvasInk(canvasRef.current, fx, fy, "down", Math.max(sp * 0.55, 0.006), 2);
+          fy = clearOfInk(on, fx, fy, "down", Math.max(sp * 0.55, 0.006));
         }
       } else if (snapToNote) {
-        const st = findNearestPdfStaff(currentNotation, ny);
+        const st = findNearestPdfStaff(on.notation, ny);
         if (st) {
           const sp = Math.max(0.006, st.staffSpace);
           if (placement === "above_bow") {
@@ -3249,7 +3420,7 @@ export function ScorePdfPreviewModal({
       fy = Number(Math.max(0.01, Math.min(0.99, fy)).toFixed(4));
       return { x: fx, y: fy };
     },
-    [snapToNote, currentNotation, markScale, SVG_H]
+    [snapToNote, markScale, here]
   );
 
   // Overwrite-in-place bowing/fingering upsert + clean engraving stacking
@@ -3260,10 +3431,11 @@ export function ScorePdfPreviewModal({
       placement: "above_bow" | "above_finger" | "below_staff" | "exact",
       opts?: { recordHistory?: boolean }
     ) => {
+      const on = here();
       const isBowing = newMark.type === "down_bow" || newMark.type === "up_bow";
       const isFingering = newMark.type === "fingering" || newMark.type === "thumb";
       const sp = snapped ? Math.max(0.006, snapped.staffSpace) : 0.01;
-      const stackStep = Math.max((15 * markScale) / Math.max(600, SVG_H), sp * 1.55);
+      const stackStep = Math.max((15 * markScale) / Math.max(600, on.height), sp * 1.55);
 
       const isSameNoteSlot = (m: OverlayMark) =>
         m.type !== "slur" &&
@@ -3274,10 +3446,9 @@ export function ScorePdfPreviewModal({
 
       // Collect marks from OTHER visible layers at this exact X so new marks don't collide with them
       const otherVisibleMarks: OverlayMark[] = [];
-      for (const layer of layers) {
-        if (!visibleLayerIds.has(layer.id) || layer.id === activeEditLayerId) continue;
-        const ob = layerPagesById[layer.id]?.[canonicalPage];
-        if (!ob) continue;
+      for (const key of shownKeysRef.current(on.fileId)) {
+        if (key === on.layerKey) continue;
+        const ob = getActiveBucket(key, on.page);
         for (const m of ob.marks) {
           if (m.type !== "slur" && m.type !== "whiteout" && m.type !== "pencil" && Math.abs(m.x - newMark.x) < 0.014) {
             otherVisibleMarks.push(m);
@@ -3363,16 +3534,7 @@ export function ScorePdfPreviewModal({
         return { ...b, marks: nextMarks };
       }, opts);
     },
-    [
-      markScale,
-      SVG_H,
-      mutateActivePage,
-      layers,
-      visibleLayerIds,
-      activeEditLayerId,
-      layerPagesById,
-      canonicalPage,
-    ]
+    [markScale, mutateActivePage, here, getActiveBucket]
   );
 
   // ---- Algorithmic Cello Fingering Suggestions (Per-Staff / Passage / Whole-Page Viterbi DP) ----
@@ -3428,7 +3590,7 @@ export function ScorePdfPreviewModal({
         if (sug.isPinned) continue; // Already inked by the user!
         const note = noteById[sug.noteId];
         if (!note) continue;
-        const pos = computeSnappedPlacement(note.x, note.y, note, "above_finger");
+        const pos = computeSnappedPlacement(note.x, note.y, note, "above_finger", pageSurfaceRef.current as Surface);
         const pitchName = pitchesByNoteId[note.id]?.pitchName ?? sug.noteId;
         results.push({ suggestion: sug, note, pitchName, x: pos.x, y: pos.y });
       }
@@ -3451,6 +3613,7 @@ export function ScorePdfPreviewModal({
 
   const handleAcceptSingleSuggestion = useCallback(
     (sug: CelloFingeringSuggestion, note: DetectedPdfNote) => {
+      takeDesk(null);
       const pos = computeSnappedPlacement(note.x, note.y, note, "above_finger");
       const isThumb = sug.finger === "ϙ";
       upsertNoteMark(
@@ -3469,8 +3632,9 @@ export function ScorePdfPreviewModal({
       const rippleId = Date.now();
       setDropRipple({
         id: rippleId,
-        leftPct: pos.x * 100,
-        topPct: pos.y * 100,
+        on: spotKey(null),
+        x: pos.x,
+        y: pos.y,
         color: "#10b981",
       });
       window.setTimeout(() => {
@@ -3480,11 +3644,12 @@ export function ScorePdfPreviewModal({
     },
     [
       markStyle,
-      inkColor,computeSnappedPlacement, upsertNoteMark]
+      inkColor, computeSnappedPlacement, upsertNoteMark, takeDesk, spotKey]
   );
 
   const handleAcceptAllSuggestions = useCallback(() => {
     if (activeGhostSuggestions.length === 0) return;
+    takeDesk(null);
     pushHistorySnapshot();
     const count = activeGhostSuggestions.length;
     for (const item of activeGhostSuggestions) {
@@ -3510,6 +3675,7 @@ export function ScorePdfPreviewModal({
     markStyle,
     inkColor,
     activeGhostSuggestions,
+    takeDesk,
     pushHistorySnapshot,
     upsertNoteMark,
     handleClearSuggestions,
@@ -3587,8 +3753,31 @@ export function ScorePdfPreviewModal({
   ]);
 
   // ---- Pointer Handlers ----
-  function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>) {
-    const [nx, ny] = getNormalizedCoords(e);
+  /** A note lights up on every picture of the page it is on */
+  const hoverNote = (note: DetectedPdfNote | null, on: Surface) => {
+    const key = spotKey(on);
+    setHoveredSnapNote((prev) => (note ? (prev?.id === note.id && prev.on === key ? prev : { ...note, on: key }) : prev && null));
+  };
+  /** Puts the pen down without writing: the browser took the touch over */
+  const dropPen = () => {
+    penDownRef.current = null;
+    setErasingActive(false);
+    setDraggingSlurId(null);
+    setGroupDrag(null);
+    setMarqueeBox(null);
+    setSuggestDragBox(null);
+    setSweepState(null);
+    setGestureDrag(null);
+    setDraftSlur(null);
+    setDraftSpanner(null);
+    setDraftStroke(null);
+  };
+
+  function handleOverlayPointerDown(e: React.PointerEvent<SVGSVGElement>, at: CompareDesk | null = null) {
+    takeDesk(at);
+    penDownRef.current = { x: e.clientX, y: e.clientY };
+    const on = here();
+    const [nx, ny] = on.at(e.clientX, e.clientY);
     if (editingStaffChip !== null) setEditingStaffChip(null);
 
     if (tool === "suggest_range") {
@@ -3599,7 +3788,7 @@ export function ScorePdfPreviewModal({
     }
 
     if (tool === "select") {
-      if (e.target === svgRef.current) {
+      if (e.target === e.currentTarget) {
         if (!e.shiftKey) setSelectedMarkIds(new Set());
         e.currentTarget.setPointerCapture(e.pointerId);
         setMarqueeBox({ x: nx, y: ny, x2: nx, y2: ny });
@@ -3615,7 +3804,7 @@ export function ScorePdfPreviewModal({
       // Erase any mark or stroke on the active editable layer under the pointer
       const hitRadX = 0.018;
       const hitRadY = 0.018;
-      const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+      const bucket = getActiveBucket(on.layerKey, on.page);
       const hitMark = bucket.marks.some(
         (m) =>
           isCurrent(m) &&
@@ -3658,16 +3847,15 @@ export function ScorePdfPreviewModal({
         );
       } else {
         // Check if the user clicked a mark on a different (read-only) visible layer and explain clearly!
-        for (const layer of layers) {
-          if (!visibleLayerIds.has(layer.id) || layer.id === activeEditLayerId) continue;
-          const otherBucket = layerPagesById[layer.id]?.[canonicalPage];
-          if (!otherBucket) continue;
+        for (const key of shownKeysRef.current(on.fileId)) {
+          if (key === on.layerKey) continue;
+          const otherBucket = getActiveBucket(key, on.page);
           const hitOther = otherBucket.marks.some(
             (m) => isCurrent(m) && Math.abs(m.x - nx) <= hitRadX && Math.abs(m.y - ny) <= hitRadY
           );
           if (hitOther) {
             setStatusToast(
-              `That mark is on “${layer.title}”. Choose that layer at the top, or press Copy to edit under Layers.`
+              `That mark is on “${layers.find((l) => l.id === key)?.title ?? "the scratch layer"}”. Choose that layer at the top, or press Copy to edit under Layers.`
             );
             break;
           }
@@ -3678,7 +3866,7 @@ export function ScorePdfPreviewModal({
 
     e.preventDefault();
     const snapped = snapToNote
-      ? findNearestPdfNote(currentNotation, nx, ny, pageAspect)
+      ? findNearestPdfNote(on.notation, nx, ny, on.aspect)
       : null;
 
     if (tool === "gesture") {
@@ -3709,7 +3897,7 @@ export function ScorePdfPreviewModal({
 
       if (sweepMode === "flip") {
         // Flip any existing bowing on the active editable layer near the sweep point
-        const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+        const bucket = getActiveBucket(on.layerKey, on.page);
         const hitIds: string[] = [];
         for (const m of bucket.marks) {
           if (m.type !== "down_bow" && m.type !== "up_bow") continue;
@@ -3769,7 +3957,7 @@ export function ScorePdfPreviewModal({
       if (activeStamp.type === "accidental" && snapped) {
         const sp = Math.max(0.006, snapped.staffSpace);
         const accX = Number(
-          Math.max(0.01, snapped.x - (sp * 1.45) / Math.max(0.4, pageAspect)).toFixed(4)
+          Math.max(0.01, snapped.x - (sp * 1.45) / Math.max(0.4, on.aspect)).toFixed(4)
         );
         const mark: OverlayMark = {
           id: uid("acc"),
@@ -3851,8 +4039,21 @@ export function ScorePdfPreviewModal({
     }
   }
 
-  function handleOverlayPointerMove(e: React.PointerEvent<SVGSVGElement>) {
-    const [nx, ny] = getNormalizedCoords(e);
+  function handleOverlayPointerMove(e: React.PointerEvent<SVGSVGElement>, at: CompareDesk | null = null) {
+    // A drag stays on the line it began on
+    const start = penDownRef.current;
+    const on = start ? here() : surfaceOf(at);
+    const [nx, ny] = on.at(e.clientX, e.clientY);
+    // A line in Compare is small: a mark that is being moved may leave it for a moment
+    if (
+      start &&
+      on.fileId !== null &&
+      (groupDrag || draggingSlurId) &&
+      !e.currentTarget.hasPointerCapture(e.pointerId) &&
+      Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4
+    ) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
 
     // 0. Drag-to-erase on active editable layer
     if (erasingActive) {
@@ -3902,8 +4103,8 @@ export function ScorePdfPreviewModal({
             let aY2 = m.anchorY2;
             let aOff = m.anchorOffset;
             if (aY === undefined || aY2 === undefined || aOff === undefined) {
-              const n1 = findNearestPdfNote(currentNotation, m.x, m.y, pageAspect, 0.03);
-              const n2 = findNearestPdfNote(currentNotation, m.x2, m.y2, pageAspect, 0.03);
+              const n1 = findNearestPdfNote(on.notation, m.x, m.y, on.aspect, 0.03);
+              const n2 = findNearestPdfNote(on.notation, m.x2, m.y2, on.aspect, 0.03);
               if (n1 || n2) {
                 const sp = n1?.staffSpace ?? n2?.staffSpace ?? 0.01;
                 aOff = Math.max(0.008, sp * 1.05);
@@ -4014,7 +4215,7 @@ export function ScorePdfPreviewModal({
     // 5. Sweep Bowings: Flip existing bowings (⊓↔∨) OR Paint alternating bowings across noteheads
     if (sweepState) {
       if (sweepState.mode === "flip") {
-        const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+        const bucket = getActiveBucket(on.layerKey, on.page);
         const newHits: string[] = [];
         for (const m of bucket.marks) {
           if (m.type !== "down_bow" && m.type !== "up_bow") continue;
@@ -4066,7 +4267,7 @@ export function ScorePdfPreviewModal({
       }
 
       // Paint mode: alternate ⊓ ∨ across detected noteheads
-      const near = findNearestPdfNote(currentNotation, nx, ny, pageAspect);
+      const near = findNearestPdfNote(on.notation, nx, ny, on.aspect);
       if (near && !sweepState.visitedIds.has(near.id)) {
         const nextVisited = new Set(sweepState.visitedIds);
         nextVisited.add(near.id);
@@ -4114,9 +4315,9 @@ export function ScorePdfPreviewModal({
     // 6. Slur drag
     if (draftSlur) {
       const snappedEnd = snapToNote
-        ? findNearestPdfNote(currentNotation, nx, ny, pageAspect)
+        ? findNearestPdfNote(on.notation, nx, ny, on.aspect)
         : null;
-      setHoveredSnapNote(snappedEnd);
+      hoverNote(snappedEnd, on);
       const ex = snappedEnd ? snappedEnd.x : nx;
       const endOffset = snappedEnd
         ? Math.max(0.008, snappedEnd.staffSpace * 1.05)
@@ -4141,9 +4342,9 @@ export function ScorePdfPreviewModal({
     if (draftSpanner) {
       const snappedEnd =
         draftSpanner.type === "shift" && snapToNote
-          ? findNearestPdfNote(currentNotation, nx, ny, pageAspect)
+          ? findNearestPdfNote(on.notation, nx, ny, on.aspect)
           : null;
-      if (draftSpanner.type === "shift") setHoveredSnapNote(snappedEnd);
+      if (draftSpanner.type === "shift") hoverNote(snappedEnd, on);
       setDraftSpanner((prev) =>
         prev
           ? {
@@ -4177,15 +4378,17 @@ export function ScorePdfPreviewModal({
       (tool === "stamp" && activeStamp.type === "accidental");
 
     if (snapToNote && snapFriendly) {
-      const near = findNearestPdfNote(currentNotation, nx, ny, pageAspect);
+      const near = findNearestPdfNote(on.notation, nx, ny, on.aspect);
       const validNear = near && !pitchesByNoteId[near.id]?.suppressed ? near : null;
-      setHoveredSnapNote((prev) => (prev?.id === validNear?.id ? prev : validNear));
+      hoverNote(validNear, on);
     } else if (hoveredSnapNote) {
       setHoveredSnapNote(null);
     }
   }
 
   function handleOverlayPointerUp() {
+    penDownRef.current = null;
+    const on = here();
     if (erasingActive) {
       setErasingActive(false);
       return;
@@ -4203,8 +4406,8 @@ export function ScorePdfPreviewModal({
       const maxX = Math.max(suggestDragBox.x, suggestDragBox.x2) + 0.01;
       const minY = Math.min(suggestDragBox.y, suggestDragBox.y2) - 0.015;
       const maxY = Math.max(suggestDragBox.y, suggestDragBox.y2) + 0.015;
-      if (currentNotation && (maxX - minX > 0.025 || maxY - minY > 0.025)) {
-        const picked = currentNotation.notes
+      if (on.notation && (maxX - minX > 0.025 || maxY - minY > 0.025)) {
+        const picked = on.notation.notes
           .filter(
             (n) =>
               !pitchesByNoteId[n.id]?.suppressed &&
@@ -4237,7 +4440,7 @@ export function ScorePdfPreviewModal({
       const minY = Math.min(marqueeBox.y, marqueeBox.y2);
       const maxY = Math.max(marqueeBox.y, marqueeBox.y2);
       if (maxX - minX > 0.008 || maxY - minY > 0.008) {
-        const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+        const bucket = getActiveBucket(on.layerKey, on.page);
         const hits = bucket.marks
           .filter((m) => {
             const mx = typeof m.x2 === "number" ? (m.x + m.x2) / 2 : m.x;
@@ -4290,8 +4493,9 @@ export function ScorePdfPreviewModal({
         const rippleId = Date.now();
         setDropRipple({
           id: rippleId,
-          leftPct: pos.x * 100,
-          topPct: pos.y * 100,
+          on: spotKey(on),
+          x: pos.x,
+          y: pos.y,
           color: newMarkColor(res.markType, markStyle, inkColor),
         });
         window.setTimeout(() => {
@@ -4374,7 +4578,7 @@ export function ScorePdfPreviewModal({
 
   function eraseItem(layerKey: number | "scratch", kind: "mark" | "stroke", itemId: string) {
     if (tool !== "eraser") return;
-    if (layerKey !== activeEditLayerId) {
+    if (layerKey !== here().layerKey) {
       setStatusToast("That mark is on another layer. Choose that layer at the top, or press Copy to edit under Layers.");
       return;
     }
@@ -4385,68 +4589,122 @@ export function ScorePdfPreviewModal({
     );
   }
 
-  async function handleSaveActivePage() {
-    if (activeEditLayerId === "scratch" || !accessToken) {
-      setStatusToast("Start a layer of your own first, under Layers. Then your marks can be saved.");
+  /** Stores a blank layer with its first marks. What was written meanwhile goes along, still unsaved */
+  async function storeBlankLayer(blankId: number, pages: [number, PageDataBucket][]) {
+    const blank = layers.find((l) => l.id === blankId);
+    const color = inkOfLayer(blankId);
+    const res = await fetch("/api/v1/scores/layers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        score_file_id: -blankId,
+        title: blank?.title ?? "My markings",
+        layer_type: "mixed",
+        visibility: "private",
+        ...(color ? { color } : {}),
+        pages: pages.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
+      }),
+    });
+    const data = (await res.json()) as { error?: string; layer?: ScoreLayer };
+    if (!res.ok || !data.layer) throw new Error(data.error || "the layer wasn't created");
+    const made: PreviewLayerItem = { ...data.layer, score_files: blank?.score_files ?? null };
+    const move = (key: LayerKey): LayerKey => (key === blankId ? made.id : key);
+    setMadeLayers((prev) => [...prev, made]);
+    setLayerPagesById((prev) => {
+      const { [blankId]: written = {}, ...rest } = prev;
+      return { ...rest, [made.id]: written };
+    });
+    setDirtyPages((prev) => new Set([...prev].map((k) => (k.startsWith(`${blankId}:`) ? `${made.id}:${k.split(":")[1]}` : k))));
+    setUndoStack((prev) => prev.map((h) => ({ ...h, layerKey: move(h.layerKey) })));
+    setRedoStack((prev) => prev.map((h) => ({ ...h, layerKey: move(h.layerKey) })));
+    setActiveEditLayerId(move);
+    setVisibleLayerIds((prev) => (prev.has(blankId) ? new Set([...prev].map((id) => (id === blankId ? made.id : id))) : prev));
+    setOwnInks((prev) => {
+      const { [blankId]: chosen, ...rest } = prev;
+      return chosen === undefined ? prev : { ...rest, [made.id]: chosen };
+    });
+    if (-blankId === activeScoreFileId) showLayerNextRef.current = made.id;
+    return made.id;
+  }
+
+  /** Every page with unsaved marks, of every part that was written on */
+  async function handleSaveMarks() {
+    if (!accessToken) {
+      setStatusToast("Sign in to keep your marks. Until then, export the PDF to keep a copy.");
       return;
     }
-    const lid = activeEditLayerId;
-    const toSave = unsavedPages.filter((p) => layerPagesById[lid]?.[p]);
-    if (toSave.length === 0) return;
+    const jobs = new Map<number, [number, PageDataBucket][]>();
+    const emptied: string[] = [];
+    for (const key of dirtyPages) {
+      const [id, page] = key.split(":").map(Number);
+      const b = layerPagesById[id]?.[page];
+      // Written and undone again before there was a layer: nothing to store
+      if (!b || (id < 0 && !hasContent({ [page]: b }))) emptied.push(key);
+      else jobs.set(id, [...(jobs.get(id) ?? []), [page, b]]);
+    }
+    if (emptied.length) setDirtyPages((prev) => new Set([...prev].filter((k) => !emptied.includes(k))));
+    if (jobs.size === 0) return;
 
     setSavingPage(true);
     setStatusToast(null);
-    try {
-      const res = await fetch(`/api/v1/scores/layers/${lid}/pages`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({
-          pages: toSave.map((p) => ({
-            page_number: p,
-            marks: layerPagesById[lid][p].marks,
-            strokes: layerPagesById[lid][p].strokes,
-          })),
-        }),
-      });
-      const data = (await res.json()) as { error?: string; pages?: ScoreLayerPage[] };
-      if (!res.ok) {
-        setStatusToast(data.error || "Could not save page markings.");
-      } else {
+    const saved: { part: string; pages: number[] }[] = [];
+    const failed: string[] = [];
+    for (const [id, pages] of jobs) {
+      const of = layers.find((l) => l.id === id);
+      const file = knownFiles.find((f) => f.id === of?.score_file_id);
+      const part = file ? partLabel(file) : "this part";
+      try {
+        let layerId = id;
+        let rows: ScoreLayerPage[] = [];
+        if (id < 0) layerId = await storeBlankLayer(id, pages);
+        else {
+          const res = await fetch(`/api/v1/scores/layers/${id}/pages`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({
+              pages: pages.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
+            }),
+          });
+          const data = (await res.json()) as { error?: string; pages?: ScoreLayerPage[] };
+          if (!res.ok) throw new Error(data.error || "the page wasn't stored");
+          rows = data.pages ?? [];
+        }
+        // Marks written while this was on its way are still to be saved
+        const same = (page: number, b: PageDataBucket) => {
+          const now = layerPagesRef.current;
+          return (now[layerId]?.[page] ?? now[id]?.[page]) === b;
+        };
+        const settled = pages.filter(([page, b]) => same(page, b)).map(([page]) => page);
         setDirtyPages((prev) => {
           const next = new Set(prev);
-          toSave.forEach((p) => next.delete(`${lid}:${p}`));
+          for (const page of settled) next.delete(`${layerId}:${page}`);
           return next;
         });
-        const saved = data.pages ?? [];
-        if (saved.length > 0) {
-          setLayerPagesById((prev) => ({
-            ...prev,
-            [lid]: {
-              ...(prev[lid] ?? {}),
-              ...Object.fromEntries(
-                saved.map((row) => [
-                  row.page_number,
-                  {
-                    marks: parseMarks(row.marks),
-                    strokes: parseStrokes(row.strokes),
-                    page_revision: row.page_revision,
-                  },
-                ])
-              ),
-            },
-          }));
-        }
-        setStatusToast(
-          toSave.length === 1 ? `Saved page ${toSave[0]}.` : `Saved ${toSave.length} pages.`
-        );
-        onLayersUpdated?.();
+        setLayerPagesById((prev) => {
+          const mine = { ...(prev[layerId] ?? {}) };
+          for (const row of rows) {
+            if (!settled.includes(row.page_number)) continue;
+            mine[row.page_number] = { marks: parseMarks(row.marks), strokes: parseStrokes(row.strokes), page_revision: row.page_revision };
+          }
+          return { ...prev, [layerId]: mine };
+        });
+        saved.push({ part, pages: pages.map(([page]) => page) });
+      } catch (err) {
+        failed.push(`${part}: ${err instanceof Error ? err.message : "unknown error"}`);
       }
-    } finally {
-      setSavingPage(false);
     }
+    setSavingPage(false);
+    const count = saved.reduce((n, j) => n + j.pages.length, 0);
+    const done =
+      saved.length > 1
+        ? `Saved ${saved.map((j) => j.part).join(" and ")}.`
+        : count === 1
+          ? `Saved page ${saved[0].pages[0]}${jobs.size > 1 || desk ? ` of ${saved[0].part}` : ""}.`
+          : count > 1
+            ? `Saved ${count} pages.`
+            : "";
+    setStatusToast(failed.length ? `Couldn't save ${failed.join("; ")}.${done ? ` ${done}` : ""} Press Save to try again.` : done);
+    if (saved.length) onLayersUpdated?.();
   }
 
   async function handleForkIntoEditable(layer: PreviewLayerItem) {
@@ -4558,7 +4816,7 @@ export function ScorePdfPreviewModal({
     fallbackColor: string,
     layerKey: number | "scratch",
     /** A colour that beats the mark's own and the reader's style; marks that are only shown can't be edited */
-    view?: { ink?: string | null; fixed?: boolean; place?: PlacePoint; height?: number }
+    view?: { ink?: string | null; fixed?: boolean; place?: PlacePoint; height?: number; desk?: CompareDesk }
   ) {
     const place = view?.place ?? mapPoint;
     const [mx, my] = place(mark.x, mark.y);
@@ -4574,7 +4832,7 @@ export function ScorePdfPreviewModal({
           mark.written
           ? mark.color || fallbackColor
           : displayMarkColor(mark.type, mark.color || fallbackColor, markStyle);
-    const isEditableLayer = layerKey === activeEditLayerId && !view?.fixed;
+    const isEditableLayer = !view?.fixed && layerKey === (view?.desk ? editKeyRef.current(view.desk.fileId) : activeEditLayerId);
     const isErasable = tool === "eraser" && isEditableLayer;
     const isSelectable = (tool === "select" || tool === "slur") && isEditableLayer;
     const isSelected = selectedMarkIds.has(mark.id) && isEditableLayer;
@@ -4603,11 +4861,10 @@ export function ScorePdfPreviewModal({
     const handleMarkPointerDown = (ev: React.PointerEvent) => {
       if (tool !== "select" || !isEditableLayer) return;
       ev.stopPropagation();
-      const svg = svgRef.current;
-      if (!svg) return;
-      const rect = svg.getBoundingClientRect();
-      const sx = (ev.clientX - rect.left) / Math.max(1, rect.width);
-      const sy = (ev.clientY - rect.top) / Math.max(1, rect.height);
+      takeDesk(view?.desk ?? null);
+      penDownRef.current = { x: ev.clientX, y: ev.clientY };
+      const on = here();
+      const [sx, sy] = on.at(ev.clientX, ev.clientY);
 
       const activeIds = selectedMarkIds.has(mark.id)
         ? Array.from(selectedMarkIds)
@@ -4616,7 +4873,7 @@ export function ScorePdfPreviewModal({
         setSelectedMarkIds(new Set([mark.id]));
       }
 
-      const bucket = getActiveBucket(activeEditLayerId, canonicalPage);
+      const bucket = getActiveBucket(on.layerKey, on.page);
       const origins: Record<
         string,
         { x: number; y: number; x2?: number; y2?: number; anchorY?: number; anchorY2?: number }
@@ -4954,6 +5211,8 @@ export function ScorePdfPreviewModal({
                 style={{ cursor: "move" }}
                 onPointerDown={(ev) => {
                   ev.stopPropagation();
+                  takeDesk(view?.desk ?? null);
+                  penDownRef.current = { x: ev.clientX, y: ev.clientY };
                   pushHistorySnapshot();
                   setDraggingSlurId(mark.id);
                 }}
@@ -5205,7 +5464,15 @@ export function ScorePdfPreviewModal({
     );
   }
 
-  function renderStrokeSvg(stroke: OverlayStroke, layerKey: number | "scratch", ink: string | null = null, place: PlacePoint = mapPoint, H: number = SVG_H) {
+  function renderStrokeSvg(
+    stroke: OverlayStroke,
+    layerKey: LayerKey,
+    ink: string | null = null,
+    place: PlacePoint = mapPoint,
+    H: number = SVG_H,
+    /** The layer that can be changed here */
+    editKey: LayerKey | null = activeEditLayerId
+  ) {
     if (stroke.points.length < 2) return null;
     const W = SVG_W;
     const d = stroke.points
@@ -5214,7 +5481,7 @@ export function ScorePdfPreviewModal({
         return `${idx === 0 ? "M" : "L"} ${(mx * W).toFixed(1)} ${(my * H).toFixed(1)}`;
       })
       .join(" ");
-    const isErasable = tool === "eraser" && layerKey === activeEditLayerId;
+    const isErasable = tool === "eraser" && layerKey === editKey;
     return (
       <path
         key={`${layerKey}-${stroke.id}`}
@@ -5238,7 +5505,13 @@ export function ScorePdfPreviewModal({
   const spotOf = (mark: OverlayMark, place: PlacePoint, height: number): MarkSpot => {
     const [x, y] = place(mark.x, mark.y);
     const [x2, y2] = place(mark.x2 ?? mark.x, mark.y2 ?? mark.y);
-    const spot = { x0: Math.min(x, x2), x1: Math.max(x, x2), y0: Math.min(y, y2), y1: Math.max(y, y2) };
+    const spot = {
+      x0: Math.min(x, x2),
+      x1: Math.max(x, x2),
+      y0: Math.min(y, y2),
+      y1: Math.max(y, y2),
+      home: homesRef.current.get(mark.id),
+    };
     const sign = signOf(mark) ?? mark.type;
     // Handwriting that wasn't recognised is most often a bowing too
     const bow = sign === "down_bow" || sign === "up_bow" || sign === "pencil";
@@ -5248,63 +5521,80 @@ export function ScorePdfPreviewModal({
     const half = 9 * (mark.scale ?? 1) * markScale;
     return {
       bow,
+      home: spot.home,
       x0: spot.x0 - half / 1000,
       x1: spot.x1 + half / 1000,
       y0: spot.y0 + Math.min(0, bend) - half / height,
       y1: spot.y1 + Math.max(0, bend) + half / height,
     };
   };
-  const marksOnPage = (layerId: number, page: number, place: PlacePoint, height: number): MarkSpot[] =>
-    marksAt(layerPagesById[layerId]?.[page]?.marks ?? [], null, handwritten.has(layerId))
-      .filter(({ mark }) => mark.type !== "whiteout")
-      .map(({ mark }) => spotOf(mark, place, height));
+  const marksOnPage = (keys: LayerKey[], page: number, place: PlacePoint, height: number): MarkSpot[] =>
+    keys.flatMap((key) =>
+      marksAt(getActiveBucket(key, page).marks, null, key !== "scratch" && handwritten.has(key))
+        .filter(({ mark }) => mark.type !== "whiteout")
+        .map(({ mark }) => spotOf(mark, place, height))
+    );
 
-  /** A layer's marks inside one cut-out of a page of any part */
+  /** The marks inside one cut-out of a page of any part. With a desk, those of its layer can be changed */
   const drawMarksFor = (
-    layerId: number,
+    keys: LayerKey[],
     page: number,
     place: PlacePoint,
     height: number,
     crop: Crop,
-    own: (spot: MarkSpot) => boolean
+    own: (spot: MarkSpot) => boolean,
+    at: CompareDesk | null
   ) => {
-    const bucket = layerPagesById[layerId]?.[page];
-    if (!bucket) return null;
-    const layer = layers.find((l) => l.id === layerId);
-    const fallback = LAYER_COLORS[layer?.layer_type ?? ""] ?? "#b91c1c";
-    const ink = inkOfLayer(layerId);
-    const marks = marksAt(bucket.marks, null, handwritten.has(layerId)).filter(({ mark }) => {
-      const spot = spotOf(mark, place, height);
-      if (spot.x1 < crop.x0 || spot.x0 > crop.x1 || spot.y1 < crop.y0 || spot.y0 > crop.y1) return false;
-      // Covers belong to the print under them, whichever line it is on
-      return mark.type === "whiteout" || own(spot);
+    const editKey = at ? editKeyRef.current(at.fileId) : null;
+    const shown = keys.map((key) => {
+      const bucket = getActiveBucket(key, page);
+      const pencilOnly = key !== "scratch" && handwritten.has(key);
+      const type = layers.find((l) => l.id === key)?.layer_type ?? "";
+      return {
+        key,
+        strokes: bucket.strokes,
+        ink: inkOfLayer(key),
+        fallback: key === "scratch" ? inkColor : (LAYER_COLORS[type] ?? "#b91c1c"),
+        marks: marksAt(bucket.marks, null, pencilOnly).filter(({ mark }) => {
+          const spot = spotOf(mark, place, height);
+          if (spot.x1 < crop.x0 || spot.x0 > crop.x1 || spot.y1 < crop.y0 || spot.y0 > crop.y1) return false;
+          // Covers belong to the print under them, whichever line it is on
+          return mark.type === "whiteout" || own(spot);
+        }),
+      };
     });
-    const draw = (cover: boolean) =>
-      marks
+    const draw = (layer: (typeof shown)[number], cover: boolean) =>
+      layer.marks
         .filter(({ mark }) => (mark.type === "whiteout") === cover)
-        .map(({ mark }) => renderMarkSvg(mark, fallback, layerId, { ink, fixed: true, place, height }));
+        .map(({ mark }) =>
+          renderMarkSvg(mark, layer.fallback, layer.key, {
+            ink: layer.ink,
+            fixed: layer.key !== editKey,
+            place,
+            height,
+            desk: at ?? undefined,
+          })
+        );
     return (
       <>
-        {draw(true)}
-        {bucket.strokes.map((st) => renderStrokeSvg(st, layerId, ink, place, height))}
-        {draw(false)}
+        {shown.map((layer) => (
+          <g key={`cover-${layer.key}`}>{draw(layer, true)}</g>
+        ))}
+        {shown.map((layer) => (
+          <g key={`marks-${layer.key}`}>
+            {layer.strokes.map((st) => renderStrokeSvg(st, layer.key, layer.ink, place, height, editKey))}
+            {draw(layer, false)}
+          </g>
+        ))}
       </>
     );
   };
 
   if (!isOpen) return null;
 
-  const unsavedPages =
-    activeEditLayerId === "scratch"
-      ? []
-      : [...dirtyPages]
-          .filter((k) => k.startsWith(`${activeEditLayerId}:`))
-          .map((k) => Number(k.split(":")[1]))
-          .sort((a, b) => a - b);
-  const activeLayerDirty = unsavedPages.length > 0;
-
-
-  const activeBucketForSelection = getActiveBucket(activeEditLayerId, canonicalPage);
+  const unsavedPages = dirtyPages.size;
+  const onDesk = surfaceOf(desk);
+  const activeBucketForSelection = getActiveBucket(onDesk.layerKey, onDesk.page);
   const selectedHasBowings =
     selectedMarkIds.size > 0 &&
     activeBucketForSelection.marks.some(
@@ -5368,10 +5658,12 @@ export function ScorePdfPreviewModal({
       : null;
   const mappedMovements = barMap.movementOptions.filter((m) => barMap.maps[m.number]);
   const busyWithBars = barMap.editing || Boolean(barMap.sync);
-  const showComparison = Boolean(compare && pdfDoc && !annotating && !pencil.active && !busyWithBars);
+  const showComparison = Boolean(compare && pdfDoc && !pencil.active && !busyWithBars);
+  /** A blank layer counts once something is on it */
+  const worthListing = (l: ScoreLayer) => l.id > 0 || hasContent(layerPagesById[l.id]);
   const layerRow = (layer: ScoreLayer): LayerRow => {
     const pagesMap = layerPagesById[layer.id] ?? {};
-    const owned = Boolean(userId && layer.owner_user_id === userId);
+    const owned = isMine(layer);
     const ink = inkOfLayer(layer.id);
     const versions = photoVersions.get(layer.id) ?? [];
     const live = versions.length ? Object.values(pagesMap).flatMap((b) => b.marks.filter(isCurrent)) : [];
@@ -5412,7 +5704,7 @@ export function ScorePdfPreviewModal({
       icon: <Layers className="h-5 w-5" aria-hidden />,
       active: panel === "layers",
       onClick: () => togglePanel("layers"),
-      badge: visibleLayerIds.size || undefined,
+      badge: matchingLayers.filter((l) => visibleLayerIds.has(l.id) && worthListing(l)).length || undefined,
     },
     {
       id: "photos",
@@ -5456,6 +5748,221 @@ export function ScorePdfPreviewModal({
       foot: true,
     },
   ];
+  // ---- What is being drawn right now, on every picture of that page ----
+  const penCursor = tool === "select" ? "default" : tool === "eraser" ? "not-allowed" : "crosshair";
+  const draftsOn = (at: { fileId: number; page: number } | null, place: PlacePoint, H: number) => {
+    if (spotKey(at) !== spotKey(desk)) return null;
+    const xy = (x: number, y: number): [number, number] => {
+      const [px, py] = place(x, y);
+      return [px * SVG_W, py * H];
+    };
+    const draft = (mark: OverlayMark, color: string) => renderMarkSvg(mark, color, "scratch", { fixed: true, place, height: H });
+    const box = marqueeBox && [xy(marqueeBox.x, marqueeBox.y), xy(marqueeBox.x2, marqueeBox.y2)];
+    const tip = sweepState && xy(...sweepState.cursor);
+    const wheel = gestureDrag && resolvePdfGesture(gestureProfile, gestureDrag.curClientX - gestureDrag.startClientX, gestureDrag.curClientY - gestureDrag.startClientY);
+    const target =
+      gestureDrag && wheel?.active
+        ? computeSnappedPlacement(gestureDrag.nx, gestureDrag.ny, gestureDrag.snappedNote, wheel.placement)
+        : null;
+    return (
+      <g className="pointer-events-none">
+        {sweepState && tip && sweepState.trail.length > 1 && (
+          <g>
+            <path
+              d={sweepState.trail
+                .map(([x, y], i) => {
+                  const [px, py] = xy(x, y);
+                  return `${i === 0 ? "M" : "L"} ${px.toFixed(1)} ${py.toFixed(1)}`;
+                })
+                .join(" ")}
+              fill="none"
+              stroke={sweepState.mode === "flip" ? "#f59e0b" : "#d4af6a"}
+              strokeWidth={3.2}
+              strokeOpacity={0.6}
+              strokeLinecap="round"
+              strokeDasharray="6 4"
+            />
+            <g transform={`translate(${tip[0] + 14}, ${tip[1] - 18})`}>
+              <rect
+                x={0}
+                y={-11}
+                width={sweepState.mode === "flip" ? 86 : 64}
+                height={20}
+                rx={6}
+                fill="#1a1816"
+                fillOpacity={0.92}
+                stroke="#d4af6a"
+                strokeWidth={1}
+              />
+              <text
+                x={sweepState.mode === "flip" ? 43 : 32}
+                y={-0.5}
+                fill="#e3c27d"
+                fontSize={10.5}
+                fontWeight={700}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontFamily="ui-monospace, monospace"
+              >
+                {sweepState.mode === "flip"
+                  ? `Flipped: ${sweepState.flippedCount}`
+                  : `Next: ${sweepState.nextBow === "down_bow" ? "⊓" : "∨"}`}
+              </text>
+            </g>
+          </g>
+        )}
+        {box && (
+          <rect
+            x={Math.min(box[0][0], box[1][0])}
+            y={Math.min(box[0][1], box[1][1])}
+            width={Math.abs(box[1][0] - box[0][0])}
+            height={Math.abs(box[1][1] - box[0][1])}
+            fill="rgba(212, 175, 106, 0.14)"
+            stroke="#d4af6a"
+            strokeWidth={1.5}
+            strokeDasharray="5 3"
+          />
+        )}
+        {draftSlur &&
+          draft(
+            {
+              id: "draft-slur",
+              type: "slur",
+              x: draftSlur.x,
+              y: draftSlur.y,
+              x2: draftSlur.x2,
+              y2: draftSlur.y2,
+              curveHeight: -0.022,
+              color: inkColor,
+            },
+            inkColor
+          )}
+        {draftSpanner &&
+          draft(
+            {
+              id: "draft-spanner",
+              type: draftSpanner.type,
+              x: draftSpanner.x,
+              y: draftSpanner.y,
+              x2: draftSpanner.x2,
+              y2: draftSpanner.y2,
+              text: draftSpanner.text,
+              color: newMarkColor(draftSpanner.type, markStyle, inkColor),
+            },
+            inkColor
+          )}
+        {draftStroke && renderStrokeSvg(draftStroke, "scratch", null, place, H, null)}
+        {/* The mark where letting go will put it */}
+        {gestureDrag && wheel && target && (
+          <g opacity={0.62}>
+            <line
+              x1={xy(gestureDrag.nx, gestureDrag.ny)[0]}
+              y1={xy(gestureDrag.nx, gestureDrag.ny)[1]}
+              x2={xy(target.x, target.y)[0]}
+              y2={xy(target.x, target.y)[1]}
+              stroke="#d4af6a"
+              strokeWidth={1.2}
+              strokeDasharray="3 3"
+            />
+            {draft(
+              {
+                id: "gesture-ghost",
+                type: wheel.markType,
+                x: target.x,
+                y: target.y,
+                text: wheel.markType === "down_bow" || wheel.markType === "up_bow" ? undefined : wheel.symbol,
+                color: newMarkColor(wheel.markType, markStyle, inkColor),
+                scale: 1,
+              },
+              newMarkColor(wheel.markType, markStyle, inkColor)
+            )}
+          </g>
+        )}
+      </g>
+    );
+  };
+  /** The note under the pen and the ring where a mark landed. `spot` gives percentages of the picture, null outside it */
+  const floatsOn = (
+    at: { fileId: number; page: number } | null,
+    spot: (x: number, y: number) => { left: number; top: number } | null
+  ) => {
+    const key = spotKey(at);
+    const note = hoveredSnapNote?.on === key && !gestureDrag && !sweepState ? hoveredSnapNote : null;
+    const noteAt = note && spot(note.x, note.y);
+    const dropAt = dropRipple?.on === key ? spot(dropRipple.x, dropRipple.y) : null;
+    const p = note && noteRecognitionActive ? pitchesByNoteId[note.id] : undefined;
+    return (
+      <>
+        {noteAt && (
+          <NoteHoverPulseReticle
+            leftPct={noteAt.left}
+            topPct={noteAt.top}
+            badgeText={p ? (p.aiVerified ? `✦ ${p.pitchName}` : p.pitchName) : undefined}
+          />
+        )}
+        {dropRipple && dropAt && (
+          <PlacementRipple key={dropRipple.id} leftPct={dropAt.left} topPct={dropAt.top} color={dropRipple.color} />
+        )}
+      </>
+    );
+  };
+  const onPage = (x: number, y: number) => {
+    const [px, py] = mapPoint(x, y);
+    return { left: px * 100, top: py * 100 };
+  };
+  /** The gesture wheel over the note it started from */
+  const gestureWheel = (leftPct: number, topPct: number, labelAbove = false) => {
+    if (!gestureDrag) return null;
+    const dx = gestureDrag.curClientX - gestureDrag.startClientX;
+    const dy = gestureDrag.curClientY - gestureDrag.startClientY;
+    const gp = resolvePdfGesture(gestureProfile, dx, dy);
+    const inkFor = (t: OverlayMarkType) => newMarkColor(t, markStyle, inkColor);
+    const p = noteRecognitionActive && gestureDrag.snappedNote ? pitchesByNoteId[gestureDrag.snappedNote.id] : undefined;
+    return (
+      <QuickGestureRadialHud
+        leftPct={leftPct}
+        topPct={topPct}
+        labelAbove={labelAbove}
+        profile={gestureProfile}
+        direction={gp.direction}
+        active={gp.active}
+        dx={dx}
+        dy={dy}
+        symbol={gp.symbol}
+        label={gp.label}
+        accentColor={inkFor(gp.markType)}
+        directionColors={
+          gestureProfile === "strings"
+            ? { down: inkFor("down_bow"), up: inkFor("up_bow"), right: inkFor("fingering"), left: inkFor("thumb") }
+            : { down: inkFor("text"), up: inkFor("text"), right: inkFor("fingering"), left: inkFor("fingering") }
+        }
+        fingerStepPx={gestureProfile === "strings" ? 22 : 20}
+        fontFamily={markFont}
+        fingerIndex={gp.fingerIndex}
+        maxFingers={gp.maxFingers}
+        notePitch={p ? (p.aiVerified ? `✦ ${p.pitchName}` : p.pitchName) : undefined}
+      />
+    );
+  };
+  const wheelAt = gestureDrag && desk ? desk.toScreen(gestureDrag.nx, gestureDrag.ny) : null;
+  /** The tools in hand work on the lines in Compare as well */
+  const comparePen: ComparePen | null =
+    annotating && !cleanup.active && stampingLandmarkId === null && tool !== "suggest_range"
+      ? {
+          cursor: penCursor,
+          down: penDownRef,
+          onDown: handleOverlayPointerDown,
+          onMove: handleOverlayPointerMove,
+          onUp: handleOverlayPointerUp,
+          onCancel: dropPen,
+          onLeave: () => {
+            if (!penDownRef.current) setHoveredSnapNote(null);
+          },
+          drafts: draftsOn,
+          floats: floatsOn,
+        }
+      : null;
+
   const stampingMark = stampingLandmarkId === null ? null : workLandmarks.find((w) => w.id === stampingLandmarkId);
   const ready = Boolean(pdfDoc) && !loadingPdf;
   /** The part the viewer was opened for, as a player would say it */
@@ -5889,13 +6396,24 @@ export function ScorePdfPreviewModal({
               canRedo={redoStack.length > 0}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              activeEditLayerId={activeEditLayerId}
-              ownedLayers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
-              onChangeActiveEditLayer={setActiveEditLayerId}
-              canSavePage={activeLayerDirty}
+              activeEditLayerId={onDesk.layerKey}
+              partName={showComparison ? (desk ? (partFiles.find((p) => p.file.id === desk.fileId)?.label ?? null) : openPartName) : null}
+              ownedLayers={(desk ? layersToWriteOn(desk.fileId) : ownedLayers).map((l) => ({
+                id: l.id,
+                title: l.id < 0 && !userId ? "Scratch layer" : l.title,
+              }))}
+              onChangeActiveEditLayer={(key) => {
+                setSelectedMarkIds(new Set());
+                if (!desk || desk.fileId === activeScoreFileId) setActiveEditLayerId(key);
+                else if (key !== "scratch") setPartLayers((prev) => ({ ...prev, [desk.fileId]: key }));
+              }}
+              allowScratch={!desk || desk.fileId === activeScoreFileId}
+              canSavePage={unsavedPages > 0}
               savingPage={savingPage}
-              unsavedPages={unsavedPages.length}
-              onSavePage={handleSaveActivePage}
+              unsavedPages={unsavedPages}
+              onSavePage={handleSaveMarks}
+              comparing={showComparison}
+              onToggleCompare={busyWithBars ? undefined : toggleCompare}
               selectedCount={selectedMarkIds.size}
               selectedHasBowings={selectedHasBowings}
               onCleanUp={startCleanup}
@@ -5946,7 +6464,7 @@ export function ScorePdfPreviewModal({
                   setPanel((p) => (p === "layers" ? p : null));
                   setAnnotating(true);
                 },
-                unsaved: activeLayerDirty,
+                unsaved: unsavedPages > 0,
                 disabled: !ready || pencil.active || busyWithBars,
                 icon: <PenLine className="h-5 w-5" aria-hidden />,
               }}
@@ -5963,8 +6481,8 @@ export function ScorePdfPreviewModal({
             >
               {panel === "layers" ? (
                 <LayersPanel
-                  layers={matchingLayers.map(layerRow)}
-                  others={otherEditionLayers.map((l) => ({ ...layerRow(l), part: l.score_files?.part_name || "Other part" }))}
+                  layers={matchingLayers.filter(worthListing).map(layerRow)}
+                  others={otherEditionLayers.filter(worthListing).map((l) => ({ ...layerRow(l), part: l.score_files?.part_name || "Other part" }))}
                   loading={loadingLayers}
                   unmatched={Boolean(pdfFile && matchStatus && !matchStatus.matched)}
                   signedIn={Boolean(accessToken)}
@@ -6238,23 +6756,17 @@ export function ScorePdfPreviewModal({
                     width={canvasDims.w}
                     height={canvasDims.h}
                     viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                    onPointerDown={handleOverlayPointerDown}
-                    onPointerMove={handleOverlayPointerMove}
+                    onPointerDown={(e) => handleOverlayPointerDown(e)}
+                    onPointerMove={(e) => handleOverlayPointerMove(e)}
                     onPointerUp={handleOverlayPointerUp}
+                    onPointerCancel={dropPen}
                     onPointerLeave={() => {
                       if (!gestureDrag && !draftSlur && !draftStroke && !draftSpanner && !sweepState) {
                         setHoveredSnapNote(null);
                       }
                     }}
                     className={`absolute inset-0 ${annotating ? "touch-none" : "pointer-events-none"}`}
-                    style={{
-                      cursor:
-                        tool === "select"
-                          ? "default"
-                          : tool === "eraser"
-                            ? "not-allowed"
-                            : "crosshair",
-                    }}
+                    style={{ cursor: penCursor }}
                   >
                     {/* Pass 1 (Bottom): Whiteout Masking Tape — ALWAYS underneath new markings! */}
                     {visibleLayerBuckets.map(({ key, fallback, marks, fixed }) => (
@@ -6375,150 +6887,7 @@ export function ScorePdfPreviewModal({
                       />
                     )}
 
-                    {/* Active Sweep Trail + Live Counter/Next Badge */}
-                    {sweepState && sweepState.trail.length > 1 && (
-                      <g className="pointer-events-none">
-                        <path
-                          d={sweepState.trail
-                            .map(
-                              ([x, y], i) =>
-                                `${i === 0 ? "M" : "L"} ${(x * SVG_W).toFixed(1)} ${(y * SVG_H).toFixed(1)}`
-                            )
-                            .join(" ")}
-                          fill="none"
-                          stroke={sweepState.mode === "flip" ? "#f59e0b" : "#d4af6a"}
-                          strokeWidth={3.2}
-                          strokeOpacity={0.6}
-                          strokeLinecap="round"
-                          strokeDasharray="6 4"
-                        />
-                        <g
-                          transform={`translate(${sweepState.cursor[0] * SVG_W + 14}, ${sweepState.cursor[1] * SVG_H - 18})`}
-                        >
-                          <rect
-                            x={0}
-                            y={-11}
-                            width={sweepState.mode === "flip" ? 86 : 64}
-                            height={20}
-                            rx={6}
-                            fill="#1a1816"
-                            fillOpacity={0.92}
-                            stroke="#d4af6a"
-                            strokeWidth={1}
-                          />
-                          <text
-                            x={sweepState.mode === "flip" ? 43 : 32}
-                            y={-0.5}
-                            fill="#e3c27d"
-                            fontSize={10.5}
-                            fontWeight={700}
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontFamily="ui-monospace, monospace"
-                          >
-                            {sweepState.mode === "flip"
-                              ? `Flipped: ${sweepState.flippedCount}`
-                              : `Next: ${sweepState.nextBow === "down_bow" ? "⊓" : "∨"}`}
-                          </text>
-                        </g>
-                      </g>
-                    )}
-
-                    {/* Active Marquee Selection Box */}
-                    {marqueeBox && (
-                      <rect
-                        x={Math.min(marqueeBox.x, marqueeBox.x2) * SVG_W}
-                        y={Math.min(marqueeBox.y, marqueeBox.y2) * SVG_H}
-                        width={Math.abs(marqueeBox.x2 - marqueeBox.x) * SVG_W}
-                        height={Math.abs(marqueeBox.y2 - marqueeBox.y) * SVG_H}
-                        fill="rgba(212, 175, 106, 0.14)"
-                        stroke="#d4af6a"
-                        strokeWidth={1.5}
-                        strokeDasharray="5 3"
-                        className="pointer-events-none"
-                      />
-                    )}
-
-                    {/* Active Draft Slur */}
-                    {draftSlur &&
-                      renderMarkSvg(
-                        {
-                          id: "draft-slur",
-                          type: "slur",
-                          x: draftSlur.x,
-                          y: draftSlur.y,
-                          x2: draftSlur.x2,
-                          y2: draftSlur.y2,
-                          curveHeight: -0.022,
-                          color: inkColor,
-                        },
-                        inkColor,
-                        "scratch"
-                      )}
-
-                    {/* Active Draft Spanner / Whiteout / Cut Box */}
-                    {draftSpanner &&
-                      renderMarkSvg(
-                        {
-                          id: "draft-spanner",
-                          type: draftSpanner.type,
-                          x: draftSpanner.x,
-                          y: draftSpanner.y,
-                          x2: draftSpanner.x2,
-                          y2: draftSpanner.y2,
-                          text: draftSpanner.text,
-                          color: newMarkColor(draftSpanner.type, markStyle, inkColor),
-                        },
-                        inkColor,
-                        "scratch"
-                      )}
-
-                    {/* Active Draft Freehand Stroke */}
-                    {draftStroke && renderStrokeSvg(draftStroke, "scratch")}
-
-                    {/* Live Ghost Mark Preview at exact snapped landing spot while dragging Quick Gesture */}
-                    {gestureDrag &&
-                      (() => {
-                        const dx = gestureDrag.curClientX - gestureDrag.startClientX;
-                        const dy = gestureDrag.curClientY - gestureDrag.startClientY;
-                        const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                        if (!gp.active) return null;
-                        const targetPos = computeSnappedPlacement(
-                          gestureDrag.nx,
-                          gestureDrag.ny,
-                          gestureDrag.snappedNote,
-                          gp.placement
-                        );
-                        return (
-                          <g className="pointer-events-none" opacity={0.62}>
-                            <line
-                              x1={gestureDrag.nx * SVG_W}
-                              y1={gestureDrag.ny * SVG_H}
-                              x2={targetPos.x * SVG_W}
-                              y2={targetPos.y * SVG_H}
-                              stroke="#d4af6a"
-                              strokeWidth={1.2}
-                              strokeDasharray="3 3"
-                            />
-                            {renderMarkSvg(
-                              {
-                                id: "gesture-ghost",
-                                type: gp.markType,
-                                x: targetPos.x,
-                                y: targetPos.y,
-                                text:
-                                  gp.markType === "down_bow" || gp.markType === "up_bow"
-                                    ? undefined
-                                    : gp.symbol,
-                                color: newMarkColor(gp.markType, markStyle, inkColor),
-                                scale: 1,
-                              },
-                              newMarkColor(gp.markType, markStyle, inkColor),
-                              "scratch"
-                            )}
-                          </g>
-                        );
-                      })()}
+                    {draftsOn(null, mapPoint, SVG_H)}
                   </svg>
 
                   {/* Phase 20: Stamped Boxed Rehearsal Letters & Section Badges on this PDF Page */}
@@ -6732,88 +7101,8 @@ export function ScorePdfPreviewModal({
                     );
                   })()}
 
-                {/* Screen-Pixel Crisp Animated Hover Pulse Reticle (+ Pitch Badge only in Admin Beta) */}
-                {hoveredSnapNote &&
-                  !gestureDrag &&
-                  !sweepState &&
-                  (() => {
-                    const p = noteRecognitionActive
-                      ? pitchesByNoteId[hoveredSnapNote.id]
-                      : undefined;
-                    const badge = p
-                      ? p.aiVerified
-                        ? `✦ ${p.pitchName}`
-                        : p.pitchName
-                      : undefined;
-                    return (
-                      <NoteHoverPulseReticle
-                        leftPct={hoveredSnapNote.x * 100}
-                        topPct={hoveredSnapNote.y * 100}
-                        badgeText={badge}
-                      />
-                    );
-                  })()}
-
-                {/* Golden Placement Confirmation Ripple */}
-                {dropRipple && (
-                  <PlacementRipple
-                    key={dropRipple.id}
-                    leftPct={dropRipple.leftPct}
-                    topPct={dropRipple.topPct}
-                    color={dropRipple.color}
-                  />
-                )}
-
-                {/* The gesture wheel (with the pitch only in the admin beta) */}
-                {gestureDrag &&
-                  (() => {
-                    const dx = gestureDrag.curClientX - gestureDrag.startClientX;
-                    const dy = gestureDrag.curClientY - gestureDrag.startClientY;
-                    const gp = resolvePdfGesture(gestureProfile, dx, dy);
-                    const p =
-                      noteRecognitionActive && gestureDrag.snappedNote
-                        ? pitchesByNoteId[gestureDrag.snappedNote.id]
-                        : undefined;
-                    const gesturePitch = p
-                      ? p.aiVerified
-                        ? `✦ ${p.pitchName}`
-                        : p.pitchName
-                      : undefined;
-                    return (
-                      <QuickGestureRadialHud
-                        leftPct={gestureDrag.nx * 100}
-                        topPct={gestureDrag.ny * 100}
-                        profile={gestureProfile}
-                        direction={gp.direction}
-                        active={gp.active}
-                        dx={dx}
-                        dy={dy}
-                        symbol={gp.symbol}
-                        label={gp.label}
-                        accentColor={newMarkColor(gp.markType, markStyle, inkColor)}
-                        directionColors={
-                          gestureProfile === "strings"
-                            ? {
-                                down: newMarkColor("down_bow", markStyle, inkColor),
-                                up: newMarkColor("up_bow", markStyle, inkColor),
-                                right: newMarkColor("fingering", markStyle, inkColor),
-                                left: newMarkColor("thumb", markStyle, inkColor),
-                              }
-                            : {
-                                down: newMarkColor("text", markStyle, inkColor),
-                                up: newMarkColor("text", markStyle, inkColor),
-                                right: newMarkColor("fingering", markStyle, inkColor),
-                                left: newMarkColor("fingering", markStyle, inkColor),
-                              }
-                        }
-                        fingerStepPx={gestureProfile === "strings" ? 22 : 20}
-                        fontFamily={markFont}
-                        fingerIndex={gp.fingerIndex}
-                        maxFingers={gp.maxFingers}
-                        notePitch={gesturePitch}
-                      />
-                    );
-                  })()}
+                {floatsOn(null, onPage)}
+                {gestureDrag && !desk && gestureWheel(onPage(gestureDrag.nx, gestureDrag.ny).left, onPage(gestureDrag.nx, gestureDrag.ny).top)}
               </div>
             </div>
           )}
@@ -6841,7 +7130,7 @@ export function ScorePdfPreviewModal({
                 <PencilBar
                   key={pdfFile?.name ?? "none"}
                   state={pencil}
-                  layers={ownedLayers.map((l) => ({ id: l.id, title: l.title }))}
+                  layers={ownedLayers.filter((l) => l.id > 0).map((l) => ({ id: l.id, title: l.title }))}
                   defaultTitle={pencilLayerName}
                   signedOut={!accessToken}
                   cannotSave={cannotSavePencil}
@@ -6951,6 +7240,8 @@ export function ScorePdfPreviewModal({
             view={compare}
             onView={setCompare}
             playingBar={barMap.isPlaying && barMap.active ? (barMap.measures[barMap.active.index]?.n ?? null) : null}
+            follow={!annotating}
+            pen={comparePen}
             marksOn={marksOnPage}
             drawMarks={drawMarksFor}
             isAdmin={isAdmin}
@@ -6966,6 +7257,13 @@ export function ScorePdfPreviewModal({
           </div>
         </div>
       </div>
+
+      {/* Over a line in Compare the wheel needs more room than the line has */}
+      {wheelAt && (
+        <div className="pointer-events-none fixed z-[45]" style={{ left: wheelAt[0], top: wheelAt[1] }}>
+          {gestureWheel(0, 0, wheelAt[1] + 120 > window.innerHeight)}
+        </div>
+      )}
 
       {leaveAsk && (
         <div className="opus-viewer-fade absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-4">

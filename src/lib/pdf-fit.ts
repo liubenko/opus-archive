@@ -1,3 +1,4 @@
+import type { PageNotationMap } from "./pdf-note-snap";
 import type { PageAlignmentMapping } from "./score-backbone";
 
 /**
@@ -35,4 +36,33 @@ export function rememberPdfFit(scoreFileId: number, file: File, offset: number, 
 export function readPdfFit(scoreFileId: number, file: File): PdfFit | null {
   const fit = all()[scoreFileId];
   return fit && fit.size === file.size ? fit : null;
+}
+
+/** Notes found on this copy of a page, where the edition has them: marks are stored that way */
+export function notationInEdition(map: PageNotationMap | null, fit: PageAlignmentMapping["transform"]): PageNotationMap | null {
+  if (!map || !fit) return map;
+  const x = (v: number) => (v - fit.offsetX) / fit.scaleX;
+  const y = (v: number) => (v - fit.offsetY) / fit.scaleY;
+  return {
+    ...map,
+    staves: map.staves.map((s) => ({
+      ...s,
+      topY: y(s.topY),
+      bottomY: y(s.bottomY),
+      staffSpace: s.staffSpace / fit.scaleY,
+      xStart: x(s.xStart),
+      xEnd: x(s.xEnd),
+      barlines: s.barlines?.map(x),
+    })),
+    notes: map.notes.map((n) => ({
+      ...n,
+      x: x(n.x),
+      y: y(n.y),
+      w: n.w / fit.scaleX,
+      h: n.h / fit.scaleY,
+      staffTopY: y(n.staffTopY),
+      staffBottomY: y(n.staffBottomY),
+      staffSpace: n.staffSpace / fit.scaleY,
+    })),
+  };
 }
