@@ -309,6 +309,8 @@ export function WorkImslpEditions({
   const [layers, setLayers] = useState<ScoreLayerWithFile[]>([]);
   const [bundles, setBundles] = useState<ScoreEditionBundle[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Lists of parts and layers being read again */
+  const [refreshing, setRefreshing] = useState(0);
   const [userId, setUserId] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -368,27 +370,32 @@ export function WorkImslpEditions({
       const headers: Record<string, string> = token
         ? { Authorization: `Bearer ${token}` }
         : {};
-      const [filesRes, layersRes, bundlesRes] = await Promise.all([
-        fetch(`/api/v1/scores/files?work_id=${workId}&limit=100`).then((r) =>
-          r.ok ? (r.json() as Promise<{ files?: ScoreFileWithCount[] }>) : { files: [] }
-        ),
-        fetch(`/api/v1/scores/layers?work_id=${workId}&limit=50`, { headers }).then((r) =>
-          r.ok ? (r.json() as Promise<{ layers?: ScoreLayerWithFile[] }>) : { layers: [] }
-        ),
-        fetch(`/api/v1/scores/editions?work_id=${workId}&limit=20`, { headers }).then((r) =>
-          r.ok ? (r.json() as Promise<{ editions?: ScoreEditionBundle[] }>) : { editions: [] }
-        ),
-      ]);
-      const nextFiles = filesRes.files ?? [];
-      const nextLayers = layersRes.layers ?? [];
-      const nextBundles = bundlesRes.editions ?? [];
-      setScoreFiles(nextFiles);
-      setLayers(nextLayers);
-      setBundles(nextBundles);
-      if (nextFiles.length > 0 && !newScoreFileId) {
-        setNewScoreFileId(String(nextFiles[0].id));
+      setRefreshing((n) => n + 1);
+      try {
+        const [filesRes, layersRes, bundlesRes] = await Promise.all([
+          fetch(`/api/v1/scores/files?work_id=${workId}&limit=100`).then((r) =>
+            r.ok ? (r.json() as Promise<{ files?: ScoreFileWithCount[] }>) : { files: [] }
+          ),
+          fetch(`/api/v1/scores/layers?work_id=${workId}&limit=50`, { headers }).then((r) =>
+            r.ok ? (r.json() as Promise<{ layers?: ScoreLayerWithFile[] }>) : { layers: [] }
+          ),
+          fetch(`/api/v1/scores/editions?work_id=${workId}&limit=20`, { headers }).then((r) =>
+            r.ok ? (r.json() as Promise<{ editions?: ScoreEditionBundle[] }>) : { editions: [] }
+          ),
+        ]);
+        const nextFiles = filesRes.files ?? [];
+        const nextLayers = layersRes.layers ?? [];
+        const nextBundles = bundlesRes.editions ?? [];
+        setScoreFiles(nextFiles);
+        setLayers(nextLayers);
+        setBundles(nextBundles);
+        if (nextFiles.length > 0 && !newScoreFileId) {
+          setNewScoreFileId(String(nextFiles[0].id));
+        }
+        return { files: nextFiles, layers: nextLayers };
+      } finally {
+        setRefreshing((n) => n - 1);
       }
-      return { files: nextFiles, layers: nextLayers };
     },
     [workId, newScoreFileId]
   );
@@ -2376,6 +2383,7 @@ export function WorkImslpEditions({
         initialFile={selectedLocalPdf}
         targetPartContext={targetPartContext}
         layers={layers}
+        layersLoading={loading || refreshing > 0}
         scoreFiles={scoreFiles}
         userId={userId}
         accessToken={accessToken}

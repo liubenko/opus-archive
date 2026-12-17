@@ -38,17 +38,18 @@ import {
 } from "@/components/ScorePdfLayerTools";
 import { PencilBar, PencilOverlay, usePencilPhoto, type PencilTarget } from "@/components/ScorePdfPencil";
 import {
-  countSigns,
+  asSign,
   historyOf,
   inkOf,
   isCurrent,
   marksAt,
+  moveSign,
   rememberDeleted,
   signOf,
+  signsIn,
   stampTime,
   toPencil,
   toPrinted,
-  withoutSign,
   type Look,
   type PhotoVersion,
 } from "@/lib/pencil-history";
@@ -158,7 +159,9 @@ import {
   type PdfGestureProfile,
   type PdfSweepMode,
   type PdfToolMode,
+  type SelectedPencil,
 } from "@/components/ScorePdfToolbar";
+import type { BowSign } from "@/lib/pencil-signs";
 import {
   NoteHoverPulseReticle,
   PlacementRipple,
@@ -234,6 +237,8 @@ interface ScorePdfPreviewModalProps {
   initialFile?: File | null;
   targetPartContext?: TargetPartPreviewContext | null;
   layers: PreviewLayerItem[];
+  /** The list of layers is still being read */
+  layersLoading?: boolean;
   scoreFiles: ScoreFile[];
   userId: string | null;
   accessToken: string | null;
@@ -521,6 +526,7 @@ export function ScorePdfPreviewModal({
   initialFile,
   targetPartContext,
   layers: savedLayers,
+  layersLoading = false,
   scoreFiles,
   userId,
   accessToken,
@@ -2155,7 +2161,7 @@ export function ScorePdfPreviewModal({
   // ---- Photo history of a pencilled layer ----
   /** The photo session on the page, with what it changed */
   const [photoView, setPhotoView] = useState<{ layerId: number; stamp: string } | null>(null);
-  /** Layers shown as handwriting although they have printed signs */
+  /** Other people's layers shown as handwriting although they have printed signs */
   const [handwritten, setHandwritten] = useState<Set<number>>(new Set());
   const photoVersions = useMemo(() => {
     const out = new Map<number, PhotoVersion[]>();
@@ -2263,6 +2269,12 @@ export function ScorePdfPreviewModal({
   /** Where this photo is stored, and whether the layer was made for it */
   const storedPencilRef = useRef<{ layerId: number; created: boolean } | null>(null);
   const savingPencilRef = useRef(false);
+  /** Until the reader's layers are here, a photo of the same part would start a second layer */
+  const lookingUpLayers =
+    pencil.active &&
+    !cannotSavePencil &&
+    pencil.savedTo === null &&
+    (loadingPdf || layersLoading || ownedLayers.some((l) => l.id > 0 && !layerPagesById[l.id]));
   const pencilHasNews =
     pencil.active &&
     !cannotSavePencil &&
@@ -2329,11 +2341,11 @@ export function ScorePdfPreviewModal({
     }
   };
   useEffect(() => {
-    if (!pencilHasNews || pencil.busy || savingPencil) return;
+    if (!pencilHasNews || pencil.busy || savingPencil || lookingUpLayers) return;
     const timer = window.setTimeout(() => void savePencil(), pencil.savedTo === null ? 0 : 500);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pencilHasNews, pencil.busy, pencil.version, pencil.savedTo, savingPencil]);
+  }, [pencilHasNews, pencil.busy, pencil.version, pencil.savedTo, savingPencil, lookingUpLayers]);
   useEffect(() => {
     if (pencil.active) return;
     sentPencilRef.current = null;
@@ -2412,7 +2424,7 @@ export function ScorePdfPreviewModal({
     (pencil.active && pencil.kept > 0 && pencil.savedTo === null) ||
     Object.values(scratchPages).some((b) => b.marks.some((m) => m.takenOn && isCurrent(m)));
   const leave = async (then: () => void): Promise<void> => {
-    if (savingPencilRef.current) {
+    if (savingPencilRef.current || (pencilHasNews && lookingUpLayers)) {
       await new Promise((done) => window.setTimeout(done, 120));
       return leaveRef.current(then);
     }
@@ -2622,13 +2634,15 @@ export function ScorePdfPreviewModal({
     const clones: OverlayMark[] = chosen.map((m) => {
       const id = uid("dup");
       newIds.push(id);
+      const x = Number(Math.max(0.01, Math.min(0.99, m.x + shiftX)).toFixed(4));
       return {
         ...m,
+        ...moveSign(m, x - m.x, 0),
         id,
         // A copy isn't on the paper
         takenOn: undefined,
         written: undefined,
-        x: Number(Math.max(0.01, Math.min(0.99, m.x + shiftX)).toFixed(4)),
+        x,
         x2:
           typeof m.x2 === "number"
             ? Number(Math.max(0.01, Math.min(0.99, m.x2 + shiftX)).toFixed(4))
@@ -4164,10 +4178,13 @@ export function ScorePdfPreviewModal({
           marks: b.marks.map((m) => {
             const orig = groupDrag.origins[m.id];
             if (!orig) return m;
+            const x = Number(Math.max(0.01, Math.min(0.99, orig.x + dx)).toFixed(4));
+            const y = Number(Math.max(0.01, Math.min(0.99, orig.y + dy)).toFixed(4));
             return {
               ...m,
-              x: Number(Math.max(0.01, Math.min(0.99, orig.x + dx)).toFixed(4)),
-              y: Number(Math.max(0.01, Math.min(0.99, orig.y + dy)).toFixed(4)),
+              ...moveSign(m, x - m.x, y - m.y),
+              x,
+              y,
               x2:
                 typeof orig.x2 === "number"
                   ? Number(Math.max(0.01, Math.min(0.99, orig.x2 + dx)).toFixed(4))
@@ -5601,6 +5618,30 @@ export function ScorePdfPreviewModal({
       (m) => selectedMarkIds.has(m.id) && (m.type === "down_bow" || m.type === "up_bow")
     );
 
+  // Pencil lifted off a photo can still be told what it is after it was saved
+  const pencilPicked = activeBucketForSelection.marks.filter((m) => selectedMarkIds.has(m.id) && inkOf(m));
+  const selectedPencil: SelectedPencil | null = pencilPicked.length
+    ? {
+        // Several that weren't recognised can be named together
+        one: pencilPicked.length === selectedMarkIds.size && (pencilPicked.length === 1 || pencilPicked.every((m) => !signOf(m))),
+        now: pencilPicked[0].written ? signOf(pencilPicked[0]) : null,
+        canPrint: pencilPicked.some((m) => !m.written && m.printed),
+        canWrite: pencilPicked.some((m) => m.written),
+      }
+    : null;
+  const showSelectedAs = (sign: BowSign | "recognised" | null) => {
+    const aspect = onDesk.height / SVG_W;
+    const to = (m: OverlayMark) => {
+      if (sign === "recognised") return m.written ? m : toPrinted(m);
+      // A group goes back to pencil for now; a single mark that is called pencil stays pencil
+      if (sign === null && !selectedPencil?.one) return toPencil(m);
+      return (m.written ? signOf(m) : null) === sign ? m : asSign(m, sign, aspect);
+    };
+    const next = new Map(pencilPicked.map((m) => [m.id, to(m)]));
+    if (pencilPicked.every((m) => next.get(m.id) === m)) return;
+    mutateActivePage((b) => ({ ...b, marks: b.marks.map((m) => next.get(m.id) ?? m) }));
+  };
+
   // Separate Whiteout masks (rendered underneath!) from foreground marks across all visible layers
   const visibleLayerBuckets: {
     key: number | "scratch";
@@ -5661,12 +5702,31 @@ export function ScorePdfPreviewModal({
   const showComparison = Boolean(compare && pdfDoc && !pencil.active && !busyWithBars);
   /** A blank layer counts once something is on it */
   const worthListing = (l: ScoreLayer) => l.id > 0 || hasContent(layerPagesById[l.id]);
+  const signsOf = (layerId: number) => signsIn(Object.values(layerPagesById[layerId] ?? {}).flatMap((b) => b.marks));
+  const withLayer = (id: number, then: (layer: ScoreLayer) => void) => {
+    const layer = layers.find((l) => l.id === id);
+    if (layer) then(layer);
+  };
+  const printSigns = (id: number, print: boolean) =>
+    withLayer(id, (l) => {
+      if (!isMine(l)) {
+        setHandwritten((prev) => {
+          const next = new Set(prev);
+          if (print) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+        return;
+      }
+      if (!visibleLayerIds.has(id)) toggleLayerVisibility(id);
+      void convertLayer(l, print);
+    });
   const layerRow = (layer: ScoreLayer): LayerRow => {
     const pagesMap = layerPagesById[layer.id] ?? {};
     const owned = isMine(layer);
     const ink = inkOfLayer(layer.id);
     const versions = photoVersions.get(layer.id) ?? [];
-    const live = versions.length ? Object.values(pagesMap).flatMap((b) => b.marks.filter(isCurrent)) : [];
+    const signs = signsOf(layer.id);
     return {
       id: layer.id,
       title: layer.title,
@@ -5683,14 +5743,9 @@ export function ScorePdfPreviewModal({
       canFork: !owned && Boolean(accessToken),
       versions,
       openVersion: photoView?.layerId === layer.id ? photoView.stamp : null,
-      toPrint: countSigns(live.filter((m) => m.type === "pencil").map(signOf)) || null,
-      printed: live.some((m) => m.written),
-      handwriting: handwritten.has(layer.id),
+      // Someone else's pencil can't be printed, but their printed signs can be looked at as pencil
+      signs: owned || !signs ? signs : signs.as === "pencil" ? null : { ...signs, as: handwritten.has(layer.id) ? "pencil" : "printed" },
     };
-  };
-  const withLayer = (id: number, then: (layer: ScoreLayer) => void) => {
-    const layer = layers.find((l) => l.id === id);
-    if (layer) then(layer);
   };
   const togglePanel = (id: ViewerPanelId) => {
     setOpenBarMenu(null);
@@ -6418,15 +6473,8 @@ export function ScorePdfPreviewModal({
               selectedHasBowings={selectedHasBowings}
               onCleanUp={startCleanup}
               onFlipSelectedBowings={handleFlipSelectedBowings}
-              onSelectedToPencil={
-                activeBucketForSelection.marks.some((m) => m.written && selectedMarkIds.has(m.id))
-                  ? () =>
-                      mutateActivePage((b) => ({
-                        ...b,
-                        marks: b.marks.map((m) => (m.written && selectedMarkIds.has(m.id) ? withoutSign(toPencil(m)) : m)),
-                      }))
-                  : undefined
-              }
+              selectedPencil={selectedPencil}
+              onSelectedAs={showSelectedAs}
               onDuplicateSelected={handleDuplicateSelected}
               onDeleteSelected={handleDeleteSelected}
               noteRecognitionBetaEnabled={noteRecognitionActive}
@@ -6491,27 +6539,21 @@ export function ScorePdfPreviewModal({
                   onToggle={toggleLayerVisibility}
                   onPage={(p) => numPages > 0 && setCurrentPage(Math.max(1, Math.min(numPages, p - pageOffset)))}
                   onInk={(id, c) => withLayer(id, (l) => void setInkOfLayer(l, c))}
-                  onHandwriting={(id, on) =>
-                    setHandwritten((prev) => {
-                      const next = new Set(prev);
-                      if (on) next.add(id);
-                      else next.delete(id);
-                      return next;
-                    })
-                  }
-                  onConvert={(id, toPrint) => withLayer(id, (l) => void convertLayer(l, toPrint))}
+                  onPrintSigns={printSigns}
                   onOpenVersion={openPhotoVersion}
                   onFork={(id) => withLayer(id, (l) => void handleForkIntoEditable(l))}
                 />
               ) : panel === "photos" ? (
                 <PhotosPanel
-                  layers={openPhotoLayers}
+                  layers={openPhotoLayers.map((l) => ({ ...l, signs: ownedLayers.some((o) => o.id === l.layerId) ? signsOf(l.layerId) : null }))}
                   others={partFiles.flatMap(({ file, label }) => {
                     const own = file.id === activeScoreFileId ? [] : photoLayersOf(file.id);
                     return own.length ? [{ fileId: file.id, label, last: lastPhoto(own) }] : [];
                   })}
                   open={photoView}
                   signedIn={Boolean(accessToken)}
+                  saving={savingPencil}
+                  onPrintSigns={printSigns}
                   onAdd={() => photoPickerRef.current?.click()}
                   onOpenVersion={openPhotoVersion}
                   onOpenPart={(id) => void openPart(id)}
@@ -7135,6 +7177,7 @@ export function ScorePdfPreviewModal({
                   signedOut={!accessToken}
                   cannotSave={cannotSavePencil}
                   note={listsPartOnSave && accessToken ? "This IMSLP part is new here, so it is listed in the archive as well." : null}
+                  lookingUp={lookingUpLayers && pencil.kept > 0}
                   saving={savingPencil}
                   failed={pencilError}
                   ink={inkOfLayer(pencil.target)}

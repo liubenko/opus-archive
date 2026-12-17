@@ -68,6 +68,12 @@ export interface PrintedSign {
   x2?: number;
   y2?: number;
   curveHeight?: number;
+  /** How the reader had adjusted the printed sign, kept while it is shown as pencil */
+  curveShift?: number;
+  scale?: number;
+  anchorY?: number;
+  anchorY2?: number;
+  anchorOffset?: number;
 }
 
 /** The handwriting a printed sign was made from: its box, outline and colour */

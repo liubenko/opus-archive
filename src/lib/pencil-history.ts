@@ -49,13 +49,24 @@ export function toPrinted(m: OverlayMark, as: PrintedSign | undefined = m.printe
   return { ...rest, ...as, color: ink.color, written: ink };
 }
 
-/** The same mark as it was written. The sign it stood for is remembered. */
+/** The same mark as it was written. The sign it stood for is remembered, the way the reader left it. */
 export function toPencil(m: OverlayMark): OverlayMark {
   if (!m.written || !isBowSign(m.type)) return m;
-  const { written, type, curveHeight, curveShift: _s, anchorY: _a, anchorY2: _b, anchorOffset: _o, scale: _sc, ...rest } = m;
+  const { written, type, curveHeight, curveShift, anchorY, anchorY2, anchorOffset, scale, ...rest } = m;
   const printed: PrintedSign = { type, x: m.x, y: m.y };
-  if (type === "slur") Object.assign(printed, { x2: m.x2, y2: m.y2, curveHeight });
+  if (scale !== undefined) printed.scale = scale;
+  if (type === "slur") Object.assign(printed, { x2: m.x2, y2: m.y2, curveHeight, curveShift, anchorY, anchorY2, anchorOffset });
   return { ...rest, ...written, type: "pencil", printed };
+}
+
+/** Pencil that was moved by this much takes the sign it was read as along */
+export function moveSign({ printed }: OverlayMark, dx: number, dy: number): Pick<OverlayMark, "printed"> {
+  if (!printed) return {};
+  const by = (v: number | undefined, d: number) => (v === undefined ? undefined : v + d);
+  const { x, y, x2, y2, anchorY, anchorY2 } = printed;
+  return {
+    printed: { ...printed, x: x + dx, y: y + dy, x2: by(x2, dx), y2: by(y2, dy), anchorY: by(anchorY, dy), anchorY2: by(anchorY2, dy) },
+  };
 }
 
 const isBowSign = (t: string): t is BowSign => t === "down_bow" || t === "up_bow" || t === "slur";
@@ -344,6 +355,26 @@ export function shown(i: ReviewItem, c: ReviewChoices, aspect: number): OverlayM
   const as = said ? signAs(pencil, said, aspect) : pencil.printed;
   if (!as) return pencil;
   return c.print || i.mark.written ? toPrinted({ ...pencil, printed: as }) : { ...pencil, printed: as };
+}
+
+/** A mark as the sign the reader names; null = plain pencil, also when the rest of its layer is printed */
+export function asSign(m: OverlayMark, sign: BowSign | null, aspect: number): OverlayMark {
+  if (!inkOf(m)) return m;
+  const pencil = toPencil(m);
+  return sign ? toPrinted(pencil, signAs(pencil, sign, aspect)) : withoutSign(pencil);
+}
+
+/** The recognised signs of a layer, and how they are shown */
+export interface LayerSigns {
+  /** "24 down-bows and 18 slurs" */
+  found: string;
+  as: "pencil" | "printed" | "mixed";
+}
+export function signsIn(marks: OverlayMark[]): LayerSigns | null {
+  const own = marks.filter((m) => isCurrent(m) && inkOf(m) && signOf(m));
+  if (own.length === 0) return null;
+  const printed = own.filter((m) => m.written).length;
+  return { found: countSigns(own.map(signOf)), as: printed === 0 ? "pencil" : printed === own.length ? "printed" : "mixed" };
 }
 
 /** Plain pencil that is no longer offered as a sign */

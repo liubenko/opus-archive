@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Check, Image as ImageIcon, Loader2, X } from "lucide-react";
 import { FLOAT, VButton, VFloatBar, VFOCUS, VIcon, VSegmented, VSep, WELL } from "@/components/ScoreViewerUi";
 import { placeMaskPath } from "@/components/ScorePdfCleanup";
-import { ADDED, ChangeCount, ERASED, InkPicker, shortDate } from "@/components/ScorePdfLayerTools";
+import { ADDED, ChangeCount, ERASED, InkPicker, shortDate, SignSwitch } from "@/components/ScorePdfLayerTools";
 import {
   composePage,
   countSigns,
@@ -478,7 +478,7 @@ export function usePencilPhoto({
 export type PencilPhotoState = ReturnType<typeof usePencilPhoto>;
 
 /** The bow signs and slur as small icons */
-function SignIcon({ sign }: { sign: BowSign }) {
+export function SignIcon({ sign }: { sign: BowSign }) {
   const d = { down_bow: "M4 13V4h8v9", up_bow: "M4 3l4 10 4-10", slur: "M2 11c3-6 9-6 12 0" }[sign];
   return (
     <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -487,7 +487,7 @@ function SignIcon({ sign }: { sign: BowSign }) {
     </svg>
   );
 }
-const SIGNS: { sign: BowSign; name: string }[] = [
+export const SIGNS: { sign: BowSign; name: string }[] = [
   { sign: "down_bow", name: "Down-bow" },
   { sign: "up_bow", name: "Up-bow" },
   { sign: "slur", name: "Slur" },
@@ -729,6 +729,7 @@ export function PencilBar({
   signedOut,
   cannotSave,
   note,
+  lookingUp,
   saving,
   failed,
   ink,
@@ -749,6 +750,8 @@ export function PencilBar({
   cannotSave: string | null;
   /** Something else saving will do */
   note: string | null;
+  /** The reader's layers are still being read, so it isn't known yet where this belongs */
+  lookingUp: boolean;
   saving: boolean;
   /** Why the last save didn't work */
   failed: string | null;
@@ -770,7 +773,7 @@ export function PencilBar({
   const layerName = layers.find((l) => l.id === savedTo)?.title ?? defaultTitle;
 
   const line = "flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-2 pt-1.5";
-  const savedNote = !cannotSave && (failed || saving || savedTo !== null);
+  const savedNote = !cannotSave && (failed || saving || lookingUp || savedTo !== null);
 
   return (
     <VFloatBar label="Pencil from a photo">
@@ -861,10 +864,10 @@ export function PencilBar({
                 Try again
               </VButton>
             </>
-          ) : saving ? (
+          ) : saving || lookingUp ? (
             <span className="inline-flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
-              Saving
+              {saving ? "Saving" : "Looking up your layers"}
             </span>
           ) : (
             <span className="inline-flex items-center gap-2">
@@ -900,9 +903,7 @@ export function PencilBar({
           <span className="tabular-nums">
             {signs} found{pages.length > 1 ? ` on ${pages.length} pages` : ""}
           </span>
-          <VButton size="sm" kind="soft" onClick={() => state.setPrint(!print)}>
-            {print ? "Show as pencil" : "Change to printed signs"}
-          </VButton>
+          <SignSwitch label="Show the signs as" as={print ? "printed" : "pencil"} onChange={state.setPrint} />
         </div>
       )}
       {!busy && review?.older && (

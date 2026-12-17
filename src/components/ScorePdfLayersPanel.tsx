@@ -4,9 +4,9 @@
 
 import { useState } from "react";
 import { ChevronDown, GitFork, Loader2 } from "lucide-react";
-import { InkPicker, PhotoHistory } from "@/components/ScorePdfLayerTools";
-import { VButton, VFOCUS, VSegmented, VSlider, VStepper, VSwitch } from "@/components/ScoreViewerUi";
-import type { PhotoVersion } from "@/lib/pencil-history";
+import { InkPicker, PhotoHistory, SignSwitch } from "@/components/ScorePdfLayerTools";
+import { VButton, VFOCUS, VSlider, VStepper, VSwitch } from "@/components/ScoreViewerUi";
+import type { LayerSigns, PhotoVersion } from "@/lib/pencil-history";
 
 export interface LayerRow {
   id: number;
@@ -26,12 +26,8 @@ export interface LayerRow {
   canFork: boolean;
   versions: PhotoVersion[];
   openVersion: string | null;
-  /** "12 down-bows, 3 slurs" still shown as handwriting */
-  toPrint: string | null;
-  /** Some signs were changed from pencil to print */
-  printed: boolean;
-  /** …and are shown as handwriting again */
-  handwriting: boolean;
+  /** Bowings and slurs recognised in the pencil, if it can be shown both ways */
+  signs: LayerSigns | null;
 }
 
 const kind = (t: string) => t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -84,8 +80,7 @@ export function LayersPanel({
   onToggle,
   onPage,
   onInk,
-  onHandwriting,
-  onConvert,
+  onPrintSigns,
   onOpenVersion,
   onFork,
 }: {
@@ -100,8 +95,7 @@ export function LayersPanel({
   onToggle: (id: number, keepOthers: boolean) => void;
   onPage: (page: number) => void;
   onInk: (id: number, color: string | null) => void;
-  onHandwriting: (id: number, on: boolean) => void;
-  onConvert: (id: number, toPrint: boolean) => void;
+  onPrintSigns: (id: number, print: boolean) => void;
   onOpenVersion: (id: number, v: PhotoVersion | null) => void;
   onFork: (id: number) => void;
 }) {
@@ -147,39 +141,18 @@ export function LayersPanel({
                     </div>
                   )}
                   <InkPicker value={l.ink} onChange={(c) => onInk(l.id, c)} label={`Colour of ${l.title}`} />
-                  {l.printed && (
-                    <VSegmented
-                      label="Show the signs as"
-                      value={l.handwriting ? "hand" : "print"}
-                      options={[
-                        { value: "print", label: "Printed signs" },
-                        { value: "hand", label: "Handwriting" },
-                      ]}
-                      onChange={(v) => onHandwriting(l.id, v === "hand")}
-                    />
-                  )}
-                  {l.owned && l.toPrint && (
-                    <div className="text-xs leading-relaxed text-stone-400">
-                      {l.toPrint} in pencil.{" "}
-                      <button
-                        type="button"
+                  {l.signs && (
+                    <div className="space-y-1.5">
+                      <SignSwitch
+                        label={`Signs of ${l.title}`}
+                        as={l.signs.as}
                         disabled={saving}
-                        onClick={() => onConvert(l.id, true)}
-                        className={`rounded font-medium text-[#e3c27d] hover:text-[#f3efe6] cursor-pointer disabled:opacity-40 ${VFOCUS}`}
-                      >
-                        Change to printed signs
-                      </button>
+                        onChange={(print) => onPrintSigns(l.id, print)}
+                      />
+                      <p className="text-xs leading-relaxed text-stone-400">
+                        {l.signs.found} found.{l.owned && " To correct one, press Annotate and select it."}
+                      </p>
                     </div>
-                  )}
-                  {l.owned && l.printed && l.handwriting && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => onConvert(l.id, false)}
-                      className={`rounded text-xs font-medium text-[#e3c27d] hover:text-[#f3efe6] cursor-pointer disabled:opacity-40 ${VFOCUS}`}
-                    >
-                      Keep all of it as pencil
-                    </button>
                   )}
                   {l.versions.length > 0 && (
                     <PhotoHistory versions={l.versions} open={l.openVersion} onOpen={(v) => onOpenVersion(l.id, v)} />

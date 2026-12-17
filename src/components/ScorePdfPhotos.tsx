@@ -1,9 +1,9 @@
 "use client";
 
 import { Camera, ChevronRight, Rows3 } from "lucide-react";
-import { PhotoHistory, shortDate } from "@/components/ScorePdfLayerTools";
+import { PhotoHistory, shortDate, SignSwitch } from "@/components/ScorePdfLayerTools";
 import { VButton, VFOCUS } from "@/components/ScoreViewerUi";
-import type { PhotoVersion } from "@/lib/pencil-history";
+import type { LayerSigns, PhotoVersion } from "@/lib/pencil-history";
 
 /** Everything photographed for this work: the dated versions of the open part, then the other parts. */
 
@@ -12,6 +12,8 @@ export interface PhotoLayer {
   title: string;
   /** Newest first */
   versions: PhotoVersion[];
+  /** What was recognised in it, if this reader can change how it is shown */
+  signs: LayerSigns | null;
 }
 export interface PhotoPart {
   fileId: number;
@@ -25,6 +27,8 @@ export function PhotosPanel({
   others,
   open,
   signedIn,
+  saving,
+  onPrintSigns,
   onAdd,
   onOpenVersion,
   onOpenPart,
@@ -35,6 +39,8 @@ export function PhotosPanel({
   /** The version on the page */
   open: { layerId: number; stamp: string } | null;
   signedIn: boolean;
+  saving: boolean;
+  onPrintSigns: (layerId: number, print: boolean) => void;
   onAdd: () => void;
   onOpenVersion: (layerId: number, version: PhotoVersion | null) => void;
   onOpenPart: (fileId: number) => void;
@@ -47,15 +53,29 @@ export function PhotosPanel({
           Photograph a marked page of this part. Its bowings are lifted off the paper and kept here under the date of the photo.
         </p>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {layers.map((l) => (
-            <PhotoHistory
-              key={l.layerId}
-              label={layers.length > 1 ? l.title : null}
-              versions={l.versions}
-              open={open?.layerId === l.layerId ? open.stamp : null}
-              onOpen={(v) => onOpenVersion(l.layerId, v)}
-            />
+            <div key={l.layerId}>
+              <PhotoHistory
+                label={layers.length > 1 ? l.title : null}
+                versions={l.versions}
+                open={open?.layerId === l.layerId ? open.stamp : null}
+                onOpen={(v) => onOpenVersion(l.layerId, v)}
+              />
+              {l.signs && (
+                <div className="mt-2 space-y-1.5">
+                  <SignSwitch
+                    label={`Signs of ${l.title}`}
+                    as={l.signs.as}
+                    disabled={saving}
+                    onChange={(print) => onPrintSigns(l.layerId, print)}
+                  />
+                  <p className="text-xs leading-relaxed text-stone-400">
+                    {l.signs.found} found. To correct one, press Annotate and select it.
+                  </p>
+                </div>
+              )}
+            </div>
           ))}
         </div>
       )}

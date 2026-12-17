@@ -1,8 +1,8 @@
 "use client";
 
 import { Pipette } from "lucide-react";
-import { VButton, VFloatBar, VFOCUS } from "@/components/ScoreViewerUi";
-import { stampTime, type PhotoVersion } from "@/lib/pencil-history";
+import { VButton, VFloatBar, VFOCUS, VSegmented } from "@/components/ScoreViewerUi";
+import { stampTime, type LayerSigns, type PhotoVersion } from "@/lib/pencil-history";
 
 /** One colour for a whole layer, and the photo history of a pencilled one. */
 
@@ -86,6 +86,32 @@ export function InkPicker({ value, onChange, label }: { value: string | null; on
         />
       </label>
     </div>
+  );
+}
+
+/** Recognised bowings and slurs as they were written, or as printed signs. The same switch wherever pencil is listed */
+export function SignSwitch({
+  as,
+  label,
+  disabled,
+  onChange,
+}: {
+  as: LayerSigns["as"];
+  label: string;
+  disabled?: boolean;
+  onChange: (print: boolean) => void;
+}) {
+  return (
+    <VSegmented<LayerSigns["as"]>
+      label={label}
+      value={as}
+      disabled={disabled}
+      options={[
+        { value: "pencil", label: "Pencil" },
+        { value: "printed", label: "Printed signs" },
+      ]}
+      onChange={(v) => v !== as && onChange(v === "printed")}
+    />
   );
 }
 
