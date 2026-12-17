@@ -4,9 +4,9 @@
 
 import { useState } from "react";
 import { ChevronDown, GitFork, Loader2 } from "lucide-react";
-import { InkPicker, PhotoHistory, SignSwitch } from "@/components/ScorePdfLayerTools";
+import { InkPicker, SignSwitch } from "@/components/ScorePdfLayerTools";
 import { VButton, VFOCUS, VSlider, VStepper, VSwitch } from "@/components/ScoreViewerUi";
-import type { LayerSigns, PhotoVersion } from "@/lib/pencil-history";
+import type { LayerSigns } from "@/lib/pencil-history";
 
 export interface LayerRow {
   id: number;
@@ -24,8 +24,6 @@ export interface LayerRow {
   pages: number[];
   owned: boolean;
   canFork: boolean;
-  versions: PhotoVersion[];
-  openVersion: string | null;
   /** Bowings and slurs recognised in the pencil, if it can be shown both ways */
   signs: LayerSigns | null;
 }
@@ -81,7 +79,6 @@ export function LayersPanel({
   onPage,
   onInk,
   onPrintSigns,
-  onOpenVersion,
   onFork,
 }: {
   layers: LayerRow[];
@@ -96,7 +93,6 @@ export function LayersPanel({
   onPage: (page: number) => void;
   onInk: (id: number, color: string | null) => void;
   onPrintSigns: (id: number, print: boolean) => void;
-  onOpenVersion: (id: number, v: PhotoVersion | null) => void;
   onFork: (id: number) => void;
 }) {
   const [showOthers, setShowOthers] = useState(false);
@@ -153,9 +149,6 @@ export function LayersPanel({
                         {l.signs.found} found.{l.owned && " To correct one, press Annotate and select it."}
                       </p>
                     </div>
-                  )}
-                  {l.versions.length > 0 && (
-                    <PhotoHistory versions={l.versions} open={l.openVersion} onOpen={(v) => onOpenVersion(l.id, v)} />
                   )}
                   {l.canFork && (
                     <VButton size="sm" kind="soft" onClick={() => onFork(l.id)} title="Makes your own copy of this layer to write on">

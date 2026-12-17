@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Loader2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, Loader2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { toRoman } from "@/components/ScorePdfBarMap";
 import { shortDate } from "@/components/ScorePdfLayerTools";
 import { VButton, VFOCUS, VIcon, VSegmented, WELL } from "@/components/ScoreViewerUi";
@@ -233,8 +233,73 @@ async function readNotation(img: PageImage): Promise<{ map: PageNotationMap; can
   return { map: { ...map, notes: map.notes.map((n) => ({ ...n, id: `row:${n.id}` })) }, canvas: draw(1000) };
 }
 
+/** The bar maps of some parts by file and movement, read once `on` */
+export function usePartMaps(ids: string, on: boolean): { maps: Record<number, Record<number, ScoreBarMapRow>> | null; error: string | null } {
+  const [found, setFound] = useState<{ ids: string; maps: Record<number, Record<number, ScoreBarMapRow>>; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!on || found?.ids === ids) return;
+    if (!ids) {
+      setFound({ ids, maps: {}, error: null });
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await supabase
+        .from("score_file_bar_maps" as never)
+        .select("id, score_file_id, movement_number, measures, bars, musicxml_source")
+        .in("score_file_id", ids.split(",").map(Number));
+      if (cancelled) return;
+      const maps: Record<number, Record<number, ScoreBarMapRow>> = {};
+      for (const row of (data ?? []) as unknown as ScoreBarMapRow[]) (maps[row.score_file_id] ??= {})[row.movement_number] = row;
+      setFound({ ids, maps, error: error ? error.message : null });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ids, on, found]);
+  return { maps: found?.maps ?? null, error: found?.error ?? null };
+}
+
+interface FoundBar {
+  movement: number;
+  /** As it is numbered, and its place among the bars of the movement */
+  n: string;
+  i: number;
+}
+const finders = new WeakMap<object, (page: number, spot: MarkSpot) => FoundBar | null>();
+/** Finds the bar a mark belongs to, the way the rows of Compare do. `maps`: one part, by movement */
+export function barFinder(maps: Record<number, ScoreBarMapRow>) {
+  const had = finders.get(maps);
+  if (had) return had;
+  const rows = Object.values(maps);
+  const all = rows.flatMap((m) => m.bars);
+  const cells = rows.flatMap((map) => {
+    if (!map.bars.length) return [];
+    const space = median(map.bars.map((b) => b.y1 - b.y0)) / BOX_SPACES;
+    return map.bars.flatMap((_, i) => {
+      const cell = cellOf(map, all, i, space);
+      const n = map.measures[i]?.n;
+      return cell && n !== undefined ? [{ cell, movement: map.movement_number, n, i }] : [];
+    });
+  });
+  const find = (page: number, spot: MarkSpot): FoundBar | null => {
+    const x = (spot.x0 + spot.x1) / 2;
+    const line = cells.filter((c) => c.cell.box.p === page && ownsMark(c.cell, spot));
+    const off = (c: (typeof cells)[number]) => Math.max(c.cell.box.x0 - x, x - c.cell.box.x1, 0);
+    const up = (c: (typeof cells)[number]) => Math.abs((c.cell.top + c.cell.bottom) / 2 - (spot.y0 + spot.y1) / 2);
+    const best = line.sort((a, b) => off(a) - off(b) || up(a) - up(b))[0];
+    return best && off(best) < 0.08 ? { movement: best.movement, n: best.n, i: best.i } : null;
+  };
+  finders.set(maps, find);
+  return find;
+}
+
 export function ComparePanel({
   workId,
+  maps,
+  mapError,
+  history,
+  rowsRef,
   parts: files,
   openFileId,
   openSource,
@@ -255,6 +320,13 @@ export function ComparePanel({
   onClose,
 }: {
   workId: number;
+  /** Bar maps by part and movement; null while they are looked up */
+  maps: Record<number, Record<number, ScoreBarMapRow>> | null;
+  mapError: string | null;
+  /** The history of the parts: whether there is any, and its strip when it is open */
+  history: { strip: React.ReactNode; news: number; onToggle: () => void } | null;
+  /** The rows, for changes to come in on */
+  rowsRef: React.RefObject<HTMLDivElement | null>;
   parts: ComparePart[];
   openFileId: number | null;
   /** The PDF in the viewer */
@@ -289,8 +361,6 @@ export function ComparePanel({
   onOpenOther: () => void;
   onClose: () => void;
 }) {
-  const [maps, setMaps] = useState<Record<number, Record<number, ScoreBarMapRow>> | null>(null);
-  const [mapError, setMapError] = useState<string | null>(null);
   const [sources, setSources] = useState<Record<number, Source | "missing">>({});
   const [images, setImages] = useState<Record<string, PageImage>>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -329,28 +399,6 @@ export function ComparePanel({
   }, []);
 
   // ---- Bar maps of every part ----
-  const ids = files.map((p) => p.fileId).join(",");
-  useEffect(() => {
-    if (!ids) {
-      setMaps({});
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      const { data, error } = await supabase
-        .from("score_file_bar_maps" as never)
-        .select("id, score_file_id, movement_number, measures, bars, musicxml_source")
-        .in("score_file_id", ids.split(",").map(Number));
-      if (cancelled) return;
-      setMapError(error ? error.message : null);
-      const next: Record<number, Record<number, ScoreBarMapRow>> = {};
-      for (const row of (data ?? []) as unknown as ScoreBarMapRow[]) (next[row.score_file_id] ??= {})[row.movement_number] = row;
-      setMaps(next);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [ids]);
   const mapsOf = useCallback(
     (fileId: number) => (fileId === openFileId ? openMaps : (maps?.[fileId] ?? {})),
     [maps, openFileId, openMaps]
@@ -552,10 +600,14 @@ export function ComparePanel({
   return (
     <section
       aria-label="Compare parts"
-      className="opus-viewer-dock mb-3 flex max-h-[58%] shrink-0 flex-col overflow-hidden rounded-3xl bg-[#1c1915] text-[13px] text-stone-300 max-sm:mx-2 max-sm:mb-2 sm:mr-3"
+      className={`opus-viewer-dock mb-3 flex shrink-0 flex-col overflow-hidden rounded-3xl bg-[#1c1915] text-[13px] text-stone-300 max-sm:mx-2 max-sm:mb-2 sm:mr-3 ${
+        history?.strip ? "max-h-[70%]" : "max-h-[58%]"
+      }`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-2 pt-2.5 max-sm:gap-x-1.5">
-        <h2 className="font-serif text-lg text-[#f3efe6]">Compare parts</h2>
+        <h2 className="font-serif text-lg text-[#f3efe6]">
+          Compare<span className="max-sm:sr-only"> parts</span>
+        </h2>
         {mapped.length > 1 && (
           <VSegmented
             label="Movement"
@@ -618,11 +670,29 @@ export function ComparePanel({
           </div>
         )}
         {(pen ? shownParts.length > 0 : openFileId !== null && Boolean(openMaps[movement])) && (
-          <span className="hidden text-xs text-stone-400 md:inline">
+          <span className="hidden text-xs text-stone-400 lg:inline">
             {pen ? "Write on any of the parts" : "Click a bar on the page to see it here"}
           </span>
         )}
-        <VIcon label="Close comparison" onClick={onClose} className="ml-auto">
+        {history && (
+          <VButton
+            size="sm"
+            active={Boolean(history.strip)}
+            onClick={history.onToggle}
+            title="What changed in each part, and when"
+            aria-label="History"
+            className="ml-auto"
+          >
+            <History className="h-4 w-4" aria-hidden />
+            <span className="max-sm:sr-only">History</span>
+            {history.news > 0 && !history.strip && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#d4af6a] px-1 text-[11px] font-semibold leading-none tabular-nums text-[#161411]">
+                {history.news}
+              </span>
+            )}
+          </VButton>
+        )}
+        <VIcon label="Close comparison" onClick={onClose} className={history ? "" : "ml-auto"}>
           <X className="h-4 w-4" aria-hidden />
         </VIcon>
       </div>
@@ -650,6 +720,7 @@ export function ComparePanel({
                 ))}
               </div>
             )}
+            <div ref={rowsRef} className="relative">
             <ul className="space-y-2">
               {laid.map(({ part, cells, space, src }) => {
                 const isOpen = part.fileId === openFileId;
@@ -853,6 +924,7 @@ export function ComparePanel({
                 );
               })}
             </ul>
+            </div>
             {parts.length < 2 && (
               <div className="flex flex-wrap items-center gap-2 pt-3 text-stone-400">
                 Only {parts[0]?.label ?? openName} is here so far. Open another part, add a photo of it, and it appears underneath.
@@ -864,6 +936,7 @@ export function ComparePanel({
           </>
         )}
       </div>
+      {history?.strip && <div className="shrink-0 border-t border-white/[0.08] pb-1.5 pt-1">{history.strip}</div>}
     </section>
   );
 }

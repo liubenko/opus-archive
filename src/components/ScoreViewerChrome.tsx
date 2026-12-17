@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ChevronDown, Play } from "lucide-react";
 import { CAPSULE, VButton, VFOCUS, VMenu, VMeter, VSegmented, VIcon } from "@/components/ScoreViewerUi";
 
-export type ViewerPanelId = "layers" | "photos" | "bars" | "view";
+export type ViewerPanelId = "layers" | "history" | "bars" | "view";
 
 export interface RailItem {
   id: string;

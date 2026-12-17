@@ -371,9 +371,11 @@ export function OpeningStage({
  * one reads them. `root` is the overlay drawing of the page.
  */
 export function writeMarksIn(root: SVGSVGElement): boolean {
-  const nodes = [...root.querySelectorAll<SVGElement>("g[data-export] > *")].filter((n) => n.getBoundingClientRect().width > 0);
-  if (!nodes.length) return false;
-  if (calm()) return true;
+  const all = [...root.querySelectorAll<SVGElement>("g[data-export] > *")].filter((n) => n.getBoundingClientRect().width > 0);
+  if (!all.length) return false;
+  // Changes have an entrance of their own (`playChanges`)
+  const nodes = all.filter((n) => n.dataset.change === undefined);
+  if (calm() || !nodes.length) return true;
   const placed = nodes
     .map((n) => ({ n, r: n.getBoundingClientRect() }))
     .sort((a, b) => Math.round((a.r.top - b.r.top) / 60) || a.r.left - b.r.left);

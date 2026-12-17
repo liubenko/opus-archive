@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Check, Image as ImageIcon, Loader2, X } from "lucide-react";
 import { FLOAT, VButton, VFloatBar, VFOCUS, VIcon, VSegmented, VSep, WELL } from "@/components/ScoreViewerUi";
 import { placeMaskPath } from "@/components/ScorePdfCleanup";
-import { ADDED, ChangeCount, ERASED, InkPicker, shortDate, SignSwitch } from "@/components/ScorePdfLayerTools";
+import { ChangeCount, ERASED, InkPicker, shortDate, SignSwitch } from "@/components/ScorePdfLayerTools";
 import {
   composePage,
   countSigns,
@@ -12,6 +12,7 @@ import {
   PENCIL_INK,
   PENCIL_RED,
   reviewPhoto,
+  sameSitting,
   shown,
   signOf,
   stays,
@@ -19,6 +20,7 @@ import {
   type ReviewChoices,
   type ReviewItem,
 } from "@/lib/pencil-history";
+import { withoutPhoto } from "@/lib/mark-history";
 import { PAGE_WIDTH, PHOTO_MAX, SURE_MATCH, type PencilTrace } from "@/lib/pencil-photo";
 import type { PencilReplies, PencilRequest, PencilResponse } from "@/lib/pencil-photo.worker";
 import type { BowSign } from "@/lib/pencil-signs";
@@ -53,6 +55,8 @@ interface PencilSheet {
   photoUrl: string;
   /** When the photo was taken (ISO) */
   taken: string;
+  /** It was here before: this reading takes the place of the earlier one */
+  again: boolean;
   /** Marks the reader switched: left out, brought back, gone, still there */
   flipped: ReadonlySet<string>;
   /** Signs the reader corrected */
@@ -228,7 +232,8 @@ export function usePencilPhoto({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [active, idle, stop]);
 
-  const addPhotos = async (files: File[]) => {
+  /** `again`: photos, by the moment they were taken, whose stored marks this reading replaces */
+  const addPhotos = async (files: File[], again: string[] = []) => {
     const photos = files.filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|hei[cf])$/i.test(f.name));
     if (!pdfDoc || photos.length === 0 || busy) return;
     const run = ++runRef.current;
@@ -334,6 +339,7 @@ export function usePencilPhoto({
             aspect: out.flat.h / out.flat.w,
             photoUrl,
             taken,
+            again: again.some((stamp) => sameSitting(stamp, taken)),
             flipped: new Set(),
             signs: new Map(),
           },
@@ -376,9 +382,21 @@ export function usePencilPhoto({
 
   const target = picked ?? defaultTarget;
   const savedOn = (page: number) => before.get(page) ?? (pages.length ? savedMarks(target, page) : NO_MARKS);
+  /** What a page is compared with: for a photo that is read again, the page without it */
+  const bare = useRef(new WeakMap<OverlayMark[], { taken: string; marks: OverlayMark[] }>());
+  const baseOf = (page: number): OverlayMark[] => {
+    const saved = savedOn(page);
+    const { again, taken } = sheets[page];
+    if (!again) return saved;
+    const had = bare.current.get(saved);
+    if (had?.taken === taken) return had.marks;
+    const marks = withoutPhoto(saved, taken);
+    bare.current.set(saved, { taken, marks });
+    return marks;
+  };
   const reviewOf = (page: number): PhotoReview => {
     const { fresh, trace, aspect, taken } = sheets[page];
-    const now = savedOn(page);
+    const now = baseOf(page);
     const saved = now.length ? now : NO_MARKS;
     const had = reviews.current.get(page);
     if (had && had.fresh === fresh && had.taken === taken && had.saved === saved) return had.review;
@@ -451,9 +469,11 @@ export function usePencilPhoto({
     /** The pages to store, by open PDF page. One dated before its last saved photo waits for a decision. */
     compose: () =>
       new Map(
-        all.filter((a) => !a.review.older).map((a) => [a.page, composePage(savedOn(a.page), a.review, a.choices, a.aspect)])
+        all.filter((a) => !a.review.older).map((a) => [a.page, composePage(baseOf(a.page), a.review, a.choices, a.aspect)])
       ),
     version,
+    /** Photos whose earlier marks are replaced */
+    reread: pages.filter((p) => sheets[p].again).map((p) => sheets[p].taken),
     savedTo,
     /** Call with what was just stored: later corrections are still compared with the pages from before */
     markSaved: (layerId: number, stored: Iterable<number>) => {
@@ -587,7 +607,7 @@ export function PencilOverlay({
             const on = stays(item, choices);
             const mark = shown(item, choices, aspect);
             const gone = !on && !item.fresh;
-            const color = item.state === "added" ? ADDED : (ink ?? item.mark.color ?? PENCIL_INK);
+            const color = ink ?? item.mark.color ?? PENCIL_INK;
             const sign = on && Boolean(mark.written);
             const line = gone ? ERASED : on ? color : "#78716c";
             return (
@@ -595,6 +615,9 @@ export function PencilOverlay({
                 key={item.id}
                 data-pencil={item.id}
                 data-state={on ? item.state : gone ? "erased" : "out"}
+                // Writes itself in, or is brushed away, when the photo has been read
+                data-change={on ? (item.state === "same" ? undefined : "added") : gone ? "erased" : undefined}
+                data-sign={signOf(item.mark) ?? undefined}
                 style={{ cursor: "pointer" }}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
@@ -608,17 +631,35 @@ export function PencilOverlay({
               >
                 <title>{hint(item, on)}</title>
                 <path d={d} fill="transparent" stroke="transparent" strokeWidth={10} />
-                <path
-                  d={d}
-                  fill={line}
-                  fillOpacity={gone ? 0.16 : !on ? 0.08 : sign ? 0.2 : state.showPhoto ? 0.35 : 0.95}
-                  stroke={line}
-                  strokeOpacity={gone ? 0.9 : !on ? 0.7 : state.showPhoto && !sign ? 0.9 : 0}
-                  strokeWidth={gone ? 1.1 : 0.6}
-                  strokeDasharray={on ? undefined : "2 1.5"}
-                  strokeLinejoin="round"
-                />
-                {sign && <g className="pointer-events-none">{draw(mark, color)}</g>}
+                {on && item.state === "added" && (
+                  <ellipse
+                    data-halo=""
+                    cx={((box.x + box.x2) / 2) * W}
+                    cy={((box.y + box.y2) / 2) * H}
+                    rx={((box.x2 - box.x) / 2) * W + 13}
+                    ry={((box.y2 - box.y) / 2) * H + 13}
+                    fill="url(#opus-lit)"
+                    className="pointer-events-none"
+                  />
+                )}
+                <g data-ink={on ? "" : undefined} data-ghost={gone ? "" : undefined}>
+                  <path
+                    d={d}
+                    fill={line}
+                    fillOpacity={gone ? 0.14 : !on ? 0.08 : sign ? 0.2 : state.showPhoto ? 0.35 : 0.95}
+                    stroke={line}
+                    strokeOpacity={gone ? 0.85 : !on ? 0.7 : state.showPhoto && !sign ? 0.9 : 0}
+                    strokeWidth={gone ? 1.1 : 0.6}
+                    strokeDasharray={on ? undefined : "2 1.5"}
+                    strokeLinejoin="round"
+                  />
+                  {sign && <g className="pointer-events-none">{draw(mark, color)}</g>}
+                </g>
+                {gone && (
+                  <g data-old="" opacity={0} className="pointer-events-none">
+                    <path d={d} fill={item.mark.color ?? PENCIL_INK} />
+                  </g>
+                )}
                 {asking === item.id && (
                   <rect
                     x={box.x * W - 5}

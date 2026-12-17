@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   Bookmark,
   BrushCleaning,
   Camera,
+  History,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -30,29 +31,38 @@ import { supabase } from "@/lib/supabase";
 import { useGlobalPlayer } from "@/components/GlobalPlayerContext";
 import { CleanupBar, CleanupOverlay, placeMaskPath, usePrintedCleanup, type CleanupMark } from "@/components/ScorePdfCleanup";
 import {
-  ADDED,
   ERASED,
   loadOwnInks,
+  shortDate,
   storeOwnInks,
-  VersionPill,
 } from "@/components/ScorePdfLayerTools";
 import { PencilBar, PencilOverlay, usePencilPhoto, type PencilTarget } from "@/components/ScorePdfPencil";
 import {
   asSign,
-  historyOf,
   inkOf,
   isCurrent,
-  marksAt,
   moveSign,
   rememberDeleted,
+  SAME_SITTING,
   signOf,
   signsIn,
   stampTime,
   toPencil,
   toPrinted,
-  type Look,
-  type PhotoVersion,
 } from "@/lib/pencil-history";
+import {
+  dateEdits,
+  liveStrokes,
+  marksAt,
+  momentsOf,
+  newsOf,
+  strokeAsMark,
+  strokesAt,
+  tally,
+  type MarkChange,
+} from "@/lib/mark-history";
+import { playChanges } from "@/lib/mark-magic";
+import { photoDate } from "@/lib/photo-date";
 import { ScoreViewerVideoTile, TILE_SPAN } from "@/components/ScoreViewerVideoTile";
 import { OpeningStage, StringPage, writeMarksIn, type Opening } from "@/components/ScoreOpening";
 import { NowCapsule, ViewerRail, type RailItem, type ViewerPanelId } from "@/components/ScoreViewerChrome";
@@ -85,8 +95,11 @@ import {
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { notationInEdition, rememberPdfFit } from "@/lib/pdf-fit";
 import { partLabel, partNameFromFile, partRank, partTitle } from "@/lib/score-parts";
+import type { ScoreBarMapRow } from "@/lib/score-bar-map";
 import {
+  barFinder,
   ComparePanel,
+  usePartMaps,
   type CompareDesk,
   type ComparePart,
   type ComparePen,
@@ -96,7 +109,19 @@ import {
   type MarkSpot,
   type PlacePoint,
 } from "@/components/ScorePdfCompare";
-import { PhotosPanel } from "@/components/ScorePdfPhotos";
+import {
+  ChangeList,
+  HistoryPanel,
+  HistoryStrip,
+  LitDefs,
+  LitMark,
+  SamePhotoAsk,
+  stopName,
+  type HistoryMap,
+  type HistoryStop,
+  type KnownPhoto,
+  type PlacedChange,
+} from "@/components/ScoreHistory";
 import type {
   Json,
   ScoreFile,
@@ -503,6 +528,29 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+const NO_CHANGES: ReadonlyMap<number, MarkChange[]> = new Map();
+const NO_MAPS: Record<number, ScoreBarMapRow> = {};
+
+/** When each part was last open on this device */
+const SEEN_STORE = "opus_parts_seen_v1";
+function loadPartsSeen(): Record<number, number> {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(SEEN_STORE) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, number] => typeof e[1] === "number"));
+  } catch {
+    return {};
+  }
+}
+function storePartsSeen(ids: number[]) {
+  if (!ids.length) return;
+  try {
+    const now = Date.now();
+    window.localStorage.setItem(SEEN_STORE, JSON.stringify({ ...loadPartsSeen(), ...Object.fromEntries(ids.map((id) => [id, now])) }));
+  } catch {
+    /* storage full or blocked: nothing will be called new */
+  }
+}
+
 /** A spot on this copy of a page, as the edition counts it */
 function unplace(fit: PageAlignmentMapping["transform"], x: number, y: number): [number, number] {
   const r = (v: number) => Number(v.toFixed(4));
@@ -826,6 +874,18 @@ export function ScorePdfPreviewModal({
   const sentPagesRef = useRef<{ layerId: number; pages: Record<number, PageDataBucket>; at: number } | null>(null);
   const dirtyPagesRef = useRef(dirtyPages);
   dirtyPagesRef.current = dirtyPages;
+  /** The pages as they are stored, by layer: what edits are dated against */
+  const storedPagesRef = useRef<Record<number, Record<number, PageDataBucket>>>({});
+  /** A page ready to be stored, with the time on everything that was changed in the app */
+  const dated = (layerId: number, page: number, b: PageDataBucket, reread?: string[]): PageDataBucket => {
+    const pages = layerId < 0 ? {} : storedPagesRef.current[layerId];
+    // Not known how it was before: rather no dates than wrong ones
+    if (!pages) return b;
+    return { ...b, ...dateEdits(pages[page] ?? { marks: [], strokes: [] }, b, new Date().toISOString(), reread) };
+  };
+  const rememberStored = (layerId: number, pages: Iterable<[number, PageDataBucket]>) => {
+    storedPagesRef.current[layerId] = { ...storedPagesRef.current[layerId], ...Object.fromEntries(pages) };
+  };
   const [savingPage, setSavingPage] = useState(false);
   const [statusToast, setStatusToast] = useState<string | null>(null);
 
@@ -1039,6 +1099,7 @@ export function ScorePdfPreviewModal({
     renderedPageRef.current = currentPage;
   }, [currentPage]);
 
+  const clearHistRef = useRef(() => {});
   /**
    * Export the PDF with the visible layers drawn on: the original pages stay
    * as they are (vector notes), and each page's marks are laid over it as a
@@ -1048,7 +1109,7 @@ export function ScorePdfPreviewModal({
     if (!pdfDoc || exportProgress) return;
     const startPage = currentPage;
     const hasMarks = (canon: number) => {
-      const has = (b?: PageDataBucket) => Boolean(b && (b.marks.some(isCurrent) || b.strokes.length));
+      const has = (b?: PageDataBucket) => Boolean(b && (b.marks.some(isCurrent) || liveStrokes(b.strokes).length));
       if (has(scratchPages[canon])) return true;
       return layers.some((l) => visibleLayerIds.has(l.id) && has(layerPagesById[l.id]?.[canon]));
     };
@@ -1056,6 +1117,8 @@ export function ScorePdfPreviewModal({
       hasMarks(Math.max(1, p + pageOffset))
     );
     setExportProgress({ done: 0, total: pages.length });
+    // The page as it is now, without any light on it
+    clearHistRef.current();
     setSelectedMarkIds(new Set());
     setHoveredSnapNote(null);
     try {
@@ -1880,6 +1943,8 @@ export function ScorePdfPreviewModal({
   /** The same, for handlers that run before the next render */
   const deskRef = useRef<CompareDesk | null>(null);
   const penDownRef = useRef<{ x: number; y: number } | null>(null);
+  /** Where a mark was last pressed */
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
   /** Both are set on every render, further down */
   const pageSurfaceRef = useRef<Surface | null>(null);
   const editKeyRef = useRef<(fileId: number) => LayerKey>(() => "scratch");
@@ -2117,6 +2182,13 @@ export function ScorePdfPreviewModal({
   useEffect(() => setOwnInks(loadOwnInks()), []);
   const [newLayerInk, setNewLayerInk] = useState<string | null>(null);
   const pencilLayerName = `Pencil, ${openPartName || "paper part"}`;
+  /** A second pencil layer of a part doesn't get the name of the first */
+  const newPencilName = () => {
+    const taken = new Set(ownedLayers.map((l) => l.title));
+    let name = pencilLayerName;
+    for (let n = 2; taken.has(name); n++) name = `${pencilLayerName} (${n})`;
+    return name;
+  };
   const inkOfLayer = (key: PencilTarget): string | null => {
     if (key === "scratch") return null;
     if (key === "new") return newLayerInk;
@@ -2158,44 +2230,51 @@ export function ScorePdfPreviewModal({
   };
   const inkTimerRef = useRef<number | undefined>(undefined);
 
-  // ---- Photo history of a pencilled layer ----
-  /** The photo session on the page, with what it changed */
-  const [photoView, setPhotoView] = useState<{ layerId: number; stamp: string } | null>(null);
-  /** Other people's layers shown as handwriting although they have printed signs */
+  // ---- History: what changed, and the page as it was ----
+  /** What is lit: everything since the last look, or one point in time (any moment that belongs to it) */
+  const [hist, setHist] = useState<"news" | string | null>(null);
+  /** The change the reader stepped to */
+  const [stepKey, setStepKey] = useState<string | null>(null);
+  const [histMovement, setHistMovement] = useState<number | null>(null);
+  /** Changes that are waiting to write themselves in */
+  const revealRef = useRef<{ quick: boolean; after: number; until: number; page: boolean; rows: boolean } | null>(null);
+  const [revealTick, setRevealTick] = useState(0);
+  const reveal = (quick = false, after = 0) => {
+    revealRef.current = { quick, after, until: performance.now() + 4000, page: false, rows: false };
+    setRevealTick((n) => n + 1);
+  };
+  clearHistRef.current = () => setHist(null);
+  const compareRowsRef = useRef<HTMLDivElement | null>(null);
+  /** Where Compare opens while changes are lit */
+  const compareAtRef = useRef<{ movement: number; at: string } | null>(null);
+  /** Layers of others shown as handwriting although they have printed signs */
   const [handwritten, setHandwritten] = useState<Set<number>>(new Set());
-  const photoVersions = useMemo(() => {
-    const out = new Map<number, PhotoVersion[]>();
-    for (const l of layers) {
-      const pages = layerPagesById[l.id];
-      if (pages && Object.values(pages).some((b) => b.marks.some((m) => m.takenOn))) out.set(l.id, historyOf(pages));
-    }
-    return out;
-  }, [layers, layerPagesById]);
-  const versionOn = (layerId: number): PhotoVersion | null =>
-    photoView?.layerId === layerId ? (photoVersions.get(layerId)?.find((v) => v.stamp === photoView.stamp) ?? null) : null;
   // Editing and checking a new photo both need the page as it is now
   const busyPage = annotating || pencil.active;
   useEffect(() => {
     if (!busyPage) return;
-    setPhotoView(null);
     setHandwritten((prev) => (prev.size ? new Set() : prev));
   }, [busyPage]);
-  const openPhotoVersion = (layerId: number, version: PhotoVersion | null) => {
-    if (!version) {
-      setPhotoView(null);
-      return;
-    }
-    setAnnotating(false);
-    setVisibleLayerIds((prev) => new Set(prev).add(layerId));
-    setPhotoView({ layerId, stamp: version.stamp });
-    const worth = version.changedPages.length ? version.changedPages : version.firstPages;
-    if (!worth.includes(canonicalPage) && worth.length) {
-      setCurrentPage(Math.max(1, Math.min(numPages || 1, Math.min(...worth) - pageOffset)));
-    }
-    if (isPhone) setPanel(null);
+  useEffect(() => {
+    if (pencil.active) setHist(null);
+  }, [pencil.active]);
+  /** When a layer was last photographed, up to a moment; by page and overall */
+  const photographedOn = (layerId: number, until: number | null = null): Record<number, string> =>
+    Object.fromEntries(
+      Object.entries(layerPagesById[layerId] ?? {}).flatMap(([page, b]) => {
+        const stamps = b.marks
+          .flatMap((m) => [m.takenOn, m.erasedOn])
+          .filter((t): t is string => Boolean(t) && (until === null || stampTime(t as string) <= until));
+        return stamps.length ? [[page, stamps.reduce((x, y) => (stampTime(y) > stampTime(x) ? y : x))]] : [];
+      })
+    );
+  const lastPhotoOf = (layerId: number): string | null => {
+    const all = Object.values(photographedOn(layerId));
+    return all.length ? all.reduce((x, y) => (stampTime(y) > stampTime(x) ? y : x)) : null;
   };
 
-  const putLayerPages = async (layerId: number, next: Map<number, PageDataBucket>) => {
+  const putLayerPages = async (layerId: number, edited: Map<number, PageDataBucket>, reread?: string[]) => {
+    const next = new Map([...edited].map(([page, b]): [number, PageDataBucket] => [page, dated(layerId, page, b, reread)]));
     const res = await fetch(`/api/v1/scores/layers/${layerId}/pages`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
@@ -2206,6 +2285,7 @@ export function ScorePdfPreviewModal({
     const data = (await res.json()) as { error?: string };
     if (!res.ok) throw new Error(data.error || "the page wasn't stored");
     sentPagesRef.current = { layerId, pages: Object.fromEntries(next), at: performance.now() };
+    rememberStored(layerId, next);
     setLayerPagesById((prev) => ({ ...prev, [layerId]: { ...(prev[layerId] ?? {}), ...Object.fromEntries(next) } }));
     setDirtyPages((prev) => new Set([...prev].filter((k) => !next.has(Number(k.split(":")[1])) || !k.startsWith(`${layerId}:`))));
   };
@@ -2236,13 +2316,41 @@ export function ScorePdfPreviewModal({
       setSavingPencil(false);
     }
   };
-  const startPencil = (files: File[]) => {
+  const readPhotos = (files: File[], again: string[] = []) => {
     if (files.length === 0) return;
     cleanup.setActive(false);
     setAnnotating(false);
     setSelectedMarkIds(new Set());
     setStatusToast(null);
-    void pencil.addPhotos(files);
+    void pencil.addPhotos(files, again);
+  };
+  /** Photos that are here already, waiting for the reader to say what to do with them */
+  const [samePhotos, setSamePhotos] = useState<{ files: File[]; known: (KnownPhoto | null)[] } | null>(null);
+  /** A photo of any part that was added before, by the moment it was taken */
+  const photoTakenAt = (taken: number): KnownPhoto | null => {
+    const same = (t?: string) => Boolean(t && Math.abs(stampTime(t) - taken) < 1000);
+    for (const l of layers) {
+      if (l.id < 0 || !isMine(l)) continue;
+      const pages = Object.entries(layerPagesById[l.id] ?? {}).filter(([, b]) => b.marks.some((m) => same(m.takenOn) || same(m.erasedOn)));
+      if (!pages.length) continue;
+      const file = knownFiles.find((f) => f.id === l.score_file_id);
+      return {
+        stamp: new Date(taken).toISOString(),
+        fileId: l.score_file_id,
+        part: file ? partLabel(file) : l.title,
+        pages: pages.map(([n]) => Number(n)),
+        outdated: pages.some(([, b]) => b.marks.some((m) => [m.takenOn, m.erasedOn].some((t) => t && stampTime(t) > taken + SAME_SITTING))),
+      };
+    }
+    return null;
+  };
+  const startPencil = async (files: File[]) => {
+    if (files.length === 0) return;
+    const known = await Promise.all(
+      files.map(async (f) => photoTakenAt(((await photoDate(f).catch(() => null))?.getTime() ?? f.lastModified) || Date.now()))
+    );
+    if (known.some(Boolean)) setSamePhotos({ files, known });
+    else readPhotos(files);
   };
   /** Signed out, or a PDF without layers: the marks stay on the scratch layer */
   const keepPencilForNow = () => {
@@ -2289,8 +2397,8 @@ export function ScorePdfPreviewModal({
     const next = new Map(
       [...marksOn].map(([page, marks]): [number, PageDataBucket] => {
         const canon = Math.max(1, page + pageOffset);
-        const b = target === "new" ? { marks: [], strokes: [], page_revision: 0 } : getActiveBucket(target, canon);
-        return [canon, { ...b, marks }];
+        if (target === "new") return [canon, dated(-1, canon, { marks, strokes: [], page_revision: 0 })];
+        return [canon, { ...getActiveBucket(target, canon), marks }];
       })
     );
     sentPencilRef.current = pencil.version;
@@ -2306,7 +2414,7 @@ export function ScorePdfPreviewModal({
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({
             score_file_id: scoreFileId,
-            title: pencilLayerName,
+            title: newPencilName(),
             layer_type: "freehand",
             visibility: "private",
             ...(newLayerInk ? { color: newLayerInk } : {}),
@@ -2319,12 +2427,13 @@ export function ScorePdfPreviewModal({
         if (newLayerInk) setOwnInks((prev) => ({ ...prev, [layerId]: newLayerInk }));
         setNewLayerInk(null);
         showLayerNextRef.current = layerId;
+        rememberStored(layerId, next);
         setLayerPagesById((prev) => ({ ...prev, [layerId]: Object.fromEntries(next) }));
         storedPencilRef.current = { layerId, created: true };
         onLayersUpdated?.();
       } else {
         layerId = target;
-        await putLayerPages(target, next);
+        await putLayerPages(target, next, pencil.reread);
         if (storedPencilRef.current?.layerId !== target) storedPencilRef.current = { layerId, created: false };
         setUndoStack((prev) => prev.filter((h) => h.layerKey !== target || !next.has(h.page)));
         setRedoStack((prev) => prev.filter((h) => h.layerKey !== target || !next.has(h.page)));
@@ -2408,11 +2517,12 @@ export function ScorePdfPreviewModal({
     if (pencilHasNews && !(await savePencil())) return;
     const { added, erased, compared, savedTo, here } = pencil;
     pencil.close();
-    if (savedTo !== null && here && compared > 0 && added + erased > 0) setPhotoView({ layerId: savedTo, stamp: here.review.stamp });
+    // They have just written themselves in: now they only stay lit
+    if (savedTo !== null && here && compared > 0 && added + erased > 0) setHist(here.review.stamp);
     setStatusToast(
       compared > 0 && added + erased === 0
         ? "Saved. Nothing has changed since the last photo."
-        : "Saved. You'll find it under Photos."
+        : "Saved. You'll find it under History."
     );
   };
 
@@ -2487,7 +2597,7 @@ export function ScorePdfPreviewModal({
       setScratchPages((prev) => (Object.keys(prev).length ? {} : prev));
       setUndoStack([]);
       setRedoStack([]);
-      setPhotoView(null);
+      setHist(null);
       void loadLocalPdf(file);
     });
 
@@ -2503,17 +2613,18 @@ export function ScorePdfPreviewModal({
   );
   /** The layer written on in each part that isn't open, where it was chosen by hand */
   const [partLayers, setPartLayers] = useState<Record<number, number>>({});
+  const partMaps = usePartMaps(partFiles.map((p) => p.file.id).join(","), isOpen && compare !== null);
   const layersToWriteOn = (fileId: number) => layers.filter((l) => l.score_file_id === fileId && isMine(l));
   const photoLayersOf = (fileId: number) =>
     layers.flatMap((l) => {
-      const versions = photoVersions.get(l.id);
-      return l.score_file_id === fileId && versions?.length ? [{ layerId: l.id, title: l.title, versions }] : [];
+      const last = l.score_file_id === fileId ? lastPhotoOf(l.id) : null;
+      return last ? [{ layerId: l.id, title: l.title, last }] : [];
     });
   const compareParts: ComparePart[] = partFiles.map(({ file, label }) => {
     const written = layers
       .filter((l) => l.score_file_id === file.id && Object.values(layerPagesById[l.id] ?? {}).some((b) => b.marks.some(isCurrent)))
       .map((l) => {
-        const last = photoVersions.get(l.id)?.[0]?.stamp ?? null;
+        const last = lastPhotoOf(l.id);
         const mine = isMine(l);
         return { id: l.id, last, rank: (last ? stampTime(last) : 0) + (mine ? 2 : 0) + (l.layer_type === "bowings" ? 1 : 0) };
       })
@@ -2535,12 +2646,7 @@ export function ScorePdfPreviewModal({
       pageCount: file.page_count,
       layerKeys: [...new Set<LayerKey>([...(written ? [written.id] : []), editKey])],
       editKey,
-      photographed: Object.fromEntries(
-        Object.entries(written ? (layerPagesById[written.id] ?? {}) : {}).flatMap(([page, b]) => {
-          const stamps = b.marks.flatMap((m) => (m.takenOn ? [m.erasedOn ?? m.takenOn] : []));
-          return stamps.length ? [[page, stamps.reduce((a, c) => (stampTime(c) > stampTime(a) ? c : a))]] : [];
-        })
-      ),
+      photographed: written ? photographedOn(written.id) : {},
       wanted: Boolean(written) || file.id === activeScoreFileId,
     };
   });
@@ -2578,6 +2684,9 @@ export function ScorePdfPreviewModal({
             count: 4,
           }
     );
+    // With changes lit, it opens on the one in hand, or the first on this page
+    const c = compareAtRef.current;
+    if (!compare && c && !barMap.active) setCompare({ movement: c.movement, at: c.at, count: 4 });
   };
 
   const handleDeleteSelected = useCallback(() => {
@@ -2698,6 +2807,10 @@ export function ScorePdfPreviewModal({
         }
         if (panel) {
           setPanel(null);
+          return;
+        }
+        if (hist !== null) {
+          setHist(null);
           return;
         }
         if (compare) {
@@ -2898,11 +3011,11 @@ export function ScorePdfPreviewModal({
       savedLayers.map(async (layer) => {
         try {
           const res = await fetch(`/api/v1/scores/layers/${layer.id}`, { headers });
-          if (!res.ok) return { id: layer.id, pages: [] as ScoreLayerPage[] };
+          if (!res.ok) return { id: layer.id, pages: [] as ScoreLayerPage[], read: false };
           const data = (await res.json()) as { pages?: ScoreLayerPage[] };
-          return { id: layer.id, pages: data.pages ?? [] };
+          return { id: layer.id, pages: data.pages ?? [], read: true };
         } catch {
-          return { id: layer.id, pages: [] as ScoreLayerPage[] };
+          return { id: layer.id, pages: [] as ScoreLayerPage[], read: false };
         }
       })
     ).then((results) => {
@@ -2919,6 +3032,7 @@ export function ScorePdfPreviewModal({
         }
         const sent = sentPagesRef.current;
         next[item.id] = sent?.layerId === item.id && sent.at > asked ? { ...pageMap, ...sent.pages } : pageMap;
+        if (item.read) storedPagesRef.current[item.id] = next[item.id];
       }
       setLayerPagesById((prev) => {
         // Edits that aren't saved yet are newer than the server's copy
@@ -3830,7 +3944,7 @@ export function ScorePdfPreviewModal({
               ny >= Math.min(m.y, m.y2) - 0.015 &&
               ny <= Math.max(m.y, m.y2) + 0.015))
       );
-      const hitStroke = bucket.strokes.some((s) =>
+      const hitStroke = liveStrokes(bucket.strokes).some((s) =>
         s.points.some(([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY)
       );
       if (hitMark || hitStroke) {
@@ -3852,6 +3966,7 @@ export function ScorePdfPreviewModal({
             ),
             strokes: b.strokes.filter(
               (s) =>
+                s.gone ||
                 !s.points.some(
                   ([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY
                 )
@@ -4090,6 +4205,7 @@ export function ScorePdfPreviewModal({
           );
           const nextStrokes = b.strokes.filter(
             (s) =>
+              s.gone ||
               !s.points.some(
                 ([px, py]) => Math.abs(px - nx) <= hitRadX && Math.abs(py - ny) <= hitRadY
               )
@@ -4607,7 +4723,7 @@ export function ScorePdfPreviewModal({
   }
 
   /** Stores a blank layer with its first marks. What was written meanwhile goes along, still unsaved */
-  async function storeBlankLayer(blankId: number, pages: [number, PageDataBucket][]) {
+  async function storeBlankLayer(blankId: number, pages: [number, PageDataBucket][], sent: [number, PageDataBucket][]) {
     const blank = layers.find((l) => l.id === blankId);
     const color = inkOfLayer(blankId);
     const res = await fetch("/api/v1/scores/layers", {
@@ -4619,7 +4735,7 @@ export function ScorePdfPreviewModal({
         layer_type: "mixed",
         visibility: "private",
         ...(color ? { color } : {}),
-        pages: pages.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
+        pages: sent.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
       }),
     });
     const data = (await res.json()) as { error?: string; layer?: ScoreLayer };
@@ -4629,8 +4745,10 @@ export function ScorePdfPreviewModal({
     setMadeLayers((prev) => [...prev, made]);
     setLayerPagesById((prev) => {
       const { [blankId]: written = {}, ...rest } = prev;
-      return { ...rest, [made.id]: written };
+      const now = Object.entries(written).map(([n, b]) => [n, pages.some(([, x]) => x === b) ? sent.find(([p]) => p === Number(n))?.[1] : b]);
+      return { ...rest, [made.id]: Object.fromEntries(now) };
     });
+    rememberStored(made.id, sent);
     setDirtyPages((prev) => new Set([...prev].map((k) => (k.startsWith(`${blankId}:`) ? `${made.id}:${k.split(":")[1]}` : k))));
     setUndoStack((prev) => prev.map((h) => ({ ...h, layerKey: move(h.layerKey) })));
     setRedoStack((prev) => prev.map((h) => ({ ...h, layerKey: move(h.layerKey) })));
@@ -4670,26 +4788,29 @@ export function ScorePdfPreviewModal({
       const of = layers.find((l) => l.id === id);
       const file = knownFiles.find((f) => f.id === of?.score_file_id);
       const part = file ? partLabel(file) : "this part";
+      const sent = pages.map(([page, b]): [number, PageDataBucket] => [page, dated(id, page, b)]);
       try {
         let layerId = id;
         let rows: ScoreLayerPage[] = [];
-        if (id < 0) layerId = await storeBlankLayer(id, pages);
+        if (id < 0) layerId = await storeBlankLayer(id, pages, sent);
         else {
           const res = await fetch(`/api/v1/scores/layers/${id}/pages`, {
             method: "PUT",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
             body: JSON.stringify({
-              pages: pages.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
+              pages: sent.map(([page_number, b]) => ({ page_number, marks: b.marks, strokes: b.strokes })),
             }),
           });
           const data = (await res.json()) as { error?: string; pages?: ScoreLayerPage[] };
           if (!res.ok) throw new Error(data.error || "the page wasn't stored");
           rows = data.pages ?? [];
+          rememberStored(id, sent);
         }
         // Marks written while this was on its way are still to be saved
         const same = (page: number, b: PageDataBucket) => {
           const now = layerPagesRef.current;
-          return (now[layerId]?.[page] ?? now[id]?.[page]) === b;
+          const cur = now[layerId]?.[page] ?? now[id]?.[page];
+          return cur === b || sent.some(([, x]) => x === cur);
         };
         const settled = pages.filter(([page, b]) => same(page, b)).map(([page]) => page);
         setDirtyPages((prev) => {
@@ -4853,8 +4974,16 @@ export function ScorePdfPreviewModal({
     const isErasable = tool === "eraser" && isEditableLayer;
     const isSelectable = (tool === "select" || tool === "slur") && isEditableLayer;
     const isSelected = selectedMarkIds.has(mark.id) && isEditableLayer;
+    // A mark on another of the reader's layers: taking hold of it changes to that layer
+    const canReach = !view?.fixed && !isEditableLayer && tool === "select" && reachable.has(layerKey);
 
     const handleMarkClick = (ev: React.MouseEvent) => {
+      // The end of a drag isn't a click: what was moved stays selected
+      const from = pressRef.current;
+      if (isSelectable && from && Math.hypot(ev.clientX - from.x, ev.clientY - from.y) > 4) {
+        ev.stopPropagation();
+        return;
+      }
       if (isErasable) {
         ev.stopPropagation();
         eraseItem(layerKey, "mark", mark.id);
@@ -4876,14 +5005,19 @@ export function ScorePdfPreviewModal({
     };
 
     const handleMarkPointerDown = (ev: React.PointerEvent) => {
-      if (tool !== "select" || !isEditableLayer) return;
+      if (tool !== "select" || !(isEditableLayer || canReach)) return;
       ev.stopPropagation();
+      if (canReach) {
+        setSelectedMarkIds(new Set([mark.id]));
+        reachLayer(layerKey, view?.desk?.fileId ?? null);
+      }
       takeDesk(view?.desk ?? null);
       penDownRef.current = { x: ev.clientX, y: ev.clientY };
+      pressRef.current = { x: ev.clientX, y: ev.clientY };
       const on = here();
       const [sx, sy] = on.at(ev.clientX, ev.clientY);
 
-      const activeIds = selectedMarkIds.has(mark.id)
+      const activeIds = !canReach && selectedMarkIds.has(mark.id)
         ? Array.from(selectedMarkIds)
         : [mark.id];
       if (!selectedMarkIds.has(mark.id)) {
@@ -4916,13 +5050,13 @@ export function ScorePdfPreviewModal({
     const commonProps = {
       onClick: isErasable || isSelectable ? handleMarkClick : undefined,
       onPointerDown:
-        tool === "select" && isEditableLayer && mark.type !== "slur"
+        tool === "select" && (isEditableLayer || canReach) && mark.type !== "slur"
           ? handleMarkPointerDown
           : undefined,
       style: {
         cursor: isErasable
           ? "pointer"
-          : tool === "select" && isEditableLayer
+          : tool === "select" && (isEditableLayer || canReach)
             ? "grab"
             : undefined,
       },
@@ -4984,7 +5118,7 @@ export function ScorePdfPreviewModal({
       const d = placeMaskPath(mark.mask, px, py, mx2 * W - px, my2 * H - py);
       return (
         <g key={markKey} {...commonProps}>
-          {(isErasable || isSelectable) && <path d={d} fill="transparent" stroke="transparent" strokeWidth={9} />}
+          {(isErasable || isSelectable || canReach) && <path d={d} fill="transparent" stroke="transparent" strokeWidth={9} />}
           <path d={d} fill={color} stroke={isSelected ? "#d4af6a" : "none"} strokeWidth={1.6} />
         </g>
       );
@@ -5196,6 +5330,16 @@ export function ScorePdfPreviewModal({
             stroke="transparent"
             strokeWidth={14}
             onClick={commonProps.onClick}
+            onPointerDown={
+              canReach
+                ? (ev) => {
+                    ev.stopPropagation();
+                    takeDesk(view?.desk ?? null);
+                    reachLayer(layerKey, view?.desk?.fileId ?? null);
+                    setSelectedMarkIds(new Set([mark.id]));
+                  }
+                : undefined
+            }
             style={commonProps.style}
           />
           <path
@@ -5460,20 +5604,19 @@ export function ScorePdfPreviewModal({
     );
   }
 
-  function renderErasedSvg(mark: OverlayMark, key: number | "scratch") {
+  /** Where something used to be: its outline, or the sign itself, faintly */
+  function renderErasedSvg(mark: OverlayMark, place: PlacePoint, H: number) {
     const ink = inkOf(mark);
-    if (!ink) return null;
-    const [x, y] = mapPoint(ink.x, ink.y);
-    const [x2, y2] = mapPoint(ink.x2, ink.y2);
-    const d = placeMaskPath(ink.mask, x * SVG_W, y * SVG_H, (x2 - x) * SVG_W, (y2 - y) * SVG_H);
+    if (!ink) return <g opacity={0.45}>{renderMarkSvg(mark, ERASED, "scratch", { ink: ERASED, fixed: true, place, height: H })}</g>;
+    const [x, y] = place(ink.x, ink.y);
+    const [x2, y2] = place(ink.x2, ink.y2);
     return (
       <path
-        key={`${key}-gone-${mark.id}`}
-        d={d}
+        d={placeMaskPath(ink.mask, x * SVG_W, y * H, (x2 - x) * SVG_W, (y2 - y) * H)}
         fill={ERASED}
-        fillOpacity={0.16}
+        fillOpacity={0.14}
         stroke={ERASED}
-        strokeOpacity={0.9}
+        strokeOpacity={0.85}
         strokeWidth={1.1}
         strokeDasharray="2.5 1.5"
         strokeLinejoin="round"
@@ -5545,12 +5688,283 @@ export function ScorePdfPreviewModal({
       y1: spot.y1 + Math.max(0, bend) + half / height,
     };
   };
-  const marksOnPage = (keys: LayerKey[], page: number, place: PlacePoint, height: number): MarkSpot[] =>
-    keys.flatMap((key) =>
-      marksAt(getActiveBucket(key, page).marks, null, key !== "scratch" && handwritten.has(key))
-        .filter(({ mark }) => mark.type !== "whiteout")
-        .map(({ mark }) => spotOf(mark, place, height))
+  // ---- The history of what is on show: the open part, and the others while comparing ----
+  const histLayers = compareParts.flatMap((p) => {
+    const open = p.fileId === activeScoreFileId;
+    if (!open && !comparing) return [];
+    const keys = new Set<LayerKey>([
+      ...(comparing ? p.layerKeys : []),
+      ...(open ? matchingLayers.filter((l) => visibleLayerIds.has(l.id)).map((l) => l.id) : []),
+    ]);
+    return [...keys].flatMap((k) => (typeof k === "number" && k > 0 ? [{ layerId: k, fileId: p.fileId, part: p.label }] : []));
+  });
+  const histKey = histLayers.map((l) => `${l.fileId}:${l.layerId}`).join(",");
+  // While something is being written the dates can wait
+  const settledPages = useDeferredValue(layerPagesById);
+  const moments = useMemo(
+    () => (isOpen ? momentsOf(histLayers.map((l) => ({ key: l.layerId, pages: settledPages[l.layerId] ?? {} }))) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isOpen, histKey, settledPages]
+  );
+
+  /** For each part on show: when the reader last had it open, and when it was opened now */
+  const [looks, setLooks] = useState<Record<number, { seen: number | null; opened: number }>>({});
+  const looksRef = useRef(looks);
+  looksRef.current = looks;
+  /** Parts whose news have been shown */
+  const announced = useRef(new Set<number>());
+  const histFiles = [...new Set(histLayers.map((l) => l.fileId))].join(",");
+  const histReady = Boolean(pdfDoc) && !loadingPdf && !layersLoading && histLayers.every((l) => layerPagesById[l.layerId]);
+  useEffect(() => {
+    if (!isOpen || !histReady || activeScoreFileId === null) return;
+    const shown = histFiles ? histFiles.split(",").map(Number) : [];
+    const left = Object.keys(looksRef.current).map(Number).filter((id) => !shown.includes(id));
+    const fresh = shown.filter((id) => !looksRef.current[id]);
+    if (left.length) storePartsSeen(left);
+    for (const id of left) announced.current.delete(id);
+    if (!left.length && !fresh.length) return;
+    const seen = loadPartsSeen();
+    setLooks((prev) => ({
+      ...Object.fromEntries(Object.entries(prev).filter(([id]) => !left.includes(Number(id)))),
+      ...Object.fromEntries(fresh.map((id) => [id, { seen: seen[id] ?? null, opened: Date.now() }])),
+    }));
+  }, [isOpen, histReady, histFiles, activeScoreFileId]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const keep = () => storePartsSeen(Object.keys(looksRef.current).map(Number));
+    const onHide = () => document.visibilityState === "hidden" && keep();
+    const known = announced.current;
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", keep);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", keep);
+      keep();
+      known.clear();
+      setLooks({});
+      setHist(null);
+    };
+  }, [isOpen]);
+
+  const news = useMemo(() => {
+    const out = new Map<number, MarkChange[]>();
+    for (const l of histLayers) {
+      const look = looks[l.fileId];
+      if (!look || look.seen === null) continue;
+      const list = newsOf(settledPages[l.layerId] ?? {}, look.seen, look.opened);
+      if (list.length) out.set(l.layerId, list);
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [histKey, settledPages, looks]);
+  const newsCount = [...news.values()].reduce((n, l) => n + l.length, 0);
+  /** Pages whose changes have written themselves in */
+  const playedPages = useRef(new Set<number>());
+  useLayoutEffect(() => {
+    if (pencil.active) return;
+    const fresh = histLayers.filter((l) => news.has(l.layerId) && !announced.current.has(l.fileId));
+    if (!fresh.length) return;
+    for (const l of fresh) announced.current.add(l.fileId);
+    setHist((h) => h ?? "news");
+    playedPages.current = new Set([canonicalPage]);
+    // First the page as it was, then what is new on it
+    reveal(false, marksDueRef.current === "no" ? 0 : 700);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [news, pencil.active]);
+
+  const lastMoment = moments[moments.length - 1];
+  const onMoment = useMemo(() => {
+    if (hist === null || hist === "news") return null;
+    const t = stampTime(hist);
+    return moments.find((m) => t >= m.from && t <= m.until) ?? null;
+  }, [hist, moments]);
+  /** Set while the page is shown as it was earlier; nothing can be changed then */
+  const until = onMoment && onMoment !== lastMoment ? onMoment.until : null;
+  const lit: ReadonlyMap<number, MarkChange[]> = (hist === "news" ? news : onMoment?.changes) ?? NO_CHANGES;
+  // Writing needs the page as it is now. Once saved, what was written is the newest point and is lit in its turn
+  const atLatest = useRef(false);
+  useEffect(() => {
+    if (annotating && until !== null) setHist(atLatest.current && lastMoment ? lastMoment.stamp : null);
+    atLatest.current = onMoment !== null && onMoment === lastMoment;
+  }, [annotating, until, onMoment, lastMoment]);
+  useLayoutEffect(() => {
+    if (hist === null || playedPages.current.has(canonicalPage)) return;
+    playedPages.current.add(canonicalPage);
+    if ([...lit.values()].some((list) => list.some((c) => c.page === canonicalPage))) reveal(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canonicalPage]);
+  // A photo that has just been read writes its pencil onto the page
+  const playedPhotos = useRef(new Set<string>());
+  const photoOnPage = pencil.here && !lookingUpLayers ? pencil.sheet?.photoUrl : undefined;
+  useLayoutEffect(() => {
+    if (!photoOnPage || playedPhotos.current.has(photoOnPage)) return;
+    playedPhotos.current.add(photoOnPage);
+    reveal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photoOnPage]);
+  useLayoutEffect(() => {
+    if (opening) return;
+    let timer = 0;
+    const attempt = () => {
+      const due = revealRef.current;
+      if (!due) return;
+      const wait = marksDueRef.current !== "no";
+      const opts = { quick: due.quick, after: due.after };
+      if (!wait && !due.page && pageBoxRef.current) due.page = playChanges(pageBoxRef.current, { way: "down", ...opts });
+      if (!wait && comparing && !due.rows && compareRowsRef.current) due.rows = playChanges(compareRowsRef.current, { way: "along", ...opts });
+      if (performance.now() > due.until || (due.page && (due.rows || !comparing))) revealRef.current = null;
+      else timer = window.setTimeout(attempt, 90);
+    };
+    attempt();
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealTick, opening]);
+
+  const mapsOfPart = (fileId: number) => (fileId === activeScoreFileId ? barMap.maps : (partMaps.maps?.[fileId] ?? NO_MAPS));
+  const placedChanges = useMemo(
+    () =>
+      histLayers
+        .flatMap((l, rank) =>
+          (lit.get(l.layerId) ?? []).map((c) => {
+            const spot = spotOf(c.mark, (x, y) => [x, y], 1414);
+            const found = barFinder(mapsOfPart(l.fileId))(c.page, spot);
+            const placed: PlacedChange = {
+              ...c,
+              key: `${l.layerId}:${c.id}`,
+              fileId: l.fileId,
+              part: l.part,
+              movement: found?.movement ?? null,
+              bar: found?.n ?? null,
+              at: found?.i ?? c.page - 1,
+            };
+            return { placed, rank, x: spot.x0 };
+          })
+        )
+        .sort(
+          (a, b) =>
+            (a.placed.movement ?? 99) - (b.placed.movement ?? 99) || a.placed.at - b.placed.at || a.rank - b.rank || a.x - b.x
+        )
+        .map((c) => c.placed),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lit, histKey, barMap.maps, partMaps.maps]
+  );
+  /** The bars with changes on any date, by movement */
+  const reaches = useMemo(() => {
+    const out = new Map<number, [number, number]>();
+    for (const l of histLayers) {
+      const find = barFinder(mapsOfPart(l.fileId));
+      for (const c of [...moments.flatMap((m) => m.changes.get(l.layerId) ?? []), ...(news.get(l.layerId) ?? [])]) {
+        const bar = find(c.page, spotOf(c.mark, (x, y) => [x, y], 1414));
+        if (!bar) continue;
+        const had = out.get(bar.movement);
+        out.set(bar.movement, had ? [Math.min(had[0], bar.i), Math.max(had[1], bar.i)] : [bar.i, bar.i]);
+      }
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moments, news, histKey, barMap.maps, partMaps.maps]);
+  const stepped = placedChanges.find((c) => c.key === stepKey) ?? null;
+  // The change the reader stepped to comes into view, clear of the strip under it
+  useEffect(() => {
+    if (!stepped || stepped.fileId !== activeScoreFileId) return;
+    const el = svgRef.current?.querySelector(`[data-change-id="${CSS.escape(stepped.key)}"]`);
+    const box = scrollContainerRef.current;
+    if (!el || !box) return;
+    const r = el.getBoundingClientRect();
+    const v = box.getBoundingClientRect();
+    const foot = comparing ? 24 : 190;
+    if (r.top < v.top + 24 || r.bottom > v.bottom - foot || r.left < v.left + 12 || r.right > v.right - 12)
+      box.scrollBy({
+        top: (r.top + r.bottom) / 2 - (v.top + v.bottom - foot) / 2,
+        left: r.left < v.left + 12 || r.right > v.right - 12 ? (r.left + r.right) / 2 - (v.left + v.right) / 2 : 0,
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepKey, currentPage, drawnPage]);
+
+  /** One layer on one page as it is shown: now or at an earlier moment, with its changes */
+  const layerView = (key: LayerKey, page: number) => {
+    const live = getActiveBucket(key, page);
+    const b = until !== null && key !== "scratch" ? (storedPagesRef.current[key]?.[page] ?? live) : live;
+    const type = layers.find((l) => l.id === key)?.layer_type ?? "";
+    const hand = key !== "scratch" && handwritten.has(key);
+    return {
+      key,
+      fallback: key === "scratch" ? inkColor : (LAYER_COLORS[type] ?? "#b91c1c"),
+      ink: inkOfLayer(key),
+      // Shown otherwise than it is stored, so nothing on it can be edited
+      fixed: until !== null || hand,
+      marks: key === "scratch" && until !== null ? [] : marksAt(b.marks, until, hand),
+      strokes: key === "scratch" && until !== null ? [] : strokesAt(b.strokes, until),
+      pastStrokes: b.strokes,
+      changes: new Map((key === "scratch" ? [] : (lit.get(key) ?? [])).filter((c) => c.page === page).map((c) => [c.id, c])),
+    };
+  };
+  /** The marks of a layer, over the print. Changes are lit, and what is gone leaves a trace */
+  const drawLayer = (
+    layer: ReturnType<typeof layerView>,
+    place: PlacePoint,
+    height: number,
+    opts: { desk?: CompareDesk; editKey: LayerKey | null; fixed: boolean; keep?: (spot: MarkSpot) => boolean; edge?: number }
+  ) => {
+    const { key, fallback, ink, changes } = layer;
+    const keep = opts.keep ?? (() => true);
+    const view = { ink, fixed: opts.fixed, place, height, desk: opts.desk };
+    const light = (c: MarkChange, spot: MarkSpot, node: React.ReactNode, was?: React.ReactNode) => (
+      <LitMark
+        key={`lit-${key}-${c.id}`}
+        id={`${key}:${c.id}`}
+        kind={c.kind}
+        sign={signOf(c.mark) ?? c.mark.type}
+        box={{ x0: spot.x0 * SVG_W, x1: spot.x1 * SVG_W, y0: spot.y0 * height, y1: spot.y1 * height }}
+        edge={opts.edge ?? SVG_W}
+        current={stepKey === `${key}:${c.id}`}
+        ink={node}
+        was={was}
+      />
     );
+    const erased = [...changes.values()].filter((c) => c.kind === "erased");
+    return (
+      <>
+        {layer.strokes.map((st) => {
+          const node = renderStrokeSvg(st, key, ink, place, height, opts.fixed ? null : opts.editKey);
+          const c = changes.get(st.id);
+          if (!c) return node;
+          const spot = spotOf(strokeAsMark(st), place, height);
+          return keep(spot) ? light(c, spot, node) : node;
+        })}
+        {layer.marks.map((mark) => {
+          if (mark.type === "whiteout") return null;
+          const spot = spotOf(mark, place, height);
+          if (!keep(spot)) return null;
+          const node = renderMarkSvg(mark, fallback, key, view);
+          const c = changes.get(mark.id);
+          if (!c) return node;
+          return light(c, spot, node, c.was && renderMarkSvg({ ...c.was, x: mark.x, y: mark.y }, ERASED, key, { ...view, ink: ERASED, fixed: true, desk: undefined }));
+        })}
+        {erased.map((c) => {
+          const spot = spotOf(c.mark, place, height);
+          if (!keep(spot)) return null;
+          const st = layer.pastStrokes.find((x) => x.id === c.id);
+          if (st)
+            return light(
+              c,
+              spot,
+              renderStrokeSvg(st, key, ink, place, height, null),
+              <g opacity={0.45}>{renderStrokeSvg({ ...st, color: ERASED }, key, st.tool === "highlighter" ? null : ERASED, place, height, null)}</g>
+            );
+          return light(c, spot, renderMarkSvg(c.mark, fallback, key, { ...view, fixed: true, desk: undefined }), renderErasedSvg(c.mark, place, height));
+        })}
+      </>
+    );
+  };
+
+  const marksOnPage = (keys: LayerKey[], page: number, place: PlacePoint, height: number): MarkSpot[] =>
+    keys.flatMap((key) => {
+      const layer = layerView(key, page);
+      const gone = [...layer.changes.values()].filter((c) => c.kind === "erased").map((c) => c.mark);
+      return [...layer.marks, ...gone].filter((m) => m.type !== "whiteout").map((m) => spotOf(m, place, height));
+    });
 
   /** The marks inside one cut-out of a page of any part. With a desk, those of its layer can be changed */
   const drawMarksFor = (
@@ -5563,48 +5977,98 @@ export function ScorePdfPreviewModal({
     at: CompareDesk | null
   ) => {
     const editKey = at ? editKeyRef.current(at.fileId) : null;
-    const shown = keys.map((key) => {
-      const bucket = getActiveBucket(key, page);
-      const pencilOnly = key !== "scratch" && handwritten.has(key);
-      const type = layers.find((l) => l.id === key)?.layer_type ?? "";
-      return {
-        key,
-        strokes: bucket.strokes,
-        ink: inkOfLayer(key),
-        fallback: key === "scratch" ? inkColor : (LAYER_COLORS[type] ?? "#b91c1c"),
-        marks: marksAt(bucket.marks, null, pencilOnly).filter(({ mark }) => {
-          const spot = spotOf(mark, place, height);
-          if (spot.x1 < crop.x0 || spot.x0 > crop.x1 || spot.y1 < crop.y0 || spot.y0 > crop.y1) return false;
-          // Covers belong to the print under them, whichever line it is on
-          return mark.type === "whiteout" || own(spot);
-        }),
-      };
-    });
-    const draw = (layer: (typeof shown)[number], cover: boolean) =>
-      layer.marks
-        .filter(({ mark }) => (mark.type === "whiteout") === cover)
-        .map(({ mark }) =>
-          renderMarkSvg(mark, layer.fallback, layer.key, {
-            ink: layer.ink,
-            fixed: layer.key !== editKey,
-            place,
-            height,
-            desk: at ?? undefined,
-          })
-        );
+    const inside = (spot: MarkSpot) => !(spot.x1 < crop.x0 || spot.x0 > crop.x1 || spot.y1 < crop.y0 || spot.y0 > crop.y1);
+    const shown = keys.map((key) => layerView(key, page));
     return (
       <>
         {shown.map((layer) => (
-          <g key={`cover-${layer.key}`}>{draw(layer, true)}</g>
+          <g key={`cover-${layer.key}`}>
+            {/* Covers belong to the print under them, whichever line it is on */}
+            {layer.marks
+              .filter((m) => m.type === "whiteout" && inside(spotOf(m, place, height)))
+              .map((m) => renderMarkSvg(m, layer.fallback, layer.key, { ink: layer.ink, fixed: layer.key !== editKey, place, height, desk: at ?? undefined }))}
+          </g>
         ))}
         {shown.map((layer) => (
           <g key={`marks-${layer.key}`}>
-            {layer.strokes.map((st) => renderStrokeSvg(st, layer.key, layer.ink, place, height, editKey))}
-            {draw(layer, false)}
+            {drawLayer(layer, place, height, {
+              desk: at ?? undefined,
+              editKey,
+              fixed: layer.fixed || !at,
+              keep: (spot) => inside(spot) && own(spot),
+              edge: crop.x1 * SVG_W,
+            })}
           </g>
         ))}
       </>
     );
+  };
+
+  /** Layers whose marks can be taken hold of without choosing the layer first */
+  const reachable = new Set<LayerKey>(["scratch", ...layers.filter(isMine).map((l) => l.id)]);
+  const reachLayer = (key: LayerKey, fileId: number | null) => {
+    if (fileId === null || fileId === activeScoreFileId) {
+      setActiveEditLayerId(key);
+      // The same press already moves it
+      if (pageSurfaceRef.current) pageSurfaceRef.current = { ...pageSurfaceRef.current, layerKey: key };
+    } else if (key !== "scratch") setPartLayers((prev) => ({ ...prev, [fileId]: key }));
+    const before = editKeyRef.current;
+    editKeyRef.current = (f) => (f === (fileId ?? activeScoreFileId) ? key : before(f));
+  };
+
+  // ---- Moving through the history ----
+  const showStop = (stamp: string | null, quick = false) => {
+    setStepKey(null);
+    if (stamp === null) {
+      setHist(null);
+      return;
+    }
+    const t = stampTime(stamp);
+    const m = moments.find((x) => t >= x.from && t <= x.until);
+    if (m && m !== lastMoment) setAnnotating(false);
+    setHist(stamp);
+    playedPages.current = new Set([canonicalPage]);
+    if (!quick && m && !comparing) {
+      // From the list: to a page where something happened
+      const worth = [...m.changes.values()].flat().map((c) => c.page);
+      const pages = worth.length ? worth : [...m.firstPages.values()].flat();
+      if (pages.length && !pages.includes(canonicalPage)) {
+        const to = Math.min(...pages);
+        playedPages.current = new Set([to]);
+        setCurrentPage(Math.max(1, Math.min(numPages || 1, to - pageOffset)));
+      }
+    }
+    reveal(quick);
+  };
+  const showNews = () => {
+    setStepKey(null);
+    setHist("news");
+    playedPages.current = new Set([canonicalPage]);
+    reveal();
+  };
+  const axisOf = (movement: number) =>
+    (activeScoreFileId !== null && barMap.maps[movement]?.measures) ||
+    histLayers.map((l) => mapsOfPart(l.fileId)[movement]?.measures).find(Boolean) ||
+    [];
+  const compareOn = stepped ?? placedChanges.find((c) => c.fileId === activeScoreFileId && c.page === canonicalPage);
+  compareAtRef.current =
+    compareOn?.movement != null && compareOn.bar !== null
+      ? { movement: compareOn.movement, at: axisOf(compareOn.movement)[Math.max(0, compareOn.at - 1)]?.n ?? compareOn.bar }
+      : null;
+  const stepTo = (key: string) => {
+    const c = placedChanges.find((x) => x.key === key);
+    if (!c) return;
+    setStepKey(key);
+    if (compare && c.bar !== null && c.movement !== null) {
+      const axis = axisOf(c.movement);
+      const i = axis.findIndex((m) => m.n === c.bar);
+      const first = axis.findIndex((m) => m.n === compare.at);
+      // Only as far as needed: the rows stay where they are while the bar is on them
+      if (c.movement !== compare.movement || i < first || i >= first + compare.count)
+        setCompare({ ...compare, movement: c.movement, at: axis[Math.max(0, i - Math.floor(compare.count / 2))]?.n ?? c.bar });
+    }
+    if (!compare && c.movement !== null) setHistMovement(c.movement);
+    if (c.fileId === activeScoreFileId) setCurrentPage(Math.max(1, Math.min(numPages || 1, c.page - pageOffset)));
   };
 
   if (!isOpen) return null;
@@ -5642,46 +6106,11 @@ export function ScorePdfPreviewModal({
     mutateActivePage((b) => ({ ...b, marks: b.marks.map((m) => next.get(m.id) ?? m) }));
   };
 
-  // Separate Whiteout masks (rendered underneath!) from foreground marks across all visible layers
-  const visibleLayerBuckets: {
-    key: number | "scratch";
-    fallback: string;
-    strokes: OverlayStroke[];
-    marks: { mark: OverlayMark; look: Look }[];
-    ink: string | null;
-    /** Shown otherwise than it is stored, so nothing on it can be edited */
-    fixed: boolean;
-  }[] = [];
-  for (const layer of layers) {
-    if (!visibleLayerIds.has(layer.id)) continue;
-    const bucket = layerPagesById[layer.id]?.[canonicalPage];
-    if (bucket) {
-      visibleLayerBuckets.push({
-        key: layer.id,
-        fallback: LAYER_COLORS[layer.layer_type] ?? "#b91c1c",
-        strokes: bucket.strokes,
-        marks: marksAt(bucket.marks, versionOn(layer.id), handwritten.has(layer.id)),
-        ink: inkOfLayer(layer.id),
-        fixed: versionOn(layer.id) !== null || handwritten.has(layer.id),
-      });
-    }
-  }
-  if (scratchPages[canonicalPage]) {
-    visibleLayerBuckets.push({
-      key: "scratch",
-      fallback: inkColor,
-      strokes: scratchPages[canonicalPage].strokes,
-      marks: marksAt(scratchPages[canonicalPage].marks, null),
-      ink: null,
-      fixed: false,
-    });
-  }
-  const openVersion = photoView && visibleLayerIds.has(photoView.layerId) ? versionOn(photoView.layerId) : null;
-  const openPhotoLayers = activeScoreFileId === null ? [] : photoLayersOf(activeScoreFileId);
-  const lastPhoto = (own: { versions: PhotoVersion[] }[]) =>
-    own.map((l) => l.versions[0].stamp).reduce((a, b) => (stampTime(b) > stampTime(a) ? b : a));
-  const openVersionHere =
-    openVersion && visibleLayerBuckets.find((b) => b.key === photoView?.layerId)?.marks.map((m) => m.look);
+  // Covers are drawn under all other marks
+  const visibleLayerBuckets = [
+    ...layers.filter((l) => visibleLayerIds.has(l.id) && layerPagesById[l.id]?.[canonicalPage]).map((l) => layerView(l.id, canonicalPage)),
+    ...(scratchPages[canonicalPage] ? [layerView("scratch", canonicalPage)] : []),
+  ];
 
   // ---- What the frame shows ----
   const pagesHere = barMap.bars.flatMap((b, i) => (b.p - pageOffset === currentPage ? [i] : []));
@@ -5700,8 +6129,91 @@ export function ScorePdfPreviewModal({
   const mappedMovements = barMap.movementOptions.filter((m) => barMap.maps[m.number]);
   const busyWithBars = barMap.editing || Boolean(barMap.sync);
   const showComparison = Boolean(compare && pdfDoc && !pencil.active && !busyWithBars);
+  // ---- The strip of dates and changes ----
+  const stops: HistoryStop[] = moments.map((m) => ({
+    stamp: m.stamp,
+    photo: m.photo,
+    app: m.app,
+    added: m.added,
+    erased: m.erased,
+    changed: m.changed,
+    first:
+      [...m.firstPages]
+        .map(([id, pages]) => {
+          const part = histLayers.find((l) => l.layerId === id)?.part;
+          return `${comparing && part ? `${part}, ` : ""}page${pages.length > 1 ? "s" : ""} ${[...pages].sort((a, b) => a - b).join(", ")}`;
+        })
+        .join(" and ") || null,
+  }));
+  /** The news go back to the earliest last look at any part that has some */
+  const newsSince =
+    hist === "news"
+      ? new Date(
+          Math.min(...histLayers.flatMap((l) => (news.has(l.layerId) ? [looks[l.fileId]?.seen ?? Infinity] : [])), Date.now())
+        ).toISOString()
+      : null;
+  const historyStrip = () => {
+    if (hist === null || !(onMoment ?? (hist === "news" ? lastMoment : null))) return null;
+    const movement = compare ? compare.movement : (histMovement ?? barMap.shownMovement);
+    const axis = axisOf(movement);
+    const barred = axis.length > 0;
+    const here = barred ? placedChanges.filter((c) => c.movement === movement) : placedChanges.filter((c) => c.bar === null);
+    const at = new Map(axis.map((m, i) => [m.n, i]));
+    const onPage = (barMap.maps[movement]?.bars ?? []).flatMap((b, i) => (b.p === canonicalPage ? [i] : []));
+    const first = compare ? (at.get(compare.at) ?? 0) : 0;
+    const inMap = compareParts.filter((p) => histLayers.some((l) => l.fileId === p.fileId) && (!barred || mapsOfPart(p.fileId)[movement]));
+    const map: HistoryMap = {
+      tracks: inMap.map((p) => ({
+        fileId: p.fileId,
+        label: p.label,
+        changes: here.filter((c) => c.fileId === p.fileId).map((c) => ({ ...c, at: c.bar !== null ? (at.get(c.bar) ?? c.at) : c.at })),
+      })),
+      length: barred ? axis.length : Math.max(1, numPages),
+      reach: barred ? (reaches.get(movement) ?? null) : null,
+      nameOf: (i) => (barred ? (axis[i]?.n ?? "") : String(i + 1)),
+      window: !barred ? [canonicalPage - 1, 1] : compare ? [first, compare.count] : onPage.length ? [onPage[0], onPage[onPage.length - 1] - onPage[0] + 1] : null,
+      onGo: (i) => {
+        if (!barred) setCurrentPage(Math.max(1, Math.min(numPages, i + 1 - pageOffset)));
+        else if (compare) setCompare({ ...compare, at: axis[Math.max(0, Math.min(axis.length - compare.count, i - Math.floor(compare.count / 2)))]?.n ?? compare.at });
+        else {
+          const box = barMap.maps[movement]?.bars[i];
+          if (box) setCurrentPage(Math.max(1, Math.min(numPages, box.p - pageOffset)));
+        }
+      },
+    };
+    const counts = new Map<number, number>();
+    for (const c of placedChanges) if (c.movement !== null) counts.set(c.movement, (counts.get(c.movement) ?? 0) + 1);
+    if (barred && !counts.has(movement)) counts.set(movement, 0);
+    return (
+      <HistoryStrip
+        stops={stops}
+        at={(onMoment ?? lastMoment).stamp}
+        since={newsSince}
+        changes={placedChanges}
+        current={stepKey}
+        parts={Boolean(compare)}
+        map={map}
+        movements={[...counts].sort((a, b) => a[0] - b[0]).map(([n, count]) => ({ n, label: toRoman(n), count }))}
+        movement={movement}
+        listOpen={panel === "history"}
+        onStop={(stamp) => showStop(stamp, true)}
+        onStep={stepTo}
+        onMovement={(n) => {
+          if (compare) setCompare({ ...compare, movement: n, at: axisOf(n)[0]?.n ?? "1" });
+          else setHistMovement(n);
+        }}
+        onList={() => setPanel((p) => (p === "history" ? null : "history"))}
+        onClose={() => showStop(null)}
+      />
+    );
+  };
   /** A blank layer counts once something is on it */
   const worthListing = (l: ScoreLayer) => l.id > 0 || hasContent(layerPagesById[l.id]);
+  /** Layers of one part that share a name are told apart by the day they were made */
+  const layerName = (l: ScoreLayer) =>
+    l.id > 0 && layers.some((o) => o.id !== l.id && o.title === l.title && o.score_file_id === l.score_file_id && isMine(o) === isMine(l))
+      ? `${l.title}, ${shortDate(l.created_at)}`
+      : l.title;
   const signsOf = (layerId: number) => signsIn(Object.values(layerPagesById[layerId] ?? {}).flatMap((b) => b.marks));
   const withLayer = (id: number, then: (layer: ScoreLayer) => void) => {
     const layer = layers.find((l) => l.id === id);
@@ -5725,24 +6237,21 @@ export function ScorePdfPreviewModal({
     const pagesMap = layerPagesById[layer.id] ?? {};
     const owned = isMine(layer);
     const ink = inkOfLayer(layer.id);
-    const versions = photoVersions.get(layer.id) ?? [];
     const signs = signsOf(layer.id);
     return {
       id: layer.id,
-      title: layer.title,
+      title: layerName(layer),
       type: layer.layer_type,
       author: layer.author_name,
       visible: visibleLayerIds.has(layer.id),
       dot: ink ?? LAYER_COLORS[layer.layer_type] ?? "#d4af6a",
       ink,
       pages: Object.entries(pagesMap)
-        .filter(([, b]) => b.marks.some(isCurrent) || b.strokes.length > 0)
+        .filter(([, b]) => b.marks.some(isCurrent) || liveStrokes(b.strokes).length > 0)
         .map(([n]) => Number(n))
         .sort((a, b) => a - b),
       owned,
       canFork: !owned && Boolean(accessToken),
-      versions,
-      openVersion: photoView?.layerId === layer.id ? photoView.stamp : null,
       // Someone else's pencil can't be printed, but their printed signs can be looked at as pencil
       signs: owned || !signs ? signs : signs.as === "pencil" ? null : { ...signs, as: handwritten.has(layer.id) ? "pencil" : "printed" },
     };
@@ -5762,12 +6271,20 @@ export function ScorePdfPreviewModal({
       badge: matchingLayers.filter((l) => visibleLayerIds.has(l.id) && worthListing(l)).length || undefined,
     },
     {
-      id: "photos",
-      label: "Photos",
-      hint: "Photos of the marked paper part, by date",
-      icon: <Camera className="h-5 w-5" aria-hidden />,
-      active: panel === "photos",
-      onClick: () => togglePanel("photos"),
+      id: "history",
+      label: "History",
+      hint: "What changed and when, and photos of the paper part",
+      icon: <History className="h-5 w-5" aria-hidden />,
+      active: panel === "history",
+      badge: hist === null && newsCount > 0 ? newsCount : undefined,
+      onClick: () => {
+        // Opened from a clean page, it lights up the latest changes at once
+        if (panel !== "history" && hist === null && lastMoment) {
+          if (newsCount) showNews();
+          else if (lastMoment.changes.size) showStop(lastMoment.stamp);
+        }
+        togglePanel("history");
+      },
     },
     {
       id: "compare",
@@ -6400,7 +6917,7 @@ export function ScorePdfPreviewModal({
           multiple
           className="hidden"
           onChange={(e) => {
-            startPencil([...(e.target.files ?? [])]);
+            void startPencil([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />
@@ -6455,7 +6972,7 @@ export function ScorePdfPreviewModal({
               partName={showComparison ? (desk ? (partFiles.find((p) => p.file.id === desk.fileId)?.label ?? null) : openPartName) : null}
               ownedLayers={(desk ? layersToWriteOn(desk.fileId) : ownedLayers).map((l) => ({
                 id: l.id,
-                title: l.id < 0 && !userId ? "Scratch layer" : l.title,
+                title: l.id < 0 && !userId ? "Scratch layer" : layerName(l),
               }))}
               onChangeActiveEditLayer={(key) => {
                 setSelectedMarkIds(new Set());
@@ -6523,8 +7040,8 @@ export function ScorePdfPreviewModal({
           {pdfDoc && panel && (panel !== "bars" || barsOffered(barMap)) && (
             <VPanel
               key={panel}
-              title={{ layers: "Layers", photos: "Photos", bars: "Bars", view: "View" }[panel]}
-              meta={panel === "photos" ? (openPartName ?? undefined) : undefined}
+              title={{ layers: "Layers", history: "History", bars: "Bars", view: "View" }[panel]}
+              meta={panel === "history" ? (comparing ? "All parts" : (openPartName ?? undefined)) : undefined}
               onClose={() => setPanel(null)}
             >
               {panel === "layers" ? (
@@ -6540,22 +7057,50 @@ export function ScorePdfPreviewModal({
                   onPage={(p) => numPages > 0 && setCurrentPage(Math.max(1, Math.min(numPages, p - pageOffset)))}
                   onInk={(id, c) => withLayer(id, (l) => void setInkOfLayer(l, c))}
                   onPrintSigns={printSigns}
-                  onOpenVersion={openPhotoVersion}
                   onFork={(id) => withLayer(id, (l) => void handleForkIntoEditable(l))}
                 />
-              ) : panel === "photos" ? (
-                <PhotosPanel
-                  layers={openPhotoLayers.map((l) => ({ ...l, signs: ownedLayers.some((o) => o.id === l.layerId) ? signsOf(l.layerId) : null }))}
+              ) : panel === "history" ? (
+                <HistoryPanel
+                  stops={stops}
+                  at={onMoment?.stamp ?? null}
+                  news={newsCount ? tally([...news.values()].flat()) : null}
+                  since={newsSince}
+                  list={
+                    <ChangeList
+                      changes={placedChanges}
+                      current={stepKey}
+                      parts={comparing}
+                      heading={`${[workTitle, comparing ? null : openPartName].filter(Boolean).join(", ")}: changes ${
+                        newsSince ? `since ${shortDate(newsSince)}` : onMoment ? `on ${stopName(stops, onMoment.stamp)}` : ""
+                      }`.trim()}
+                      onStep={(key) => {
+                        stepTo(key);
+                        if (isPhone) setPanel(null);
+                      }}
+                    />
+                  }
+                  layers={
+                    activeScoreFileId === null
+                      ? []
+                      : photoLayersOf(activeScoreFileId).map((l) => ({ ...l, signs: ownedLayers.some((o) => o.id === l.layerId) ? signsOf(l.layerId) : null, title: layers.filter((x) => x.id === l.layerId).map(layerName)[0] ?? l.title }))
+                  }
                   others={partFiles.flatMap(({ file, label }) => {
                     const own = file.id === activeScoreFileId ? [] : photoLayersOf(file.id);
-                    return own.length ? [{ fileId: file.id, label, last: lastPhoto(own) }] : [];
+                    return own.length ? [{ fileId: file.id, label, last: own.map((l) => l.last).reduce((x, y) => (stampTime(y) > stampTime(x) ? y : x)) }] : [];
                   })}
-                  open={photoView}
                   signedIn={Boolean(accessToken)}
                   saving={savingPencil}
+                  comparing={comparing}
+                  onStop={(stamp) => {
+                    showStop(stamp);
+                    if (stamp && isPhone) setPanel(null);
+                  }}
+                  onNews={() => {
+                    if (hist === "news") showStop(null);
+                    else showNews();
+                  }}
                   onPrintSigns={printSigns}
                   onAdd={() => photoPickerRef.current?.click()}
-                  onOpenVersion={openPhotoVersion}
                   onOpenPart={(id) => void openPart(id)}
                   onCompare={() => {
                     if (!compare) toggleCompare();
@@ -6632,7 +7177,7 @@ export function ScorePdfPreviewModal({
               droppedAtRef.current = { x: e.clientX, y: e.clientY };
               switchPdf(f);
             } else if (pdfDoc) {
-              startPencil([...(e.dataTransfer.files ?? [])].filter((x) => x.type.startsWith("image/")));
+              void startPencil([...(e.dataTransfer.files ?? [])].filter((x) => x.type.startsWith("image/")));
             }
           }}
         >
@@ -6813,24 +7358,15 @@ export function ScorePdfPreviewModal({
                     {/* Pass 1 (Bottom): Whiteout Masking Tape — ALWAYS underneath new markings! */}
                     {visibleLayerBuckets.map(({ key, fallback, marks, fixed }) => (
                       <g key={`whiteout-${key}`} data-export="keep">
-                        {marks
-                          .filter(({ mark }) => mark.type === "whiteout")
-                          .map(({ mark }) => renderMarkSvg(mark, fallback, key, { fixed }))}
+                        {marks.filter((m) => m.type === "whiteout").map((m) => renderMarkSvg(m, fallback, key, { fixed }))}
                       </g>
                     ))}
 
                     {/* Pass 2 (Foreground): Freehand Strokes & Musical Marks */}
-                    {visibleLayerBuckets.map(({ key, fallback, strokes, marks, ink, fixed }) => (
+                    {visibleLayerBuckets.map((layer) => (
                       // While checking a photo, only its own pencil is on the page
-                      <g key={`fg-${key}`} data-export="keep" opacity={pencil.active ? 0 : overlayOpacity}>
-                        {strokes.map((st) => renderStrokeSvg(st, key, ink))}
-                        {marks
-                          .filter(({ mark }) => mark.type !== "whiteout")
-                          .map(({ mark, look }) =>
-                            look === "erased"
-                              ? renderErasedSvg(mark, key)
-                              : renderMarkSvg(mark, fallback, key, { ink: look === "added" ? ADDED : ink, fixed })
-                          )}
+                      <g key={`fg-${layer.key}`} data-export="keep" opacity={pencil.active ? 0 : overlayOpacity}>
+                        {drawLayer(layer, mapPoint, SVG_H, { editKey: activeEditLayerId, fixed: layer.fixed })}
                       </g>
                     ))}
 
@@ -7172,7 +7708,7 @@ export function ScorePdfPreviewModal({
                 <PencilBar
                   key={pdfFile?.name ?? "none"}
                   state={pencil}
-                  layers={ownedLayers.filter((l) => l.id > 0).map((l) => ({ id: l.id, title: l.title }))}
+                  layers={ownedLayers.filter((l) => l.id > 0).map((l) => ({ id: l.id, title: layerName(l) }))}
                   defaultTitle={pencilLayerName}
                   signedOut={!accessToken}
                   cannotSave={cannotSavePencil}
@@ -7202,23 +7738,18 @@ export function ScorePdfPreviewModal({
                       : `“${ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "your layer"}”`
                   }
                 />
-              ) : annotating ? (
-                // Panels lie over the page on narrower windows; the options wait until they close
-                <div ref={setOptionsSlot} className={`flex max-w-full justify-center ${panel ? "max-lg:hidden" : ""}`} />
               ) : (
-                openVersion &&
-                openVersionHere && (
-                  <VersionPill
-                    version={openVersion}
-                    latest={photoVersions.get(photoView?.layerId ?? -1)?.[0] === openVersion}
-                    here={{
-                      added: openVersionHere.filter((l) => l === "added").length,
-                      erased: openVersionHere.filter((l) => l === "erased").length,
-                      first: openVersion.firstPages.includes(canonicalPage),
-                    }}
-                    onClose={() => setPhotoView(null)}
-                  />
-                )
+                <>
+                  {annotating && (
+                    // Panels lie over the page on narrower windows; the options wait until they close
+                    <div ref={setOptionsSlot} className={`flex max-w-full justify-center ${panel ? "max-lg:hidden" : ""}`} />
+                  )}
+                  {hist !== null && !showComparison && !busyWithBars && !(annotating && isPhone) && (
+                    <VFloatBar label="History of this part" className={`w-[680px] !px-1 !pb-0.5 !pt-1 ${panel ? "max-lg:hidden" : ""}`}>
+                      {historyStrip()}
+                    </VFloatBar>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -7270,7 +7801,23 @@ export function ScorePdfPreviewModal({
           <ComparePanel
             key={workId}
             workId={workId}
-            parts={compareParts}
+            maps={partMaps.maps}
+            mapError={partMaps.error}
+            history={
+              moments.length
+                ? {
+                    strip: historyStrip(),
+                    news: newsCount,
+                    onToggle: () => {
+                      if (hist !== null) showStop(null);
+                      else if (newsCount) showNews();
+                      else showStop(lastMoment.stamp);
+                    },
+                  }
+                : null
+            }
+            rowsRef={compareRowsRef}
+            parts={until === null ? compareParts : compareParts.map((p) => ({ ...p, photographed: typeof p.layerKeys[0] === "number" ? photographedOn(p.layerKeys[0], until) : {} }))}
             openFileId={activeScoreFileId}
             openSource={{
               doc: pdfDoc,
@@ -7308,6 +7855,40 @@ export function ScorePdfPreviewModal({
         </div>
       )}
 
+      <LitDefs />
+      {samePhotos && (
+        <SamePhotoAsk
+          known={samePhotos.known.filter((k): k is KnownPhoto => k !== null)}
+          fresh={samePhotos.known.filter((k) => k === null).length}
+          here={samePhotos.known.every((k) => k === null || k.fileId === activeScoreFileId)}
+          onCancel={() => setSamePhotos(null)}
+          onOpen={() => {
+            const k = samePhotos.known.find(Boolean) as KnownPhoto;
+            setSamePhotos(null);
+            if (k.fileId !== activeScoreFileId) {
+              void openPart(k.fileId);
+              return;
+            }
+            const page = Math.max(1, Math.min(numPages, Math.min(...k.pages) - pageOffset));
+            if (pencil.active) setCurrentPage(page);
+            else showStop(k.stamp);
+          }}
+          onAgain={
+            samePhotos.known.every((k) => k === null || (k.fileId === activeScoreFileId && !k.outdated))
+              ? () => {
+                  const again = samePhotos.known.flatMap((k) => (k ? [k.stamp] : []));
+                  setSamePhotos(null);
+                  readPhotos(samePhotos.files, again);
+                }
+              : null
+          }
+          onFresh={() => {
+            const files = samePhotos.files.filter((_, i) => samePhotos.known[i] === null);
+            setSamePhotos(null);
+            readPhotos(files);
+          }}
+        />
+      )}
       {leaveAsk && (
         <div className="opus-viewer-fade absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
           <div
@@ -7325,7 +7906,7 @@ export function ScorePdfPreviewModal({
                 ? "Sign in (it opens in a new tab), then come back here. A photo you are still checking saves itself."
                 : (pencilError && `Saving didn't work: ${pencilError}.`) ||
                   cannotSavePencil ||
-                  "Finish checking it under Photos, or export the PDF to keep a copy."}
+                  "Finish checking it, or export the PDF to keep a copy."}
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-2">
               <button
