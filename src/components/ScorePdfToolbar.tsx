@@ -21,6 +21,7 @@ import {
   PenTool,
   Pipette,
   Redo2,
+  Rows3,
   SlidersHorizontal,
   ScanSearch,
   Square,
@@ -107,6 +108,9 @@ interface ScorePdfToolbarProps {
   cleaningUp: boolean;
   layersOpen: boolean;
   onToggleLayers: () => void;
+  /** The other parts are under the page, and can be written on too */
+  comparing: boolean;
+  onToggleCompare?: () => void;
   /** A menu of the palette opened or closed */
   onFlyout?: (open: boolean) => void;
   tool: PdfToolMode;
@@ -141,6 +145,10 @@ interface ScorePdfToolbarProps {
   onRedo: () => void;
   activeEditLayerId: number | "scratch";
   ownedLayers: OwnedLayerOption[];
+  /** The part being written on, when more than one is in view */
+  partName: string | null;
+  /** The scratch layer belongs to the open page */
+  allowScratch: boolean;
   onChangeActiveEditLayer: (val: number | "scratch") => void;
   canSavePage: boolean;
   savingPage: boolean;
@@ -396,6 +404,8 @@ export function ScorePdfToolbar({
   cleaningUp,
   layersOpen,
   onToggleLayers,
+  comparing,
+  onToggleCompare,
   onFlyout,
   tool,
   onSelectTool,
@@ -427,6 +437,8 @@ export function ScorePdfToolbar({
   onRedo,
   activeEditLayerId,
   ownedLayers,
+  partName,
+  allowScratch,
   onChangeActiveEditLayer,
   canSavePage,
   savingPage,
@@ -864,7 +876,7 @@ export function ScorePdfToolbar({
     }
   };
   const own = ownSettings();
-  const dirty = activeEditLayerId !== "scratch" && canSavePage;
+  const dirty = canSavePage;
   const layerName = activeEditLayerId === "scratch" ? "Scratch layer" : (ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "Layer");
 
   return (
@@ -930,6 +942,18 @@ export function ScorePdfToolbar({
             onClick: (e) => toggleFlyout("fingerings", e),
           })}
         <span className="sm:mt-auto" />
+        {onToggleCompare &&
+          toolButton({
+            id: "compare",
+            label: comparing ? "Hide the other parts" : "Compare parts",
+            icon: <Rows3 className="h-5 w-5" aria-hidden />,
+            on: false,
+            open: comparing,
+            onClick: () => {
+              close();
+              onToggleCompare();
+            },
+          })}
         {toolButton({
           id: "layers",
           label: layersOpen ? "Hide layers" : "Layers",
@@ -1449,11 +1473,11 @@ export function ScorePdfToolbar({
         createPortal(
           <div className={`opus-viewer-fade flex h-11 items-center gap-0.5 pl-1.5 pr-1 max-sm:gap-0 max-sm:pl-1 ${CAPSULE}`}>
             <label
-              title={`Writing on ${layerName}`}
+              title={`Writing on ${layerName}${partName ? ` in ${partName}` : ""}`}
               className="relative flex h-9 min-w-0 items-center gap-2 rounded-full px-2.5 hover:bg-white/[0.07] focus-within:ring-2 focus-within:ring-[#d4af6a]/80 max-sm:w-9 max-sm:justify-center max-sm:px-0"
             >
               <LayersIcon className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
-              <span className="max-w-28 truncate text-[13px] font-medium text-stone-100 max-sm:hidden lg:max-w-44">{layerName}</span>
+              <span className="max-w-28 truncate text-[13px] font-medium text-stone-100 max-sm:hidden lg:max-w-44">{partName ?? layerName}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 max-sm:hidden" aria-hidden />
               <select
                 aria-label="Layer you are writing on"
@@ -1461,7 +1485,7 @@ export function ScorePdfToolbar({
                 onChange={(e) => onChangeActiveEditLayer(e.target.value === "scratch" ? "scratch" : Number(e.target.value))}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               >
-                <option value="scratch">Scratch layer (not saved)</option>
+                {allowScratch && <option value="scratch">Scratch layer (not saved)</option>}
                 {ownedLayers.map((ol) => (
                   <option key={ol.id} value={ol.id}>
                     {ol.title}
@@ -1478,7 +1502,7 @@ export function ScorePdfToolbar({
             <VIcon label="Redo" hint="Redo (⌘⇧Z)" onClick={onRedo} disabled={!canRedo} className="max-sm:!w-8">
               <Redo2 className="h-4 w-4" aria-hidden />
             </VIcon>
-            {activeEditLayerId !== "scratch" && (
+            {(activeEditLayerId !== "scratch" || dirty) && (
               <VButton
                 kind={dirty || savingPage ? "primary" : "quiet"}
                 onClick={onSavePage}

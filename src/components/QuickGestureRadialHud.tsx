@@ -29,6 +29,8 @@ export interface QuickGestureRadialHudProps {
   fontFamily?: string;
   /** Optional recognized pitch label of the snapped notehead (e.g. "E♭3", "B♮3") */
   notePitch?: string;
+  /** Near the foot of the window the label goes over the wheel */
+  labelAbove?: boolean;
 }
 
 /** Drag distance (px) before any gesture counts; must match the gesture resolver. */
@@ -80,6 +82,7 @@ export function QuickGestureRadialHud({
   fingerStepPx,
   fontFamily = DEFAULT_FONT,
   notePitch,
+  labelAbove = false,
 }: QuickGestureRadialHudProps) {
   const step = fingerStepPx ?? (profile === "strings" ? 22 : 20);
   const fingerCount = profile === "strings" ? 4 : 5;
@@ -253,7 +256,7 @@ export function QuickGestureRadialHud({
         {/* Result label under the wheel, clear of the staff above the note where marks go */}
         <div
           className="absolute left-1/2 flex h-8 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-[#1c1915] px-3.5 text-[13px] font-semibold shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)]"
-          style={{ top: C + FACE_R + 10, color: active ? "#f3efe6" : "#a8a29e" }}
+          style={{ top: labelAbove ? C - FACE_R - 42 : C + FACE_R + 10, color: active ? "#f3efe6" : "#a8a29e" }}
         >
           {notePitch && (
             <span className="tabular-nums text-[#e3c27d]">{notePitch}</span>
