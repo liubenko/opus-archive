@@ -154,8 +154,10 @@ import {
   QuickGestureRadialHud,
 } from "@/components/QuickGestureRadialHud";
 import {
+  DEFAULT_HIGHLIGHTER,
   DEFAULT_MARK_STYLE,
   DYNAMIC_FONT_FAMILY,
+  HIGHLIGHTER_INKS,
   displayMarkColor,
   loadMarkStyle,
   markFontFamily,
@@ -650,6 +652,23 @@ export function ScorePdfPreviewModal({
   const [stringSpanLabel, setStringSpanLabel] = useState("sul D");
   const [snapToNote, setSnapToNote] = useState(true);
   const [inkColor, setInkColor] = useState("#b91c1c");
+  const [markerColor, setMarkerColor] = useState(DEFAULT_HIGHLIGHTER);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("opus_viewer_highlighter_v1");
+      if (HIGHLIGHTER_INKS.some((c) => c.hex === saved)) setMarkerColor(saved as string);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const changeMarkerColor = (hex: string) => {
+    setMarkerColor(hex);
+    try {
+      window.localStorage.setItem("opus_viewer_highlighter_v1", hex);
+    } catch {
+      /* remembered for this visit only */
+    }
+  };
   // Personal colours & fonts for marks (saved per browser; display-only for shared layers)
   const [markStyle, setMarkStyleState] = useState<MarkStyle>(DEFAULT_MARK_STYLE);
   useEffect(() => {
@@ -3728,7 +3747,7 @@ export function ScorePdfPreviewModal({
       setDraftStroke({
         id: uid("s"),
         tool: tool === "highlighter" ? "highlighter" : "pen",
-        color: tool === "highlighter" ? "#f59e0b" : inkColor,
+        color: tool === "highlighter" ? markerColor : inkColor,
         width: tool === "highlighter" ? 0.018 : 0.0028,
         opacity: tool === "highlighter" ? 0.35 : 0.92,
         points: [[nx, ny]],
@@ -5756,6 +5775,8 @@ export function ScorePdfPreviewModal({
               detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
               inkColor={inkColor}
               onChangeInkColor={setInkColor}
+              markerColor={markerColor}
+              onChangeMarkerColor={changeMarkerColor}
               markStyle={markStyle}
               onChangeMarkStyle={setMarkStyle}
               canUndo={undoStack.length > 0}
@@ -6750,7 +6771,8 @@ export function ScorePdfPreviewModal({
                   }
                 />
               ) : annotating ? (
-                <div ref={setOptionsSlot} className="flex max-w-full justify-center" />
+                // Panels lie over the page on narrower windows; the options wait until they close
+                <div ref={setOptionsSlot} className={`flex max-w-full justify-center ${panel ? "max-lg:hidden" : ""}`} />
               ) : (
                 openVersion &&
                 openVersionHere && (

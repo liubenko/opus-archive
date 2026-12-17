@@ -44,6 +44,8 @@ export function ScoreViewerVideoTile({
   const [corner, setCorner] = useState<Corner>("br");
   const [bounds, setBounds] = useState({ w: 0, h: 0 });
   const [phone, setPhone] = useState(false);
+  /** Panels lie over the left of the page instead of beside it */
+  const [narrow, setNarrow] = useState(false);
   const [drag, setDrag] = useState<{ left: number; top: number } | null>(null);
   const dragOffset = useRef({ x: 0, y: 0 });
 
@@ -62,6 +64,7 @@ export function ScoreViewerVideoTile({
     const measure = () => {
       setBounds({ w: el.clientWidth, h: el.clientHeight });
       setPhone(window.matchMedia("(max-width: 639px)").matches);
+      setNarrow(window.matchMedia("(max-width: 1023px)").matches);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -84,7 +87,7 @@ export function ScoreViewerVideoTile({
   if (!ytId || !bounds.w) return null;
   // Step aside for what is open, and come back to the chosen corner after
   const shown: Corner =
-    phone && (panelOpen || flyoutOpen) ? (`t${corner[1]}` as Corner) : !phone && flyoutOpen ? (`${corner[0]}r` as Corner) : corner;
+    phone && (panelOpen || flyoutOpen) ? (`t${corner[1]}` as Corner) : !phone && (flyoutOpen || (narrow && panelOpen)) ? (`${corner[0]}r` as Corner) : corner;
   const pos = drag ?? posFor(shown);
 
   return (

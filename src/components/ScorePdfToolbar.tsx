@@ -43,6 +43,7 @@ import {
 } from "@/components/ScoreViewerUi";
 import {
   DYNAMIC_FONT_FAMILY,
+  HIGHLIGHTER_INKS,
   MARK_CATEGORIES,
   MARK_COLOR_MODES,
   MARK_FONTS,
@@ -121,6 +122,8 @@ interface ScorePdfToolbarProps {
   detectedNoteCount: number | null;
   inkColor: string;
   onChangeInkColor: (hex: string) => void;
+  markerColor: string;
+  onChangeMarkerColor: (hex: string) => void;
   markStyle: MarkStyle;
   onChangeMarkStyle: (style: MarkStyle) => void;
   canUndo: boolean;
@@ -293,10 +296,20 @@ function StampPreview({ preset, color, font, small = false }: { preset: ScoreSta
   );
 }
 
-function InkDots({ value, onChange, label, size = "h-6 w-6" }: { value: string; onChange: (hex: string) => void; label: string; size?: string }) {
+function InkDots({
+  value,
+  onChange,
+  label,
+  inks = INK_PALETTE,
+}: {
+  value: string;
+  onChange: (hex: string) => void;
+  label: string;
+  inks?: { label: string; hex: string }[];
+}) {
   return (
     <span role="radiogroup" aria-label={label} className="inline-flex items-center">
-      {INK_PALETTE.map((c) => (
+      {inks.map((c) => (
         <button
           key={c.hex}
           type="button"
@@ -308,7 +321,7 @@ function InkDots({ value, onChange, label, size = "h-6 w-6" }: { value: string; 
           className={`inline-flex h-9 w-9 items-center justify-center rounded-full cursor-pointer ${VFOCUS}`}
         >
           <span
-            className={`${size} rounded-full transition-shadow duration-150 ${
+            className={`h-6 w-6 rounded-full transition-shadow duration-150 ${
               value === c.hex
                 ? "shadow-[0_0_0_2px_#1c1915,0_0_0_4px_#f3efe6]"
                 : "shadow-[0_0_0_1.5px_rgba(255,255,255,0.28)] hover:shadow-[0_0_0_2px_rgba(255,255,255,0.6)]"
@@ -321,7 +334,46 @@ function InkDots({ value, onChange, label, size = "h-6 w-6" }: { value: string; 
   );
 }
 
-type FlyoutId = "stamps" | "lines" | "ink" | "fingerings" | "shortcuts";
+/** Tools that share a button: it shows the one used last, the others are a long press away */
+type GroupId = "draw" | "remove" | "bow";
+type GroupToolId = PdfToolMode | "cleanup";
+interface GroupTool {
+  id: GroupToolId;
+  label: string;
+  hint: string;
+  keys?: string;
+  icon: React.ReactNode;
+}
+const TOOL_GROUPS: Record<GroupId, { label: string; tools: GroupTool[] }> = {
+  draw: {
+    label: "Drawing tools",
+    tools: [
+      { id: "pen", label: "Pen", keys: "P", hint: "Draw anywhere on the page", icon: <PenTool className="h-5 w-5" aria-hidden /> },
+      { id: "highlighter", label: "Highlighter", keys: "H", hint: "Drag across what should stand out", icon: <Highlighter className="h-5 w-5" aria-hidden /> },
+    ],
+  },
+  remove: {
+    label: "Tools that remove",
+    tools: [
+      { id: "eraser", label: "Eraser", keys: "E", hint: "Click a mark of yours to rub it out", icon: <Eraser className="h-5 w-5" aria-hidden /> },
+      { id: "whiteout", label: "Cover print", keys: "M", hint: "Drag over print to hide it", icon: <Square className="h-5 w-5" aria-hidden /> },
+      { id: "cleanup", label: "Clean up printed markings", hint: "Finds printed slurs and fingerings", icon: <BrushCleaning className="h-5 w-5" aria-hidden /> },
+    ],
+  },
+  bow: {
+    label: "Bowing tools",
+    tools: [
+      { id: "gesture", label: "Bowings and fingerings", keys: "G", hint: "Drag from a note to write one", icon: <GestureIcon /> },
+      { id: "sweep_bow", label: "Bowing sweep", keys: "W", hint: "Drag across notes to flip or write many", icon: <SweepIcon /> },
+    ],
+  },
+};
+const GROUP_IDS = Object.keys(TOOL_GROUPS) as GroupId[];
+const GROUPS_KEY = "opus_viewer_tool_groups_v1";
+const LONG_PRESS_MS = 380;
+
+type FlyoutId = "stamps" | "lines" | "ink" | "fingerings" | "shortcuts" | GroupId;
+const isGroup = (id: FlyoutId): id is GroupId => id in TOOL_GROUPS;
 
 /**
  * Writing on the score. Three parts in three places: the tools down the rail,
@@ -351,6 +403,8 @@ export function ScorePdfToolbar({
   detectedNoteCount,
   inkColor,
   onChangeInkColor,
+  markerColor,
+  onChangeMarkerColor,
   markStyle,
   onChangeMarkStyle,
   canUndo,
@@ -389,7 +443,7 @@ export function ScorePdfToolbar({
 }: ScorePdfToolbarProps) {
   const [flyout, setFlyout] = useState<{ id: FlyoutId; at: number } | null>(null);
   const [flyTop, setFlyTop] = useState(0);
-  const [tip, setTip] = useState<{ label: string; keys?: string; at: number } | null>(null);
+  const [tip, setTip] = useState<{ label: string; keys?: string; more?: string; at: number } | null>(null);
   const tipTimer = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const flyRef = useRef<HTMLDivElement | null>(null);
@@ -450,6 +504,71 @@ export function ScorePdfToolbar({
     onSelectTool(t);
     close();
   };
+
+  // ---- Tools that share a button ----
+  const inHand: GroupToolId = cleaningUp ? "cleanup" : tool;
+  const [lastUsed, setLastUsed] = useState<Record<GroupId, GroupToolId>>(() => {
+    const first: Record<GroupId, GroupToolId> = { draw: "pen", remove: "eraser", bow: "gesture" };
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(GROUPS_KEY) ?? "{}") as Partial<Record<GroupId, GroupToolId>>;
+      for (const g of GROUP_IDS) if (TOOL_GROUPS[g].tools.some((t) => t.id === saved[g])) first[g] = saved[g] as GroupToolId;
+    } catch {
+      /* start with the first of each */
+    }
+    return first;
+  });
+  useEffect(() => {
+    // Keys and other controls pick tools too, so this follows the tool in hand
+    const g = GROUP_IDS.find((id) => TOOL_GROUPS[id].tools.some((t) => t.id === inHand));
+    if (g) setLastUsed((prev) => (prev[g] === inHand ? prev : { ...prev, [g]: inHand }));
+    setFlyout((f) => (f && f.id !== "shortcuts" ? null : f));
+  }, [inHand]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GROUPS_KEY, JSON.stringify(lastUsed));
+    } catch {
+      /* remembered for this visit only */
+    }
+  }, [lastUsed]);
+
+  const pickGrouped = (id: GroupToolId) => {
+    if (id === "cleanup") {
+      close();
+      if (!cleaningUp) onCleanUp();
+    } else pick(id);
+  };
+
+  const pressTimer = useRef<number | undefined>(undefined);
+  /** The long press opened the menu, so the click that ends it does nothing */
+  const longPressed = useRef(false);
+  useEffect(() => () => window.clearTimeout(pressTimer.current), []);
+  const openGroup = (id: GroupId, button: HTMLElement, focusFirst = false) => {
+    const root = rootRef.current?.getBoundingClientRect();
+    window.clearTimeout(tipTimer.current);
+    setTip(null);
+    setFlyout({ id, at: root ? button.getBoundingClientRect().top - root.top : 0 });
+    if (focusFirst) requestAnimationFrame(() => flyRef.current?.querySelector("button")?.focus());
+  };
+  const startPress = (id: GroupId, e: React.PointerEvent<HTMLButtonElement>) => {
+    longPressed.current = false;
+    if (e.button !== 0) return;
+    const button = e.currentTarget;
+    window.clearTimeout(pressTimer.current);
+    pressTimer.current = window.setTimeout(() => {
+      longPressed.current = true;
+      openGroup(id, button);
+      // Slide onto a tool and let go, as in drawing apps
+      window.addEventListener(
+        "pointerup",
+        (up) => {
+          const row = document.elementFromPoint(up.clientX, up.clientY)?.closest<HTMLElement>("[data-group-tool]");
+          if (row && flyRef.current?.contains(row)) row.click();
+        },
+        { once: true }
+      );
+    }, LONG_PRESS_MS);
+  };
+  const endPress = () => window.clearTimeout(pressTimer.current);
   const pickStamp = (preset: ScoreStampPreset) => {
     onSelectStamp(preset);
     setRecent((r) => [preset, ...r.filter((x) => x.id !== preset.id)].slice(0, 6));
@@ -464,6 +583,10 @@ export function ScorePdfToolbar({
     on: boolean;
     open?: boolean;
     menu?: boolean;
+    /** The button stands for this group */
+    group?: GroupId;
+    /** Shown small in the tooltip */
+    more?: string;
     onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
   }) => (
     <button
@@ -473,20 +596,44 @@ export function ScorePdfToolbar({
       aria-pressed={p.on}
       aria-haspopup={p.menu ? "dialog" : undefined}
       aria-expanded={p.menu ? Boolean(p.open) : undefined}
+      aria-description={p.more}
       onClick={p.onClick}
+      onPointerDown={p.group ? (e) => startPress(p.group!, e) : undefined}
+      onPointerUp={p.group ? endPress : undefined}
+      onPointerCancel={p.group ? endPress : undefined}
+      onContextMenu={
+        p.group
+          ? (e) => {
+              e.preventDefault();
+              endPress();
+              openGroup(p.group!, e.currentTarget);
+            }
+          : undefined
+      }
+      onKeyDown={
+        p.group
+          ? (e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowDown") return;
+              e.preventDefault();
+              e.stopPropagation();
+              openGroup(p.group!, e.currentTarget, true);
+            }
+          : undefined
+      }
       onPointerEnter={(e) => {
         if (e.pointerType !== "mouse" || flyout) return;
         const root = rootRef.current?.getBoundingClientRect();
         const r = e.currentTarget.getBoundingClientRect();
-        const next = { label: p.label, keys: p.keys, at: r.top - (root?.top ?? 0) + r.height / 2 };
+        const next = { label: p.label, keys: p.keys, more: p.more, at: r.top - (root?.top ?? 0) + r.height / 2 };
         window.clearTimeout(tipTimer.current);
         tipTimer.current = window.setTimeout(() => setTip(next), tip ? 0 : 350);
       }}
       onPointerLeave={() => {
+        endPress();
         window.clearTimeout(tipTimer.current);
         tipTimer.current = window.setTimeout(() => setTip(null), 80);
       }}
-      className={`relative inline-flex h-10 w-12 shrink-0 items-center justify-center rounded-2xl transition-colors duration-150 cursor-pointer pointer-coarse:h-11 sm:[@media(min-height:641px)_and_(max-height:800px)]:h-[34px] sm:[@media(max-height:640px)]:h-7 ${VFOCUS} ${
+      className={`relative inline-flex h-10 w-12 shrink-0 max-sm:w-10 select-none [-webkit-touch-callout:none] items-center justify-center rounded-2xl transition-colors duration-150 cursor-pointer pointer-coarse:h-11 sm:[@media(min-height:641px)_and_(max-height:800px)]:h-[34px] sm:[@media(max-height:640px)]:h-7 ${VFOCUS} ${
         p.on
           ? "bg-[#d4af6a] text-[#161411]"
           : p.open
@@ -502,6 +649,56 @@ export function ScorePdfToolbar({
       )}
     </button>
   );
+  const groupButton = (id: GroupId) => {
+    const { tools } = TOOL_GROUPS[id];
+    const shown = tools.find((t) => t.id === inHand) ?? tools.find((t) => t.id === lastUsed[id]) ?? tools[0];
+    const on = shown.id === inHand;
+    return toolButton({
+      id,
+      label: shown.label,
+      keys: shown.keys,
+      icon: shown.icon,
+      on,
+      menu: true,
+      open: flyout?.id === id,
+      group: id,
+      more: `Hold for ${tools.length > 2 ? `${tools.length - 1} more` : tools.find((t) => t !== shown)!.label.toLowerCase()}`,
+      onClick: (e) => {
+        if (longPressed.current) {
+          longPressed.current = false;
+          return;
+        }
+        if (flyout?.id === id) close();
+        else if (on) openGroup(id, e.currentTarget, e.detail === 0);
+        else pickGrouped(shown.id);
+      },
+    });
+  };
+
+  /** The colour the tool in hand writes in; null when it doesn't use one */
+  const colorInHand = ((): string | null => {
+    if (cleaningUp) return null;
+    switch (tool) {
+      case "pen":
+        return inkColor;
+      case "highlighter":
+        return markerColor;
+      case "select":
+      case "eraser":
+      case "whiteout":
+      case "suggest_range":
+        return null;
+      case "gesture":
+        return newMarkColor("down_bow", markStyle, inkColor);
+      case "sweep_bow":
+        return sweepMode === "flip" ? null : newMarkColor("down_bow", markStyle, inkColor);
+      case "stamp":
+        return newMarkColor(activeStamp.type, markStyle, inkColor);
+      default:
+        return newMarkColor(tool, markStyle, inkColor);
+    }
+  })();
+
   const gap = <span className="h-px w-6 shrink-0 bg-white/10 max-sm:h-6 max-sm:w-px sm:my-1" aria-hidden />;
   const held = cleaningUp ? null : tool;
 
@@ -521,7 +718,7 @@ export function ScorePdfToolbar({
   const hint = (text: string) => <span className="px-2 text-[13px] text-stone-300 max-sm:text-xs">{text}</span>;
   const sideHint = (text: string) => <span className="px-2 text-[13px] text-stone-400 max-lg:hidden">{text}</span>;
 
-  /** What the tool in hand can be told */
+  /** What the tool in hand can be told; null when there is nothing to set */
   const options = (): React.ReactNode => {
     switch (tool) {
       case "select":
@@ -548,19 +745,16 @@ export function ScorePdfToolbar({
               Delete
             </VButton>
           </>
-        ) : (
-          hint("Click a mark to move it, or drag around several")
-        );
+        ) : null;
+      // Nothing to set, so nothing over the music
       case "pen":
       case "highlighter":
-        return (
-          <>
-            <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
-            {sideHint(tool === "pen" ? "Draw anywhere on the page" : "Drag across what should stand out")}
-          </>
-        );
       case "eraser":
-        return hint("Click a mark to rub it out");
+      case "whiteout":
+      case "crescendo":
+      case "decrescendo":
+      case "cut_box":
+        return null;
       case "gesture":
         return (
           <>
@@ -669,8 +863,6 @@ export function ScorePdfToolbar({
           </>
         );
       }
-      case "whiteout":
-        return hint("Drag over print you don't want. It is covered, never deleted");
       case "suggest_range":
         return (
           <>
@@ -704,6 +896,7 @@ export function ScorePdfToolbar({
     }
   };
 
+  const toolOptions = options();
   const dirty = activeEditLayerId !== "scratch" && canSavePage;
   const layerName = activeEditLayerId === "scratch" ? "Scratch layer" : (ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "Layer");
 
@@ -719,12 +912,10 @@ export function ScorePdfToolbar({
         className="flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:pb-3 sm:pt-1"
       >
         {toolButton({ id: "select", label: "Select and move", keys: "V", icon: <MousePointer2 className="h-5 w-5" aria-hidden />, on: held === "select", onClick: () => pick("select") })}
-        {toolButton({ id: "pen", label: "Pen", keys: "P", icon: <PenTool className="h-5 w-5" aria-hidden />, on: held === "pen", onClick: () => pick("pen") })}
-        {toolButton({ id: "highlighter", label: "Highlighter", keys: "H", icon: <Highlighter className="h-5 w-5" aria-hidden />, on: held === "highlighter", onClick: () => pick("highlighter") })}
-        {toolButton({ id: "eraser", label: "Eraser", keys: "E", icon: <Eraser className="h-5 w-5" aria-hidden />, on: held === "eraser", onClick: () => pick("eraser") })}
+        {groupButton("draw")}
+        {groupButton("remove")}
         {gap}
-        {toolButton({ id: "gesture", label: "Bowings and fingerings", keys: "G", icon: <GestureIcon />, on: held === "gesture", onClick: () => pick("gesture") })}
-        {toolButton({ id: "sweep", label: "Bowing sweep", keys: "W", icon: <SweepIcon />, on: held === "sweep_bow", onClick: () => pick("sweep_bow") })}
+        {groupButton("bow")}
         {toolButton({ id: "slur", label: "Slur", keys: "S", icon: <SlurIcon />, on: held === "slur", onClick: () => pick("slur") })}
         {toolButton({
           id: "lines",
@@ -736,28 +927,17 @@ export function ScorePdfToolbar({
           onClick: (e) => toggleFlyout("lines", e),
         })}
         {toolButton({ id: "stamps", label: "Symbols", icon: <DynamicIcon />, on: held === "stamp", menu: true, open: flyout?.id === "stamps", onClick: (e) => toggleFlyout("stamps", e) })}
-        {gap}
-        {toolButton({ id: "mask", label: "Cover print", keys: "M", icon: <Square className="h-5 w-5" aria-hidden />, on: held === "whiteout", onClick: () => pick("whiteout") })}
-        {toolButton({
-          id: "cleanup",
-          label: "Clean up printed markings",
-          icon: <BrushCleaning className="h-5 w-5" aria-hidden />,
-          on: cleaningUp,
-          onClick: () => {
-            close();
-            onCleanUp();
-          },
-        })}
-        {gap}
-        {toolButton({
-          id: "ink",
-          label: "Ink, colours and font",
-          icon: <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: inkColor }} />,
-          on: false,
-          menu: true,
-          open: flyout?.id === "ink",
-          onClick: (e) => toggleFlyout("ink", e),
-        })}
+        {colorInHand && gap}
+        {colorInHand &&
+          toolButton({
+            id: "ink",
+            label: tool === "pen" || tool === "highlighter" ? "Colour" : "Colours and font",
+            icon: <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: colorInHand }} />,
+            on: false,
+            menu: true,
+            open: flyout?.id === "ink",
+            onClick: (e) => toggleFlyout("ink", e),
+          })}
         {noteRecognitionBetaEnabled &&
           toolButton({
             id: "fingerings",
@@ -811,6 +991,7 @@ export function ScorePdfToolbar({
           style={{ top: tip.at }}
         >
           {tip.label}
+          {tip.more && <span className="font-normal text-stone-400">{tip.more}</span>}
           {tip.keys ? <VKey>{tip.keys}</VKey> : <span className="w-1" />}
         </span>
       )}
@@ -820,13 +1001,40 @@ export function ScorePdfToolbar({
           ref={flyRef}
           role="dialog"
           aria-label={
-            { stamps: "Symbols", lines: "Lines", ink: "Ink, colours and font", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
+            isGroup(flyout.id)
+              ? TOOL_GROUPS[flyout.id].label
+              : { stamps: "Symbols", lines: "Lines", ink: "Colours", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
           }
           style={{ ["--fly-top" as string]: `${flyTop}px` }}
           className={`opus-viewer-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:inset-x-2 max-sm:bottom-full max-sm:mb-2 max-sm:max-h-[60vh] sm:left-full sm:top-[var(--fly-top)] sm:ml-1 ${FLOAT} ${
-            flyout.id === "stamps" ? "p-4 sm:w-[430px]" : flyout.id === "lines" ? "p-2 sm:w-80" : "p-4 sm:w-[340px]"
+            flyout.id === "stamps" ? "p-4 sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 sm:w-80" : flyout.id === "ink" && (tool === "pen" || tool === "highlighter") ? "p-2" : "p-4 sm:w-[340px]"
           }`}
         >
+          {isGroup(flyout.id) &&
+            TOOL_GROUPS[flyout.id].tools.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-group-tool={t.id}
+                aria-pressed={inHand === t.id}
+                onClick={() => pickGrouped(t.id)}
+                className={`flex w-full items-center gap-3.5 rounded-2xl px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                  inHand === t.id ? "bg-[#d4af6a]/15 text-[#e3c27d]" : "text-stone-200 hover:bg-white/[0.07]"
+                }`}
+              >
+                <span className="flex w-6 shrink-0 justify-center">{t.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{t.label}</span>
+                  <span className="block text-xs text-stone-400">{t.hint}</span>
+                </span>
+                {t.keys && (
+                  <span className="max-sm:hidden">
+                    <VKey>{t.keys}</VKey>
+                  </span>
+                )}
+              </button>
+            ))}
+
           {flyout.id === "lines" &&
             LINE_TOOLS.map((l) => (
               <button
@@ -926,15 +1134,28 @@ export function ScorePdfToolbar({
             </div>
           )}
 
-          {flyout.id === "ink" && (
+          {flyout.id === "ink" && (tool === "pen" || tool === "highlighter") && (
+            <InkDots
+              label={tool === "pen" ? "Pen colour" : "Highlighter colour"}
+              inks={tool === "pen" ? INK_PALETTE : HIGHLIGHTER_INKS}
+              value={tool === "pen" ? inkColor : markerColor}
+              onChange={(hex) => {
+                (tool === "pen" ? onChangeInkColor : onChangeMarkerColor)(hex);
+                close();
+              }}
+            />
+          )}
+          {flyout.id === "ink" && tool !== "pen" && tool !== "highlighter" && (
             <div className="space-y-5">
-              <section>
-                <h3 className="font-medium text-stone-100">Ink</h3>
-                <p className="text-xs leading-relaxed text-stone-400">For the pen and highlighter.</p>
-                <div className="-ml-1.5 mt-1">
-                  <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
-                </div>
-              </section>
+              {markStyle.colorMode === "one_ink" && (
+                <section>
+                  <h3 className="font-medium text-stone-100">Ink</h3>
+                  <p className="text-xs leading-relaxed text-stone-400">The pen writes in it too.</p>
+                  <div className="-ml-1.5 mt-1">
+                    <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
+                  </div>
+                </section>
+              )}
 
               <section>
                 <h3 className="mb-1 font-medium text-stone-100">Colour of signs</h3>
@@ -1184,9 +1405,10 @@ export function ScorePdfToolbar({
 
       {optionsSlot &&
         !cleaningUp &&
+        toolOptions &&
         createPortal(
-          <VFloatBar label="Tool options" key={tool} className="flex min-h-12 flex-wrap items-center justify-center gap-1">
-            {options()}
+          <VFloatBar label="Tool options" key={tool} className={`flex min-h-12 flex-wrap items-center justify-center gap-1 ${flyout ? "invisible" : ""}`}>
+            {toolOptions}
           </VFloatBar>,
           optionsSlot
         )}

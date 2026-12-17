@@ -106,6 +106,16 @@ export const DEFAULT_MARK_STYLE: MarkStyle = {
   font: "engraved",
 };
 
+/** Marker colours; drawn see-through, so the print stays readable */
+export const HIGHLIGHTER_INKS = [
+  { label: "Yellow", hex: "#facc15" },
+  { label: "Orange", hex: "#f59e0b" },
+  { label: "Pink", hex: "#ec4899" },
+  { label: "Green", hex: "#22c55e" },
+  { label: "Blue", hex: "#3b82f6" },
+];
+export const DEFAULT_HIGHLIGHTER = "#f59e0b";
+
 const STORAGE_KEY = "opus_score_mark_style_v1";
 
 export function loadMarkStyle(): MarkStyle {

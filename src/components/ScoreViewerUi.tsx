@@ -324,11 +324,11 @@ export function VPanel({
         tabIndex={-1}
         aria-label={`Close ${title}`}
         onClick={onClose}
-        className="absolute inset-0 z-30 cursor-default bg-black/55 sm:hidden"
+        className="absolute inset-0 z-[34] cursor-default bg-black/55 sm:hidden"
       />
       <aside
         aria-label={title}
-        className="opus-viewer-panel z-30 flex shrink-0 flex-col overflow-hidden bg-[#1c1915] text-stone-300 max-sm:absolute max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[72%] max-sm:rounded-t-3xl sm:mb-3 sm:w-[320px] sm:rounded-3xl sm:max-lg:absolute sm:max-lg:inset-y-0 sm:max-lg:left-0 sm:max-lg:shadow-[0_16px_44px_-10px_rgba(0,0,0,0.85)]"
+        className="opus-viewer-panel z-[35] flex shrink-0 flex-col overflow-hidden bg-[#1c1915] text-stone-300 max-sm:absolute max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[72%] max-sm:rounded-t-3xl sm:mb-3 sm:w-[320px] sm:rounded-3xl sm:max-lg:absolute sm:max-lg:inset-y-0 sm:max-lg:left-0 sm:max-lg:shadow-[0_16px_44px_-10px_rgba(0,0,0,0.85)]"
       >
         <header className="flex shrink-0 items-center gap-3 pb-2 pl-5 pr-3 pt-3">
           <h2 className="min-w-0 flex-1 truncate font-serif text-xl text-[#f3efe6]">{title}</h2>
