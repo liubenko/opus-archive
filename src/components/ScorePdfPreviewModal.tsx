@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -53,6 +53,7 @@ import {
   type PhotoVersion,
 } from "@/lib/pencil-history";
 import { ScoreViewerVideoTile, TILE_SPAN } from "@/components/ScoreViewerVideoTile";
+import { OpeningStage, StringPage, writeMarksIn, type Opening } from "@/components/ScoreOpening";
 import { NowCapsule, ViewerRail, type RailItem, type ViewerPanelId } from "@/components/ScoreViewerChrome";
 import {
   CAPSULE,
@@ -82,7 +83,7 @@ import {
 } from "@/components/ScorePdfBarMap";
 import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { rememberPdfFit } from "@/lib/pdf-fit";
-import { partLabel, partNameFromFile, partRank } from "@/lib/score-parts";
+import { partLabel, partNameFromFile, partRank, partTitle } from "@/lib/score-parts";
 import { ComparePanel, type ComparePart, type CompareView, type Crop, type MarkSpot, type PlacePoint } from "@/components/ScorePdfCompare";
 import { PhotosPanel } from "@/components/ScorePdfPhotos";
 import type {
@@ -471,6 +472,21 @@ export function ScorePdfPreviewModal({
   });
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  // ---- The opening: what plays from the drop until the page is in place ----
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const openingRef = useRef(opening);
+  openingRef.current = opening;
+  const [openingStep, setOpeningStep] = useState("Reading the file");
+  /** The first page, small, as soon as it is read */
+  const [firstPage, setFirstPage] = useState<HTMLCanvasElement | null>(null);
+  /** The page as drawn for the viewer; null while it is being drawn */
+  const [drawnPage, setDrawnPage] = useState<HTMLCanvasElement | null>(null);
+  const emptyPageRef = useRef<HTMLButtonElement | null>(null);
+  const dragAtRef = useRef<{ x: number; y: number } | null>(null);
+  const droppedAtRef = useRef<{ x: number; y: number } | null>(null);
+  const pageBoxRef = useRef<HTMLDivElement | null>(null);
+  /** The marks still have to write themselves in; they may arrive a little after the page */
+  const marksDueRef = useRef<"no" | "waiting" | number>("no");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const lastTargetKeyRef = useRef<string | null>(null);
   const lastInitialRef = useRef<File | null>(null);
@@ -2756,6 +2772,20 @@ export function ScorePdfPreviewModal({
       const switched = pdfDocRef.current !== null;
       setLoadingPdf(true);
       setPdfError(null);
+      setFirstPage(null);
+      setDrawnPage(null);
+      setOpeningStep("Reading the file");
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setOpening(null);
+      else {
+        const box = emptyPageRef.current?.getBoundingClientRect();
+        setOpening((prev) => ({
+          id: (prev?.id ?? 0) + 1,
+          from: box ? { x: box.left, y: box.top, w: box.width, h: box.height } : null,
+          drop: droppedAtRef.current,
+        }));
+        marksDueRef.current = "waiting";
+      }
+      droppedAtRef.current = null;
       setPageOffset(0);
       setPdfFile(file);
       setMatchStatus(null);
@@ -2794,6 +2824,7 @@ export function ScorePdfPreviewModal({
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setCurrentPage(1);
+        setOpeningStep("Drawing the first page");
 
         const fpPages: PageFingerprint[] = [];
         const probeCount = Math.min(4, doc.numPages);
@@ -2814,6 +2845,14 @@ export function ScorePdfPreviewModal({
             fpPages.push(
               computeCanvasPageFingerprint(offscreen, p, vp1.width, vp1.height)
             );
+            if (p === 1) {
+              const copy = document.createElement("canvas");
+              copy.width = offscreen.width;
+              copy.height = offscreen.height;
+              copy.getContext("2d")?.drawImage(offscreen, 0, 0);
+              setFirstPage(copy);
+              setOpeningStep("Finding this edition");
+            }
           }
         }
         setComputedFingerprints(fpPages);
@@ -2880,12 +2919,16 @@ export function ScorePdfPreviewModal({
           sha256,
         });
         onPdfCached?.();
-      } catch (err) {
-        setPdfError(
-          err instanceof Error
-            ? err.message
-            : "Could not render this PDF file in the browser."
-        );
+      } catch {
+        if (pdfDocRef.current) {
+          setStatusToast("The score is open, but its shared layers and bars couldn't be looked up. Open it again to retry.");
+        } else {
+          // Not readable: back to the empty page, which says so. The score that was open is already put away
+          setPdfDoc(null);
+          setPdfFile(null);
+          setNumPages(0);
+          setPdfError("This file couldn't be opened as a PDF. Try downloading it again.");
+        }
       } finally {
         setLoadingPdf(false);
       }
@@ -3017,6 +3060,7 @@ export function ScorePdfPreviewModal({
     }
 
     let cancelled = false;
+    setDrawnPage(null);
 
     async function renderPage() {
       if (!pdfDoc || !canvasRef.current) return;
@@ -3059,6 +3103,17 @@ export function ScorePdfPreviewModal({
         await task.promise;
         if (cancelled) return;
 
+        if (openingRef.current) {
+          const copy = document.createElement("canvas");
+          copy.width = canvas.width;
+          copy.height = canvas.height;
+          copy.getContext("2d")?.drawImage(canvas, 0, 0);
+          setDrawnPage(copy);
+          // Looking for notes takes a moment of full attention; let the page arrive first
+          while (openingRef.current && !cancelled) await new Promise((done) => window.setTimeout(done, 60));
+          if (cancelled) return;
+        }
+
         setNotationByPage((prev) => {
           if (prev[currentPage]) return prev;
           const map = analyzePdfPageNotation(canvas);
@@ -3082,6 +3137,24 @@ export function ScorePdfPreviewModal({
       }
     };
   }, [pdfDoc, currentPage, numPages, renderedZoom, loadingPdf]);
+
+  const openingDone = useCallback(() => {
+    setOpening(null);
+    setFirstPage(null);
+    setDrawnPage(null);
+  }, []);
+  // Closed, or the file couldn't be opened: nothing to bring in
+  useEffect(() => {
+    if (opening && (!isOpen || (!loadingPdf && (!pdfDoc || pdfError)))) openingDone();
+  }, [opening, isOpen, loadingPdf, pdfDoc, pdfError, openingDone]);
+
+  useLayoutEffect(() => {
+    const due = marksDueRef.current;
+    if (opening || due === "no" || !svgRef.current) return;
+    if (due === "waiting") marksDueRef.current = performance.now();
+    const late = typeof due === "number" && performance.now() - due > 2500;
+    if (late || writeMarksIn(svgRef.current)) marksDueRef.current = "no";
+  });
 
   // Active page affine transform (if Tier 2 matched cropped ink_box)
   const activeTransform = useMemo(() => {
@@ -5385,6 +5458,11 @@ export function ScorePdfPreviewModal({
   ];
   const stampingMark = stampingLandmarkId === null ? null : workLandmarks.find((w) => w.id === stampingLandmarkId);
   const ready = Boolean(pdfDoc) && !loadingPdf;
+  /** The part the viewer was opened for, as a player would say it */
+  const targetTitle =
+    (targetPartContext && (partTitle(targetPartContext.partName, targetPartContext.imslpFilename) || partTitle(targetPartContext.title))) ||
+    workTitle ||
+    "Your score";
 
   return (
     <div
@@ -5412,7 +5490,7 @@ export function ScorePdfPreviewModal({
             </h1>
             <p className="flex min-w-0 items-center gap-1.5 text-xs text-stone-400">
               {!pdfFile ? (
-                <span className="truncate">{targetPartContext?.partName || "No PDF open"}</span>
+                <span className="truncate">{targetPartContext ? targetTitle : "No PDF open"}</span>
               ) : matchStatus?.matched && matchStatus.scoreFile ? (
                 <>
                   <span className="truncate text-stone-300">{partLabel(matchStatus.scoreFile)}</span>
@@ -5978,6 +6056,7 @@ export function ScorePdfPreviewModal({
           }}
           onDragOver={(e) => {
             e.preventDefault();
+            dragAtRef.current = { x: e.clientX, y: e.clientY };
             if (!isDraggingFile) setIsDraggingFile(true);
           }}
           onDragLeave={(e) => {
@@ -5990,13 +6069,14 @@ export function ScorePdfPreviewModal({
             setIsDraggingFile(false);
             const f = e.dataTransfer.files?.[0];
             if (f && (f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"))) {
+              droppedAtRef.current = { x: e.clientX, y: e.clientY };
               switchPdf(f);
             } else if (pdfDoc) {
               startPencil([...(e.dataTransfer.files ?? [])].filter((x) => x.type.startsWith("image/")));
             }
           }}
         >
-          {loadingPdf ? (
+          {loadingPdf && opening ? null : loadingPdf ? (
             <div role="status" className="flex min-h-full flex-col items-center justify-center gap-4 text-[13px] text-stone-400">
               <Loader2 className="h-6 w-6 animate-spin text-[#d4af6a] motion-reduce:animate-none" aria-hidden />
               Opening the score
@@ -6004,36 +6084,26 @@ export function ScorePdfPreviewModal({
           ) : !pdfDoc ? (
             <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center gap-10 px-3 py-8 md:flex-row md:gap-14">
               {/* An empty page on the stand, the way the score will sit here */}
-              <button
-                type="button"
-                onClick={() => filePickerRef.current?.click()}
-                aria-label="Choose a PDF from this device"
-                className={`group relative flex aspect-[210/297] w-60 shrink-0 flex-col items-center justify-center gap-4 overflow-hidden rounded-sm bg-[#f3efe6] px-6 text-center text-[#161411] shadow-[0_30px_70px_-20px_rgba(0,0,0,0.9)] transition-transform duration-200 cursor-pointer motion-reduce:transition-none md:w-72 ${VFOCUS} ${
-                  isDraggingFile ? "-translate-y-2 ring-4 ring-[#d4af6a]" : "hover:-translate-y-1"
-                }`}
-              >
-                {targetPartContext?.thumbUrl && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={targetPartContext.thumbUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-top opacity-25" />
-                )}
-                <span className="relative flex h-14 w-14 items-center justify-center rounded-full bg-[#161411] text-[#d4af6a]">
-                  <Upload className="h-6 w-6" aria-hidden />
-                </span>
-                <span className="relative rounded-full bg-[#f3efe6] px-3 py-1 text-[15px] font-semibold">
-                  {isDraggingFile ? "Let go to open it" : "Drop the PDF here"}
-                </span>
-              </button>
+              <StringPage
+                title={targetTitle}
+                subtitle={targetTitle === workTitle ? "" : (workTitle ?? "")}
+                dragging={isDraggingFile}
+                dragAt={dragAtRef}
+                onChoose={() => filePickerRef.current?.click()}
+                buttonRef={emptyPageRef}
+              />
 
               <div className="max-w-sm text-center md:text-left">
-                <h2 className="text-balance font-serif text-2xl leading-tight text-[#f3efe6] sm:text-3xl">
-                  {/* A line never starts with the dot */}
-                  {(targetPartContext?.partName || targetPartContext?.title || workTitle || "").replaceAll(" · ", "\u00a0· ")}
+                <h2 className="text-balance break-words font-serif text-2xl leading-tight text-[#f3efe6] sm:text-3xl">
+                  {/* The page beside it carries the name of the part */}
+                  <span className="sr-only">{targetTitle}. </span>
+                  Put your copy on the stand
                 </h2>
                 {targetPartContext && (
-                  <p className="mt-2 text-[13px] text-stone-400">
+                  <p className="mt-2 text-[13px] leading-relaxed text-stone-400">
                     {[
                       targetPartContext.publisher,
-                      targetPartContext.imslpFileId,
+                      targetPartContext.imslpFileId?.replace(/^IMSLP\s*(?=\d)/i, "IMSLP "),
                       targetPartContext.layerCount
                         ? `${targetPartContext.layerCount} shared layer${targetPartContext.layerCount === 1 ? "" : "s"}`
                         : null,
@@ -6070,7 +6140,8 @@ export function ScorePdfPreviewModal({
             </div>
           ) : (
             <div
-              className="mx-auto flex w-fit flex-col items-center"
+              // Behind the opening until the page has arrived exactly here
+              className={`mx-auto flex w-fit flex-col items-center ${opening ? "opacity-0" : ""}`}
               // Room to scroll every line clear of the bar at the foot
               style={{ paddingBottom: foot.h ? foot.h + 20 : undefined }}
             >
@@ -6152,6 +6223,7 @@ export function ScorePdfPreviewModal({
                 style={{ width: canvasDims.w, height: canvasDims.h }}
               >
                 <div
+                  ref={pageBoxRef}
                   className="relative overflow-hidden rounded-[3px] bg-white shadow-[0_24px_70px_-24px_rgba(0,0,0,0.95)]"
                   style={{ width: canvasDims.w, height: canvasDims.h }}
                 >
@@ -6833,6 +6905,21 @@ export function ScorePdfPreviewModal({
               </ViewerToast>
             )}
           </div>
+        )}
+
+        {opening && (
+          <OpeningStage
+            key={opening.id}
+            opening={opening}
+            title={opening.from ? targetTitle : ""}
+            subtitle={opening.from && targetTitle !== workTitle ? (workTitle ?? "") : ""}
+            preview={firstPage}
+            page={drawnPage}
+            ready={!loadingPdf && drawnPage !== null}
+            step={openingStep}
+            targetRef={pageBoxRef}
+            onDone={openingDone}
+          />
         )}
 
         {globalPlayer.track && (

@@ -22,3 +22,17 @@ export const partRank = (label: string) => {
   const i = ORDER.indexOf(label);
   return i < 0 ? ORDER.length : i;
 };
+
+/** The same for a name shown large before the file is open; keeps names such as "Complete Score · Normal Scan" */
+export const partTitle = (name: string | null | undefined, filename?: string | null): string | null => {
+  const known = partNameFromFile(name ?? "") ?? (name && !/_|\.pdf$/i.test(name) ? null : partNameFromFile(filename ?? ""));
+  if (known) return known;
+  return (
+    (name ?? "")
+      .replace(/\.pdf$/i, "")
+      .replace(/\b(IMSLP|PMLP)\d+[-_ ]*/gi, "")
+      .replace(/_/g, " ")
+      .replace(/ {2,}/g, " ")
+      .trim() || null
+  );
+};
