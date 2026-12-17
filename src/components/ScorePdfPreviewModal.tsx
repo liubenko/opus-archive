@@ -158,6 +158,7 @@ import {
   DEFAULT_MARK_STYLE,
   DYNAMIC_FONT_FAMILY,
   HIGHLIGHTER_INKS,
+  STROKE_WIDTHS,
   displayMarkColor,
   loadMarkStyle,
   markFontFamily,
@@ -661,6 +662,28 @@ export function ScorePdfPreviewModal({
       /* ignore */
     }
   }, []);
+  const [strokeWidths, setStrokeWidths] = useState({ pen: STROKE_WIDTHS.pen.initial, highlighter: STROKE_WIDTHS.highlighter.initial });
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("opus_viewer_stroke_widths_v1") ?? "{}") as Record<string, unknown>;
+      const read = (t: "pen" | "highlighter") => {
+        const w = saved[t];
+        return typeof w === "number" && w >= STROKE_WIDTHS[t].min && w <= STROKE_WIDTHS[t].max ? w : STROKE_WIDTHS[t].initial;
+      };
+      setStrokeWidths({ pen: read("pen"), highlighter: read("highlighter") });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const changeStrokeWidth = (t: "pen" | "highlighter", w: number) => {
+    const next = { ...strokeWidths, [t]: w };
+    setStrokeWidths(next);
+    try {
+      window.localStorage.setItem("opus_viewer_stroke_widths_v1", JSON.stringify(next));
+    } catch {
+      /* remembered for this visit only */
+    }
+  };
   const changeMarkerColor = (hex: string) => {
     setMarkerColor(hex);
     try {
@@ -3748,7 +3771,7 @@ export function ScorePdfPreviewModal({
         id: uid("s"),
         tool: tool === "highlighter" ? "highlighter" : "pen",
         color: tool === "highlighter" ? markerColor : inkColor,
-        width: tool === "highlighter" ? 0.018 : 0.0028,
+        width: strokeWidths[tool],
         opacity: tool === "highlighter" ? 0.35 : 0.92,
         points: [[nx, ny]],
       });
@@ -5125,7 +5148,7 @@ export function ScorePdfPreviewModal({
         d={d}
         fill="none"
         stroke={ink && stroke.tool !== "highlighter" ? ink : stroke.color}
-        strokeWidth={Math.max(1.5, stroke.width * W)}
+        strokeWidth={Math.max(0.8, stroke.width * W)}
         strokeOpacity={stroke.opacity ?? (stroke.tool === "highlighter" ? 0.35 : 0.92)}
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -5777,6 +5800,11 @@ export function ScorePdfPreviewModal({
               onChangeInkColor={setInkColor}
               markerColor={markerColor}
               onChangeMarkerColor={changeMarkerColor}
+              penWidth={strokeWidths.pen}
+              onChangePenWidth={(w) => changeStrokeWidth("pen", w)}
+              markerWidth={strokeWidths.highlighter}
+              onChangeMarkerWidth={(w) => changeStrokeWidth("highlighter", w)}
+              pageWidth={basePageSize.w * zoom}
               markStyle={markStyle}
               onChangeMarkStyle={setMarkStyle}
               canUndo={undoStack.length > 0}

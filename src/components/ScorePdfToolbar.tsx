@@ -17,11 +17,11 @@ import {
   Keyboard,
   Layers as LayersIcon,
   Loader2,
-  Magnet,
   MousePointer2,
   PenTool,
   Pipette,
   Redo2,
+  SlidersHorizontal,
   ScanSearch,
   Square,
   Trash2,
@@ -38,12 +38,14 @@ import {
   VKey,
   VSegmented,
   VSep,
+  VSlider,
   VSwitch,
   WELL,
 } from "@/components/ScoreViewerUi";
 import {
   DYNAMIC_FONT_FAMILY,
   HIGHLIGHTER_INKS,
+  STROKE_WIDTHS,
   MARK_CATEGORIES,
   MARK_COLOR_MODES,
   MARK_FONTS,
@@ -124,6 +126,13 @@ interface ScorePdfToolbarProps {
   onChangeInkColor: (hex: string) => void;
   markerColor: string;
   onChangeMarkerColor: (hex: string) => void;
+  /** Stroke widths as a share of the page's width */
+  penWidth: number;
+  onChangePenWidth: (w: number) => void;
+  markerWidth: number;
+  onChangeMarkerWidth: (w: number) => void;
+  /** How wide the page is on screen, in px */
+  pageWidth: number;
   markStyle: MarkStyle;
   onChangeMarkStyle: (style: MarkStyle) => void;
   canUndo: boolean;
@@ -405,6 +414,11 @@ export function ScorePdfToolbar({
   onChangeInkColor,
   markerColor,
   onChangeMarkerColor,
+  penWidth,
+  onChangePenWidth,
+  markerWidth,
+  onChangeMarkerWidth,
+  pageWidth,
   markStyle,
   onChangeMarkStyle,
   canUndo,
@@ -702,23 +716,13 @@ export function ScorePdfToolbar({
   const gap = <span className="h-px w-6 shrink-0 bg-white/10 max-sm:h-6 max-sm:w-px sm:my-1" aria-hidden />;
   const held = cleaningUp ? null : tool;
 
-  const snap = (
-    <VButton
-      size="sm"
-      active={snapToNote}
-      onClick={onToggleSnap}
-      title={`${snapToNote ? "Marks jump to the nearest notehead" : "Marks stay exactly where you put them"} (N)${
-        snapToNote && detectedNoteCount !== null ? `. ${detectedNoteCount} noteheads found on this page` : ""
-      }`}
-    >
-      <Magnet className="h-3.5 w-3.5" aria-hidden />
-      Snap
-    </VButton>
-  );
+  const usesSnap = !cleaningUp && ["gesture", "sweep_bow", "slur", "shift", "stamp"].includes(tool);
+  const hasSettings = colorInHand !== null || (!cleaningUp && tool === "sweep_bow");
+  const drawing = tool === "pen" || tool === "highlighter";
+  const strokeWidth = tool === "highlighter" ? markerWidth : penWidth;
   const hint = (text: string) => <span className="px-2 text-[13px] text-stone-300 max-sm:text-xs">{text}</span>;
-  const sideHint = (text: string) => <span className="px-2 text-[13px] text-stone-400 max-lg:hidden">{text}</span>;
 
-  /** What the tool in hand can be told; null when there is nothing to set */
+  /** Only what acts on the page right now floats over it. What a tool can be told is in its settings menu */
   const options = (): React.ReactNode => {
     switch (tool) {
       case "select":
@@ -746,19 +750,44 @@ export function ScorePdfToolbar({
             </VButton>
           </>
         ) : null;
-      // Nothing to set, so nothing over the music
-      case "pen":
-      case "highlighter":
-      case "eraser":
-      case "whiteout":
-      case "crescendo":
-      case "decrescendo":
-      case "cut_box":
-        return null;
-      case "gesture":
+      case "suggest_range":
         return (
           <>
+            {hint("Drag a box over the bars you want fingerings for")}
+            <VButton size="sm" onClick={() => pick("gesture")}>
+              Cancel
+            </VButton>
+          </>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const toolOptions = options();
+
+  const strings = gestureProfile === "strings";
+  const directions: [typeof ArrowDown, React.ReactNode, string][] = strings
+    ? [
+        [ArrowDown, <DownBow key="d" className="h-3.5 w-3.5" />, "Down-bow"],
+        [ArrowUp, <UpBow key="u" className="h-3.5 w-3.5" />, "Up-bow"],
+        [ArrowRight, "1–4", "Fingers"],
+        [ArrowLeft, null, "Thumb"],
+      ]
+    : [
+        [ArrowRight, "1–5", "Right hand"],
+        [ArrowLeft, "1–5", "Left hand"],
+        [ArrowDown, null, "Pedal"],
+        [ArrowUp, null, "Release"],
+      ];
+  /** The part of the settings menu that belongs to this tool alone */
+  const ownSettings = (): React.ReactNode => {
+    switch (tool) {
+      case "gesture":
+        return (
+          <section>
             <VSegmented
+              grow
               label="Instrument"
               value={gestureProfile}
               options={[
@@ -767,36 +796,22 @@ export function ScorePdfToolbar({
               ]}
               onChange={onChangeGestureProfile}
             />
-            <span className="inline-flex items-center gap-4 px-3 text-[13px] text-stone-300 max-md:hidden">
-              <span className="text-stone-400">Drag from a note</span>
-              {(gestureProfile === "strings"
-                ? ([
-                    [ArrowDown, <DownBow key="d" className="h-3.5 w-3.5" />, "down-bow"],
-                    [ArrowUp, <UpBow key="u" className="h-3.5 w-3.5" />, "up-bow"],
-                    [ArrowRight, "1–4", "fingers"],
-                    [ArrowLeft, "Thumb", "thumb"],
-                  ] as const)
-                : ([
-                    [ArrowRight, "Right 1–5", "right hand"],
-                    [ArrowLeft, "Left 1–5", "left hand"],
-                    [ArrowDown, "Ped.", "pedal"],
-                    [ArrowUp, "Release", "release"],
-                  ] as const)
-              ).map(([Arrow, what, name]) => (
-                <span key={name} className="inline-flex items-center gap-1" title={name}>
-                  <Arrow className="h-3.5 w-3.5 text-[#d4af6a]" aria-hidden />
-                  <span className="sr-only">{name}</span>
-                  {what}
-                </span>
+            <ul aria-label="Drag from a note" className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 px-1">
+              {directions.map(([Arrow, sign, name]) => (
+                <li key={name} className="flex items-center gap-2">
+                  <Arrow className="h-3.5 w-3.5 shrink-0 text-[#d4af6a]" aria-hidden />
+                  {name}
+                  {sign && <span className="inline-flex text-stone-400">{sign}</span>}
+                </li>
               ))}
-            </span>
-            {snap}
-          </>
+            </ul>
+          </section>
         );
       case "sweep_bow":
         return (
-          <>
+          <section>
             <VSegmented
+              grow
               label="What a sweep does"
               value={sweepMode}
               options={[
@@ -824,79 +839,31 @@ export function ScorePdfToolbar({
               ]}
               onChange={onChangeSweepMode}
             />
-            {sideHint(sweepMode === "flip" ? "Drag across bowings to turn each one round" : "Drag across notes to write one on each")}
-            {snap}
-          </>
+            <p className="mt-2 px-1 text-xs leading-relaxed text-stone-400">
+              {sweepMode === "flip" ? "Drag across bowings to turn each one round." : "Drag across notes to write one on each."}
+            </p>
+          </section>
         );
-      case "slur":
+      case "string_span":
         return (
-          <>
-            {hint("Drag from note to note. Click a slur to bend or flip it")}
-            {snap}
-          </>
+          <label className="flex items-center justify-between gap-4">
+            <span className="text-stone-200">What the line says</span>
+            <select
+              value={stringSpanLabel}
+              onChange={(e) => onChangeStringSpanLabel(e.target.value)}
+              className={`h-9 rounded-full px-3 text-[13px] font-medium text-stone-100 cursor-pointer ${WELL} ${VFOCUS}`}
+            >
+              {STRING_SPAN_LABELS.map((l) => (
+                <option key={l}>{l}</option>
+              ))}
+            </select>
+          </label>
         );
-      case "stamp": {
-        const quick = [activeStamp, ...recent.filter((r) => r.id !== activeStamp.id)].slice(0, 6);
-        return (
-          <>
-            <span role="radiogroup" aria-label="Symbol" className="inline-flex items-center gap-1 pl-0.5">
-              {quick.map((p) => {
-                const on = p.id === activeStamp.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    aria-label={p.label}
-                    title={p.label}
-                    onClick={() => pickStamp(p)}
-                    className={`rounded-xl p-0.5 transition-colors duration-150 cursor-pointer ${VFOCUS} ${on ? "bg-[#d4af6a]" : "opacity-75 hover:opacity-100"}`}
-                  >
-                    <StampPreview small preset={p} color={newMarkColor(p.type, markStyle, inkColor)} font={markFont} />
-                  </button>
-                );
-              })}
-            </span>
-            {sideHint("Click a note to place it")}
-            {snap}
-          </>
-        );
-      }
-      case "suggest_range":
-        return (
-          <>
-            {hint("Drag a box over the bars you want fingerings for")}
-            <VButton size="sm" onClick={() => pick("gesture")}>
-              Cancel
-            </VButton>
-          </>
-        );
-      default: {
-        const line = LINE_TOOLS.find((l) => l.id === tool);
-        return (
-          <>
-            {tool === "string_span" && (
-              <select
-                aria-label="What the line says"
-                value={stringSpanLabel}
-                onChange={(e) => onChangeStringSpanLabel(e.target.value)}
-                className={`h-9 rounded-full px-3 text-[13px] font-medium text-stone-100 cursor-pointer ${WELL} ${VFOCUS}`}
-              >
-                {STRING_SPAN_LABELS.map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            )}
-            {hint(line?.hint ?? "Drag on the page")}
-            {tool === "shift" && snap}
-          </>
-        );
-      }
+      default:
+        return null;
     }
   };
-
-  const toolOptions = options();
+  const own = ownSettings();
   const dirty = activeEditLayerId !== "scratch" && canSavePage;
   const layerName = activeEditLayerId === "scratch" ? "Scratch layer" : (ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "Layer");
 
@@ -927,12 +894,16 @@ export function ScorePdfToolbar({
           onClick: (e) => toggleFlyout("lines", e),
         })}
         {toolButton({ id: "stamps", label: "Symbols", icon: <DynamicIcon />, on: held === "stamp", menu: true, open: flyout?.id === "stamps", onClick: (e) => toggleFlyout("stamps", e) })}
-        {colorInHand && gap}
-        {colorInHand &&
+        {hasSettings && gap}
+        {hasSettings &&
           toolButton({
             id: "ink",
-            label: tool === "pen" || tool === "highlighter" ? "Colour" : "Colours and font",
-            icon: <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: colorInHand }} />,
+            label: "Tool settings",
+            icon: colorInHand ? (
+              <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: colorInHand }} />
+            ) : (
+              <SlidersHorizontal className="h-5 w-5" aria-hidden />
+            ),
             on: false,
             menu: true,
             open: flyout?.id === "ink",
@@ -1003,11 +974,11 @@ export function ScorePdfToolbar({
           aria-label={
             isGroup(flyout.id)
               ? TOOL_GROUPS[flyout.id].label
-              : { stamps: "Symbols", lines: "Lines", ink: "Colours", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
+              : { stamps: "Symbols", lines: "Lines", ink: "Tool settings", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
           }
           style={{ ["--fly-top" as string]: `${flyTop}px` }}
-          className={`opus-viewer-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:inset-x-2 max-sm:bottom-full max-sm:mb-2 max-sm:max-h-[60vh] sm:left-full sm:top-[var(--fly-top)] sm:ml-1 ${FLOAT} ${
-            flyout.id === "stamps" ? "p-4 sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 sm:w-80" : flyout.id === "ink" && (tool === "pen" || tool === "highlighter") ? "p-2" : "p-4 sm:w-[340px]"
+          className={`opus-viewer-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:bottom-full max-sm:left-1/2 max-sm:mb-2 max-sm:max-h-[70vh] max-sm:max-w-[calc(100vw-32px)] max-sm:-translate-x-1/2 sm:left-full sm:top-[var(--fly-top)] sm:ml-1 ${FLOAT} ${
+            flyout.id === "stamps" ? "p-4 max-sm:w-max sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 max-sm:w-max sm:w-80" : flyout.id === "ink" ? (drawing ? "w-64 p-4" : "w-[300px] p-4") : "p-4 max-sm:w-max sm:w-[340px]"
           }`}
         >
           {isGroup(flyout.id) &&
@@ -1056,6 +1027,28 @@ export function ScorePdfToolbar({
 
           {flyout.id === "stamps" && (
             <div className="space-y-4">
+              {recent.length > 1 && (
+                <div role="radiogroup" aria-label="Used last" className="flex items-center gap-1">
+                  <span className="mr-1 text-xs text-stone-400">Used last</span>
+                  {recent.map((p) => {
+                    const on = tool === "stamp" && p.id === activeStamp.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        aria-label={p.label}
+                        title={p.label}
+                        onClick={() => pickStamp(p)}
+                        className={`min-w-0 rounded-xl p-0.5 transition-colors duration-150 cursor-pointer ${VFOCUS} ${on ? "bg-[#d4af6a]" : "hover:bg-white/[0.12]"}`}
+                      >
+                        <StampPreview small preset={p} color={newMarkColor(p.type, markStyle, inkColor)} font={markFont} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <VSegmented
                 grow
                 label="Kind of symbol"
@@ -1134,29 +1127,65 @@ export function ScorePdfToolbar({
             </div>
           )}
 
-          {flyout.id === "ink" && (tool === "pen" || tool === "highlighter") && (
-            <InkDots
-              label={tool === "pen" ? "Pen colour" : "Highlighter colour"}
-              inks={tool === "pen" ? INK_PALETTE : HIGHLIGHTER_INKS}
-              value={tool === "pen" ? inkColor : markerColor}
-              onChange={(hex) => {
-                (tool === "pen" ? onChangeInkColor : onChangeMarkerColor)(hex);
-                close();
-              }}
-            />
+          {flyout.id === "ink" && drawing && (
+            <div className="space-y-4">
+              <div className="-mx-1.5 flex justify-center">
+                <InkDots
+                  label={tool === "pen" ? "Pen colour" : "Highlighter colour"}
+                  inks={tool === "pen" ? INK_PALETTE : HIGHLIGHTER_INKS}
+                  value={tool === "pen" ? inkColor : markerColor}
+                  onChange={tool === "pen" ? onChangeInkColor : onChangeMarkerColor}
+                />
+              </div>
+              {/* As thick as it will be on the page at this zoom */}
+              <svg viewBox="0 0 224 48" className="block h-12 w-full rounded-xl bg-[#f3efe6]" aria-hidden>
+                <path
+                  d="M28 28C64 12 92 12 116 24S172 36 196 20"
+                  fill="none"
+                  stroke={tool === "pen" ? inkColor : markerColor}
+                  strokeOpacity={tool === "pen" ? 0.92 : 0.35}
+                  strokeWidth={Math.max(0.8, strokeWidth * pageWidth)}
+                  strokeLinecap="round"
+                />
+              </svg>
+              <VSlider
+                label="Width"
+                min={STROKE_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"].min}
+                max={STROKE_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"].max}
+                step={STROKE_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"].step}
+                value={strokeWidth}
+                display={`${(strokeWidth * 210).toFixed(1)} mm`}
+                onChange={tool === "pen" ? onChangePenWidth : onChangeMarkerWidth}
+              />
+            </div>
           )}
-          {flyout.id === "ink" && tool !== "pen" && tool !== "highlighter" && (
-            <div className="space-y-5">
-              {markStyle.colorMode === "one_ink" && (
+          {flyout.id === "ink" && !drawing && (
+            <div className="space-y-4">
+              {own}
+              {usesSnap && (
+                <VSwitch
+                  label="Snap to notes"
+                  hint={
+                    snapToNote
+                      ? detectedNoteCount !== null
+                        ? `${detectedNoteCount} noteheads found on this page`
+                        : "Marks jump to the nearest notehead"
+                      : "Marks stay exactly where you put them"
+                  }
+                  checked={snapToNote}
+                  onChange={onToggleSnap}
+                />
+              )}
+              {colorInHand && markStyle.colorMode === "one_ink" && (
                 <section>
                   <h3 className="font-medium text-stone-100">Ink</h3>
-                  <p className="text-xs leading-relaxed text-stone-400">The pen writes in it too.</p>
                   <div className="-ml-1.5 mt-1">
                     <InkDots label="Ink" value={inkColor} onChange={onChangeInkColor} />
                   </div>
                 </section>
               )}
 
+              {colorInHand && (
               <section>
                 <h3 className="mb-1 font-medium text-stone-100">Colour of signs</h3>
                 <div role="radiogroup" aria-label="Colour of signs" className="-mx-2">
@@ -1169,7 +1198,7 @@ export function ScorePdfToolbar({
                         role="radio"
                         aria-checked={on}
                         onClick={() => onChangeMarkStyle({ ...markStyle, colorMode: m.id })}
-                        className={`flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition-colors duration-150 hover:bg-white/[0.06] cursor-pointer ${VFOCUS}`}
+                        className={`flex w-full items-start gap-3 rounded-xl px-2 py-1.5 text-left transition-colors duration-150 hover:bg-white/[0.06] cursor-pointer ${VFOCUS}`}
                       >
                         <span
                           className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${on ? "bg-[#d4af6a]" : "shadow-[inset_0_0_0_1.5px_rgba(255,255,255,0.35)]"}`}
@@ -1179,7 +1208,7 @@ export function ScorePdfToolbar({
                         </span>
                         <span>
                           <span className="block text-stone-100">{m.label}</span>
-                          <span className="block text-xs leading-relaxed text-stone-400">{m.hint}</span>
+                          {on && <span className="block text-xs leading-relaxed text-stone-400">{m.hint}</span>}
                         </span>
                       </button>
                     );
@@ -1242,7 +1271,9 @@ export function ScorePdfToolbar({
                   </div>
                 )}
               </section>
+              )}
 
+              {(tool === "gesture" || tool === "stamp" || tool === "string_span") && (
               <section>
                 <h3 className="mb-2 font-medium text-stone-100">Fingerings and text</h3>
                 <div role="radiogroup" aria-label="Font of fingerings and text" className="grid grid-cols-3 gap-2">
@@ -1273,9 +1304,10 @@ export function ScorePdfToolbar({
                   })}
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-stone-400">
-                  Kept in this browser. It changes how you see shared layers, not the layers themselves.
+                  Changes how you see shared layers, not the layers themselves.
                 </p>
               </section>
+              )}
             </div>
           )}
 
