@@ -585,3 +585,8 @@ body {
     opacity: 0;
   }
 }
+
+/* Score viewer: what is happening while a score opens, only if it takes a moment */
+.opus-opening-step {
+  animation: opus-fade 240ms ease-out 900ms both;
+}
