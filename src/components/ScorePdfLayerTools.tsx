@@ -1,6 +1,7 @@
 "use client";
 
 import { Pipette } from "lucide-react";
+import { VButton, VFloatBar, VFOCUS } from "@/components/ScoreViewerUi";
 import { stampTime, type PhotoVersion } from "@/lib/pencil-history";
 
 /** One colour for a whole layer, and the photo history of a pencilled one. */
@@ -39,19 +40,19 @@ export function storeOwnInks(inks: Record<string, string>) {
   }
 }
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d4af6a]/70";
-
 export function InkPicker({ value, onChange, label }: { value: string | null; onChange: (c: string | null) => void; label: string }) {
   const own = value !== null && !LAYER_INKS.some((i) => i.color === value);
-  const ring = (on: boolean) => (on ? "ring-2 ring-[#d4af6a]" : "ring-1 ring-stone-600 hover:ring-stone-400");
+  const ring = (on: boolean) =>
+    on ? "shadow-[0_0_0_2px_#1c1915,0_0_0_4px_#f3efe6]" : "shadow-[0_0_0_1.5px_rgba(255,255,255,0.28)] hover:shadow-[0_0_0_2px_rgba(255,255,255,0.6)]";
+  const cell = `inline-flex h-8 w-[25px] items-center justify-center rounded-full cursor-pointer pointer-coarse:h-9 pointer-coarse:w-[30px] ${VFOCUS}`;
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap items-center">
+    <div role="group" aria-label={label} className="-ml-2.5 flex flex-wrap items-center">
       <button
         type="button"
         aria-pressed={value === null}
         onClick={() => onChange(null)}
-        className={`h-7 rounded-md px-1 mr-0.5 text-[11px] cursor-pointer ${FOCUS} ${
-          value === null ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-400 hover:text-stone-100"
+        className={`mr-0.5 h-7 rounded-full px-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+          value === null ? "bg-white/[0.12] text-[#f3efe6]" : "text-stone-400 hover:text-stone-100"
         }`}
       >
         As written
@@ -64,14 +65,14 @@ export function InkPicker({ value, onChange, label }: { value: string | null; on
           aria-pressed={value === i.color}
           title={i.name}
           onClick={() => onChange(i.color)}
-          className={`h-8 w-8 sm:h-7 sm:w-[26px] inline-flex items-center justify-center rounded-md cursor-pointer ${FOCUS}`}
+          className={cell}
         >
-          <span className={`h-4 w-4 rounded-full ${ring(value === i.color)}`} style={{ backgroundColor: i.color }} />
+          <span className={`h-[18px] w-[18px] rounded-full transition-shadow duration-150 ${ring(value === i.color)}`} style={{ backgroundColor: i.color }} />
         </button>
       ))}
-      <label title="Another colour" className="relative h-8 w-8 sm:h-7 sm:w-[26px] inline-flex items-center justify-center rounded-md cursor-pointer focus-within:ring-2 focus-within:ring-[#d4af6a]/70">
+      <label title="Another colour" className={`${cell} relative focus-within:ring-2 focus-within:ring-[#d4af6a]/80`}>
         <span
-          className={`h-4 w-4 inline-flex items-center justify-center rounded-full ${ring(own)}`}
+          className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded-full ${ring(own)}`}
           style={own ? { backgroundColor: value } : undefined}
         >
           {!own && <Pipette className="h-2.5 w-2.5 text-stone-300" aria-hidden />}
@@ -135,19 +136,19 @@ export function PhotoHistory({
 }) {
   return (
     <div>
-      {label && <div className="text-[11px] text-stone-400">{label}</div>}
-      <ul className="-mx-1.5 mt-0.5 max-h-40 overflow-y-auto">
+      {label && <div className="text-xs text-stone-400">{label}</div>}
+      <ul className="-mx-3 mt-0.5 max-h-60 overflow-y-auto">
         {versions.map((v) => (
           <li key={v.stamp}>
             <button
               type="button"
               aria-pressed={open === v.stamp}
               onClick={() => onOpen(open === v.stamp ? null : v)}
-              className={`flex w-full flex-wrap items-baseline justify-between gap-x-3 rounded-md px-1.5 py-1.5 text-left text-[11px] cursor-pointer ${FOCUS} ${
-                open === v.stamp ? "bg-[#d4af6a]/20 text-[#e3c27d]" : "text-stone-300 hover:bg-white/[0.06]"
+              className={`flex min-h-10 w-full flex-wrap items-center justify-between gap-x-3 rounded-xl px-3 py-2 text-left text-xs transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                open === v.stamp ? "bg-white/[0.12] text-[#f3efe6]" : "text-stone-300 hover:bg-white/[0.06]"
               }`}
             >
-              <span className="font-medium">{shortDate(v.stamp)}</span>
+              <span className="text-[13px] font-medium">{shortDate(v.stamp)}</span>
               {v.changedPages.length > 0 ? (
                 <ChangeCount added={v.added} erased={v.erased} />
               ) : (
@@ -175,23 +176,16 @@ export function VersionPill({
   onClose: () => void;
 }) {
   return (
-    <div
-      role="status"
-      className="pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-full border border-stone-700 bg-[#1c1915]/95 py-1 pl-3.5 pr-1 text-xs text-stone-200 shadow-xl"
-    >
-      <span>{latest ? `Changes on ${shortDate(version.stamp)}` : `The page on ${shortDate(version.stamp)}`}</span>
-      {here.first ? (
-        <span className="text-stone-400">First photo</span>
-      ) : (
-        <ChangeCount added={here.added} erased={here.erased} />
-      )}
-      <button
-        type="button"
-        onClick={onClose}
-        className={`h-8 sm:h-7 rounded-full px-3 text-[#e3c27d] hover:bg-white/[0.06] cursor-pointer ${FOCUS}`}
-      >
+    <VFloatBar label="Photo version" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+      <span role="status" className="inline-flex flex-wrap items-center gap-x-3 pl-3.5">
+        <span className="font-medium text-stone-100">
+          {latest ? `Changes on ${shortDate(version.stamp)}` : `The page on ${shortDate(version.stamp)}`}
+        </span>
+        {here.first ? <span className="text-stone-400">First photo</span> : <ChangeCount added={here.added} erased={here.erased} />}
+      </span>
+      <VButton size="sm" kind="soft" onClick={onClose}>
         {latest ? "Hide changes" : "Back to now"}
-      </button>
-    </div>
+      </VButton>
+    </VFloatBar>
   );
 }

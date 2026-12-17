@@ -52,7 +52,7 @@ export type MarkColorMode = "one_ink" | "pencil" | "coded" | "custom";
 
 export const MARK_COLOR_MODES: { id: MarkColorMode; label: string; hint: string }[] = [
   { id: "one_ink", label: "One ink", hint: "New marks use the ink you pick. Shared marks keep their colours." },
-  { id: "pencil", label: "Pencil", hint: "Everything in graphite, like pencil on a printed part." },
+  { id: "pencil", label: "Pencil", hint: "Everything in graphite." },
   { id: "coded", label: "Colour-coded", hint: "Bowings red, fingerings blue, dynamics violet, cuts amber." },
   { id: "custom", label: "My palette", hint: "Choose a colour for each kind of mark." },
 ];
@@ -104,6 +104,22 @@ export const DEFAULT_MARK_STYLE: MarkStyle = {
   colorMode: "one_ink",
   customPalette: { ...CODED_PALETTE },
   font: "engraved",
+};
+
+/** Marker colours; drawn see-through, so the print stays readable */
+export const HIGHLIGHTER_INKS = [
+  { label: "Yellow", hex: "#facc15" },
+  { label: "Orange", hex: "#f59e0b" },
+  { label: "Pink", hex: "#ec4899" },
+  { label: "Green", hex: "#22c55e" },
+  { label: "Blue", hex: "#3b82f6" },
+];
+export const DEFAULT_HIGHLIGHTER = "#f59e0b";
+
+/** Width of drawn lines, as a share of the page's width */
+export const STROKE_WIDTHS = {
+  pen: { min: 0.0014, max: 0.0098, step: 0.0007, initial: 0.0028 },
+  highlighter: { min: 0.006, max: 0.036, step: 0.002, initial: 0.018 },
 };
 
 const STORAGE_KEY = "opus_score_mark_style_v1";

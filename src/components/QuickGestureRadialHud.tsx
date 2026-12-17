@@ -14,6 +14,7 @@ export interface QuickGestureRadialHudProps {
   /** Live drag vector in screen pixels from gesture start */
   dx: number;
   dy: number;
+  /** The mark as text, for callers that draw it themselves */
   symbol: string;
   label: string;
   /** Ink colour of the mark that will be placed */
@@ -37,6 +38,7 @@ const C = SIZE / 2;
 const CHIP_DIST = 34;
 const CHIP_R = 13;
 const STOP_R = 10.5;
+const FACE_R = CHIP_DIST + CHIP_R + 7;
 const PAPER = "#f3efe6";
 const GOLD = "#d4af6a";
 const DEFAULT_FONT = '"Times New Roman", Times, Georgia, serif';
@@ -48,6 +50,15 @@ const DIR_VEC: Record<Dir, [number, number]> = {
   down: [0, 1],
   left: [-1, 0],
 };
+
+const DIR_ANGLE: Record<Dir, number> = { up: -90, right: 0, down: 90, left: 180 };
+
+/** A wedge opening from the centre */
+function beam(deg: number, r: number) {
+  const half = 30;
+  const at = (a: number) => `${C + r * Math.cos((a * Math.PI) / 180)} ${C + r * Math.sin((a * Math.PI) / 180)}`;
+  return `M ${C} ${C} L ${at(deg - half)} A ${r} ${r} 0 0 1 ${at(deg + half)} Z`;
+}
 
 /**
  * Quick Gesture wheel: shows where each drag direction leads, drawn as the marks themselves
@@ -62,7 +73,6 @@ export function QuickGestureRadialHud({
   active,
   dx,
   dy,
-  symbol,
   label,
   accentColor,
   directionColors,
@@ -77,6 +87,9 @@ export function QuickGestureRadialHud({
   const rulerDirs: Dir[] = profile === "strings" ? ["right"] : ["right", "left"];
   const chipDirs: Dir[] = (["up", "right", "down", "left"] as Dir[]).filter((d) => !rulerDirs.includes(d));
   const rulerLen = DEAD_ZONE + step * fingerCount + 4;
+
+  /** The ruler up to the chosen number */
+  const reach = DEAD_ZONE + step * ((fingerIndex ?? 1) - 0.5) + 15;
 
   const dist = Math.hypot(dx, dy);
   const tether = Math.min(rulerLen, dist);
@@ -134,17 +147,37 @@ export function QuickGestureRadialHud({
             <filter id="opus-gesture-shadow" x="-30%" y="-30%" width="160%" height="160%">
               <feDropShadow dx="0" dy="3" stdDeviation="4" floodColor="#000000" floodOpacity="0.35" />
             </filter>
+            <radialGradient id="opus-gesture-beam" gradientUnits="userSpaceOnUse" cx={C} cy={C} r={FACE_R + 12}>
+              <stop offset="0.15" stopColor={GOLD} stopOpacity="0.1" />
+              <stop offset="1" stopColor={GOLD} stopOpacity="0.75" />
+            </radialGradient>
           </defs>
 
           {/* Dark backing so the targets read on any score; finger rulers extend as arms */}
-          <g filter="url(#opus-gesture-shadow)" fill="rgba(20, 18, 15, 0.86)" stroke="rgba(212, 175, 106, 0.28)" strokeWidth={1}>
-            <circle cx={C} cy={C} r={CHIP_DIST + CHIP_R + 6} />
+          <g filter="url(#opus-gesture-shadow)" fill="#1c1915">
+            <circle cx={C} cy={C} r={FACE_R} />
             {rulerDirs.map((d) => {
               const [vx] = DIR_VEC[d];
               const x0 = vx > 0 ? C : C - rulerLen - 8;
-              return <rect key={`arm-${d}`} x={x0} y={C - 14} width={rulerLen + 8} height={28} rx={14} />;
+              return <rect key={`arm-${d}`} x={x0} y={C - 15} width={rulerLen + 8} height={30} rx={15} />;
             })}
           </g>
+
+          {/* Light from the note towards what letting go will write */}
+          {active && direction !== "idle" && !rulerDirs.includes(direction) && (
+            <path d={beam(DIR_ANGLE[direction], FACE_R)} fill="url(#opus-gesture-beam)" />
+          )}
+          {active && direction !== "idle" && rulerDirs.includes(direction) && fingerIndex && (
+            <rect
+              x={DIR_VEC[direction][0] > 0 ? C : C - reach}
+              y={C - 15}
+              width={reach}
+              height={30}
+              rx={15}
+              fill={GOLD}
+              fillOpacity={0.4}
+            />
+          )}
 
           {/* Single-mark targets (bowings, thumb, pedal) drawn on paper chips in their ink */}
           {chipDirs.map((d) => {
@@ -157,7 +190,7 @@ export function QuickGestureRadialHud({
                 style={{ opacity: active && !isAct ? 0.45 : 1, transition: "opacity 100ms ease" }}
               >
                 <g style={{ transform: isAct ? "scale(1.18)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
-                  <circle r={CHIP_R} fill={PAPER} stroke={isAct ? GOLD : "rgba(212, 175, 106, 0.35)"} strokeWidth={isAct ? 2 : 1} />
+                  <circle r={CHIP_R} fill={PAPER} stroke={GOLD} strokeWidth={isAct ? 2.5 : 0} />
                   {glyph(d, inkFor(d))}
                 </g>
               </g>
@@ -179,7 +212,7 @@ export function QuickGestureRadialHud({
                   style={{ opacity: dim ? 0.45 : 1, transition: "opacity 100ms ease" }}
                 >
                   <g style={{ transform: isAct ? "scale(1.25)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
-                    <circle r={STOP_R} fill={PAPER} stroke={isAct ? GOLD : "rgba(212, 175, 106, 0.35)"} strokeWidth={isAct ? 2 : 1} />
+                    <circle r={STOP_R} fill={PAPER} stroke={GOLD} strokeWidth={isAct ? 2.5 : 0} />
                     <text textAnchor="middle" dominantBaseline="central" fill={inkFor(d)} fontSize={12} fontWeight={700} fontFamily={fontFamily}>
                       {n}
                     </text>
@@ -219,20 +252,14 @@ export function QuickGestureRadialHud({
 
         {/* Result label under the wheel, clear of the staff above the note where marks go */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1.5 shadow-lg border"
-          style={{
-            top: C + CHIP_DIST + CHIP_R + 12,
-            backgroundColor: "rgba(20, 18, 15, 0.94)",
-            borderColor: active ? "rgba(212, 175, 106, 0.6)" : "rgba(212, 175, 106, 0.22)",
-            color: active ? "#f7f3ea" : "#a8a29e",
-          }}
+          className="absolute left-1/2 flex h-8 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-[#1c1915] px-3.5 text-[13px] font-semibold shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)]"
+          style={{ top: C + FACE_R + 10, color: active ? "#f3efe6" : "#a8a29e" }}
         >
           {notePitch && (
-            <span className="tabular-nums font-semibold text-[#e3c27d] pr-1.5 border-r border-stone-700/80">{notePitch}</span>
+            <span className="tabular-nums text-[#e3c27d]">{notePitch}</span>
           )}
-          {active && <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-white/40" style={{ backgroundColor: accentColor }} />}
+          {active && <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/40" style={{ backgroundColor: accentColor }} />}
           <span>{stateLabel}</span>
-          {active && symbol && !/^\d$/.test(symbol) && <span className="font-semibold text-[#e3c27d]">{symbol}</span>}
         </div>
       </div>
     </div>
@@ -277,12 +304,7 @@ export function NoteHoverPulseReticle({
 
       {badgeText && (
         <div
-          className="absolute left-0 top-5 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold whitespace-nowrap shadow-md border"
-          style={{
-            backgroundColor: "rgba(22, 19, 16, 0.92)",
-            borderColor: "rgba(212, 175, 106, 0.45)",
-            color: "#e3c27d",
-          }}
+          className="absolute left-0 top-5 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#1c1915] px-2.5 py-1 text-xs font-semibold leading-none tabular-nums text-[#e3c27d] shadow-[0_6px_16px_-6px_rgba(0,0,0,0.7)]"
         >
           {badgeText}
         </div>
