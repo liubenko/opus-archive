@@ -8,7 +8,10 @@ export default defineConfig({
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
-      runWorkerFirst: ["/*", "!/_next/static/*", "!/*/_next/static/*"],
+      // Files that exist are served without the Worker; everything else falls through to it.
+      // Don't exclude "/_next/static/*" here: an excluded path never reaches the Worker, so a file
+      // that is missing (a page opened seconds after a deploy) gets a 404 that browsers keep for a year.
+      runWorkerFirst: ["/_vinext/*", "/vinext-client-entry-manifest.json"],
     },
     env: {
       ASSETS: bindings.assets(),

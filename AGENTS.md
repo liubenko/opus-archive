@@ -97,6 +97,7 @@ npm run deploy:vinext
 - Deployed via `@vinext/cloudflare` (`vinext-cloudflare deploy`), configured in `cloudflare.config.ts` and `vite.config.ts`.
 - Bindings available in production: `env.AI` (Workers AI) and `env.ASSETS`.
 - From Cloudflare datacenter IPs, YouTube strips `<title>`/`shortDescription` on watch pages; `/api/v1/recordings/inspect-youtube` intentionally combines YouTube `oEmbed` + `attributedDescriptionBodyText` + `chapterRenderer`.
+- Never add `!/_next/static/*` back to `runWorkerFirst` in `cloudflare.config.ts` (`vinext init` writes it by default). Those paths then skip the Worker, and a file that isn't there yet seconds after a deploy gets a 404 browsers keep for a year.
 - `curl` works for live smoke tests (Python's default `urllib` user-agent is blocked by Cloudflare WAF).
 
 ---
