@@ -15,6 +15,7 @@ import {
   Eraser,
   Glasses,
   Highlighter,
+  History,
   Keyboard,
   Layers as LayersIcon,
   Loader2,
@@ -305,9 +306,8 @@ const LineGlyph = ({ children, className = "h-5 w-11" }: { children: React.React
   </svg>
 );
 
-/** A stamp drawn on paper, in the colour and font it will have on the score. */
-function StampPreview({ preset, color, font, small = false }: { preset: ScoreStampPreset; color: string; font: string; small?: boolean }) {
-  const base = `flex items-center justify-center overflow-hidden rounded-lg bg-[#f3efe6] ${small ? "h-8 min-w-9 px-1.5" : "h-10"}`;
+function StampPreview({ preset, color, font }: { preset: ScoreStampPreset; color: string; font: string }) {
+  const base = "flex h-9 items-center justify-center overflow-hidden px-1";
   if (preset.type === "eyeglasses") {
     return (
       <span className={base} aria-hidden="true">
@@ -318,7 +318,7 @@ function StampPreview({ preset, color, font, small = false }: { preset: ScoreSta
   if (preset.type === "rehearsal") {
     return (
       <span className={base} aria-hidden="true">
-        <span className="rounded-sm border-[1.5px] px-1.5 text-[13px] font-bold leading-5" style={{ color, borderColor: color, fontFamily: font }}>
+        <span className="truncate rounded-sm border-[1.5px] px-1.5 text-[13px] font-bold leading-5" style={{ color, borderColor: color, fontFamily: font }}>
           {preset.symbol}
         </span>
       </span>
@@ -331,17 +331,105 @@ function StampPreview({ preset, color, font, small = false }: { preset: ScoreSta
   return (
     <span className={base} aria-hidden="true">
       <span
-        className="whitespace-nowrap font-bold leading-none"
+        className="truncate font-bold leading-none"
         style={{
           color,
           fontFamily: isDynamic ? DYNAMIC_FONT_FAMILY : isAccidental ? "Georgia, Cambria, serif" : font,
           fontStyle: italic ? "italic" : "normal",
-          fontSize: isDynamic ? 19 : isAccidental ? 18 : long ? 12 : 15,
+          fontSize: isDynamic ? 19 : isAccidental ? 20 : long ? 13 : 16,
         }}
       >
         {preset.symbol}
       </span>
     </span>
+  );
+}
+
+const STAMP_TABS = ["strings", "dynamics", "accidentals", "rehearsal"] as const;
+
+function StampPalette({
+  tab, onTab, selected, recent, onPick, markStyle, inkColor,
+}: {
+  tab: StampCategory;
+  onTab: (tab: StampCategory) => void;
+  selected?: ScoreStampPreset;
+  recent: ScoreStampPreset[];
+  onPick: (stamp: ScoreStampPreset) => void;
+  markStyle: MarkStyle;
+  inkColor: string;
+}) {
+  const [hover, setHover] = useState<ScoreStampPreset>();
+  const [focus, setFocus] = useState<ScoreStampPreset>();
+  const presets = SCORE_STAMP_PRESETS.filter(p => p.category === tab);
+  const preview = hover ?? focus ?? (selected?.category === tab ? selected : presets[0]);
+  const font = markFontFamily(markStyle);
+
+  function keyFor(p: ScoreStampPreset) {
+    return (
+      <button
+        key={p.id}
+        type="button"
+        aria-label={p.label}
+        title={p.label}
+        aria-pressed={selected?.id === p.id}
+        onMouseEnter={() => setHover(p)}
+        onMouseLeave={() => setHover(undefined)}
+        onFocus={() => {
+          setHover(undefined);
+          setFocus(p);
+        }}
+        onBlur={() => setFocus(undefined)}
+        onClick={() => onPick(p)}
+        className={`opus-stamp-key min-w-0 cursor-pointer rounded-xl text-[#f3efe6] ${VFOCUS}`}
+      >
+        <StampPreview preset={p} color="currentColor" font={font} />
+      </button>
+    );
+  }
+
+  return (
+    <>
+      <div role="group" aria-label="Kind of symbol" className="relative grid grid-cols-4 rounded-xl bg-black/40 p-1">
+        <span
+          aria-hidden="true"
+          className="opus-stamp-tab absolute inset-y-1 left-1 w-[calc((100%-8px)/4)] rounded-lg bg-[#d4af6a]/20 ring-1 ring-inset ring-[#d4af6a]/30"
+          style={{ transform: `translateX(${STAMP_TABS.indexOf(tab) * 100}%)` }}
+        />
+        {STAMP_TABS.map(t => (
+          <button
+            key={t}
+            type="button"
+            aria-pressed={tab === t}
+            onClick={() => { setHover(undefined); setFocus(undefined); onTab(t); }}
+            className={`relative h-8 cursor-pointer rounded-lg text-xs font-medium capitalize text-stone-400 hover:text-[#f3efe6] aria-pressed:text-[#e3c27d] ${VFOCUS}`}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-3 px-1">
+        <div className="w-24 shrink-0 rounded-lg bg-[#f3efe6] px-1">
+          <StampPreview preset={preview} color={newMarkColor(preview.type, markStyle, inkColor)} font={font} />
+        </div>
+        <span className="min-w-0 truncate font-medium text-[#f3efe6]" title={preview.label}>{preview.label}</span>
+      </div>
+      {recent.length > 0 && (
+        <div role="group" aria-label="Recent symbols" className="flex items-center gap-2 border-b border-white/10 pb-2">
+          <History aria-hidden="true" className="mx-1 size-4 shrink-0 text-stone-400" />
+          <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto py-0.5 [&>button]:min-w-12 [&>button]:max-w-24 [&>button]:shrink-0 [&>button]:px-1">{recent.map(keyFor)}</div>
+        </div>
+      )}
+      <div key={tab} className="opus-stamp-grid space-y-2">
+        {tab === "strings" && (
+          <div className="grid grid-cols-4 gap-1">
+            {presets.filter(p => p.type === "string").map(keyFor)}
+          </div>
+        )}
+        <div className={`grid gap-1 ${tab === "dynamics" ? "grid-cols-4" : "grid-cols-3"}`}>
+          {presets.filter(p => tab !== "strings" || p.type !== "string").map(keyFor)}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -541,13 +629,17 @@ export function ScorePdfToolbar({
     if (!flyout || !rootRef.current || !flyRef.current) return;
     const rail = rootRef.current;
     const menu = flyRef.current;
-    const place = () => setFlyTop(Math.max(0, Math.min(flyout.at, rail.clientHeight - menu.offsetHeight - 12)));
+    // Keep category buttons still when switching from the eight-row strings grid to a shorter one.
+    const place = () => {
+      const reserved = flyout.id === "stamps" ? (recent.length ? 576 : 520) : 0;
+      setFlyTop(Math.max(0, Math.min(flyout.at, rail.clientHeight - Math.max(reserved, menu.offsetHeight) - 12)));
+    };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(menu);
     observer.observe(rail);
     return () => observer.disconnect();
-  }, [flyout]);
+  }, [flyout, recent.length]);
 
   useEffect(() => {
     if (!flyout) return;
@@ -1074,8 +1166,8 @@ export function ScorePdfToolbar({
               : { stamps: "Symbols", lines: "Lines", settings: "Tool settings", ink: drawing ? "Ink colour" : "Ink and lettering", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
           }
           style={{ ["--fly-top" as string]: `${flyTop}px` }}
-          className={`opus-tool-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:bottom-full max-sm:left-1/2 max-sm:mb-2 max-sm:max-h-[70vh] max-sm:max-w-[calc(100vw-32px)] max-sm:-translate-x-1/2 sm:left-full sm:top-[var(--fly-top)] sm:ml-2 ${FLOAT} ${
-            flyout.id === "stamps" ? "p-4 max-sm:w-max sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 max-sm:w-max sm:w-80" : flyout.id === "ink" || flyout.id === "settings" ? (drawing ? "w-64 p-4" : "w-[300px] p-4") : "p-4 max-sm:w-max sm:w-[340px]"
+          className={`opus-tool-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:bottom-full max-sm:left-1/2 max-sm:mb-2 max-sm:max-h-[70vh] max-sm:max-w-[calc(100vw-32px)] max-sm:-translate-x-1/2 sm:left-full sm:top-[var(--fly-top)] sm:ml-2 ${flyout.id === "stamps" ? "bg-[#161411]/95 shadow-2xl ring-1 ring-inset ring-white/10 backdrop-blur-xl" : FLOAT} ${
+            flyout.id === "stamps" ? "w-[376px] p-3" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 max-sm:w-max sm:w-80" : flyout.id === "ink" || flyout.id === "settings" ? (drawing ? "w-64 p-4" : "w-[300px] p-4") : "p-4 max-sm:w-max sm:w-[340px]"
           }`}
         >
           {isGroup(flyout.id) &&
@@ -1123,66 +1215,19 @@ export function ScorePdfToolbar({
             ))}
 
           {flyout.id === "stamps" && (
-            <div className="space-y-4">
-              {recent.length > 1 && (
-                <div role="radiogroup" aria-label="Used last" className="flex items-center gap-1">
-                  <span className="mr-1 text-xs text-stone-400">Used last</span>
-                  {recent.map((p) => {
-                    const on = tool === "stamp" && p.id === activeStamp.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        aria-label={p.label}
-                        title={p.label}
-                        onClick={() => pickStamp(p)}
-                        className={`min-w-0 rounded-xl p-0.5 transition-colors duration-150 cursor-pointer ${VFOCUS} ${on ? "bg-[#d4af6a]" : "hover:bg-white/[0.12]"}`}
-                      >
-                        <StampPreview small preset={p} color={newMarkColor(p.type, markStyle, inkColor)} font={markFont} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <VSegmented
-                grow
-                label="Kind of symbol"
-                value={stampTab}
-                options={[
-                  { value: "strings", label: "Strings" },
-                  { value: "dynamics", label: "Dynamics" },
-                  { value: "accidentals", label: "Accidentals" },
-                  { value: "rehearsal", label: "Rehearsal" },
-                ]}
-                onChange={setStampTab}
+            <div className="space-y-3">
+              <StampPalette
+                tab={stampTab}
+                onTab={setStampTab}
+                selected={tool === "stamp" ? activeStamp : undefined}
+                recent={recent}
+                onPick={pickStamp}
+                markStyle={markStyle}
+                inkColor={inkColor}
               />
-              <div className="-mx-1 grid max-h-[340px] grid-cols-4 gap-x-1 gap-y-2 overflow-y-auto sm:grid-cols-5">
-                {SCORE_STAMP_PRESETS.filter((p) => p.category === stampTab).map((preset) => {
-                  const on = tool === "stamp" && activeStamp.id === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={on}
-                      title={preset.label}
-                      onClick={() => pickStamp(preset)}
-                      className={`flex flex-col items-stretch gap-1 rounded-xl p-1 text-center transition-colors duration-150 cursor-pointer ${VFOCUS} ${
-                        on ? "bg-[#d4af6a]/25" : "hover:bg-white/[0.07]"
-                      }`}
-                    >
-                      <StampPreview preset={preset} color={newMarkColor(preset.type, markStyle, inkColor)} font={markFont} />
-                      <span className={`line-clamp-2 min-h-[2lh] text-[11px] leading-tight ${on ? "text-[#f3efe6]" : "text-stone-400"}`}>
-                        {preset.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="grid grid-cols-2 gap-2 border-t border-white/[0.08] pt-4">
+              <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-2 border-t border-white/10 pt-3">
                 <form
-                  className={`flex h-10 items-center rounded-full pl-4 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
+                  className={`flex h-10 min-w-0 items-center rounded-xl pl-3 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
                   onSubmit={(e) => {
                     e.preventDefault();
                     const text = customStampText.trim();
@@ -1193,16 +1238,16 @@ export function ScorePdfToolbar({
                   <input
                     value={customStampText}
                     onChange={(e) => setCustomStampText(e.target.value)}
-                    placeholder="Your own words"
-                    aria-label="Your own words"
+                    placeholder="Custom text"
+                    aria-label="Custom text"
                     className="min-w-0 flex-1 bg-transparent text-stone-100 outline-none placeholder:text-stone-400"
                   />
-                  <VButton type="submit" size="sm" disabled={!customStampText.trim()}>
+                  <VButton type="submit" size="sm" aria-label="Use custom text" disabled={!customStampText.trim()}>
                     Use
                   </VButton>
                 </form>
                 <form
-                  className={`flex h-10 items-center rounded-full pl-4 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
+                  className={`flex h-10 min-w-0 items-center rounded-xl pl-3 pr-1 focus-within:ring-2 focus-within:ring-[#d4af6a]/80 ${WELL}`}
                   onSubmit={(e) => {
                     e.preventDefault();
                     const val = customRehearsal.trim() || "A";
@@ -1216,7 +1261,7 @@ export function ScorePdfToolbar({
                     aria-label="Letter or number in a box"
                     className="min-w-0 flex-1 bg-transparent font-semibold text-stone-100 outline-none"
                   />
-                  <VButton type="submit" size="sm">
+                  <VButton type="submit" size="sm" aria-label="Use boxed mark">
                     Use
                   </VButton>
                 </form>
