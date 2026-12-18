@@ -244,6 +244,14 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   const [detecting, setDetecting] = useState<{ done: number; total: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [sync, setSync] = useState<SyncSession | null>(null);
+  /** The recording whose saved timings are in `syncs`; syncing before they are here would start empty */
+  const [syncsOf, setSyncsOf] = useState<number | null>(null);
+  /** What Sync plays when nothing of this work is loaded */
+  const [syncPick, setSyncPick] = useState<
+    { id: number; name: string; span: { start: number; end: number } | null; start: number; saved: RecordingBarSyncRow | null } | null | undefined
+  >(undefined);
+  /** Sync was pressed and its recording is loading */
+  const [syncAsked, setSyncAsked] = useState<{ recordingId: number; bar?: number; pass: number; placed: boolean } | null>(null);
   const [cursor, setCursorState] = useState(0);
   // Taps can come faster than renders: read and move the cursor through a ref
   const cursorRef = useRef(0);
@@ -328,6 +336,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   useEffect(() => {
     let cancelled = false;
     setSyncs({});
+    setSyncsOf(null);
     setSync(null);
     if (!recordingId) return;
     (async () => {
@@ -336,15 +345,23 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
         .from("recording_bar_syncs" as never)
         .select("*")
         .eq("recording_id", recordingId);
-      if (cancelled || err) return;
+      if (cancelled) return;
+      if (err) {
+        setSyncAsked((asked) => {
+          if (asked) toast("Couldn't load this recording's bar timings, so syncing didn't start. Try again.");
+          return null;
+        });
+        return;
+      }
       const next: Record<number, RecordingBarSyncRow> = {};
       for (const row of (data ?? []) as unknown as RecordingBarSyncRow[]) next[row.movement_number] = row;
       setSyncs(next);
+      setSyncsOf(recordingId);
     })();
     return () => {
       cancelled = true;
     };
-  }, [recordingId]);
+  }, [recordingId, toast]);
 
   // ---- The movement in view: the playing chapter when following, else the picker ----
   const playingMovement =
@@ -353,7 +370,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
   // moves on to the next movement
   const [manualPick, setManualPick] = useState<{ movement: number; whilePlaying: number } | null>(null);
   const followPlaying =
-    !editing && !sync && playingMovement !== null && Boolean(maps[playingMovement]) &&
+    !editing && !sync && !syncAsked && playingMovement !== null && Boolean(maps[playingMovement]) &&
     !(manualPick && manualPick.whilePlaying === playingMovement);
   const shownMovement = followPlaying && playingMovement !== null ? playingMovement : movement;
   const pickMovement = useCallback(
@@ -1141,10 +1158,72 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     return i >= 0 ? i : 0;
   }, [liveBars, pageOffset, currentPage]);
 
+  // Nothing is loaded: the recording already timed furthest in this movement, else the reference one
+  const canSync = isAdmin && Boolean(savedMap);
+  useEffect(() => {
+    if (!canSync || recordingId) return;
+    let cancelled = false;
+    setSyncPick(undefined);
+    (async () => {
+      const { data: recs, error: err } = await supabase
+        .from("work_recordings")
+        .select("id, performers_text, youtube_url, movement_timestamps, duration_seconds")
+        .eq("work_id", workId)
+        .order("is_reference", { ascending: false })
+        .order("recording_year", { ascending: false });
+      // Only YouTube tells where in the music it is
+      const playable = (recs ?? []).filter((r) => r.youtube_url);
+      const { data: rows } = playable.length
+        ? await supabase
+            .from("recording_bar_syncs" as never)
+            .select("*")
+            .in("recording_id", playable.map((r) => r.id))
+            .eq("movement_number", shownMovement)
+        : { data: [] };
+      if (cancelled) return;
+      const timed = ((rows ?? []) as unknown as RecordingBarSyncRow[])
+        .filter((r) => Array.isArray(r.points) && r.points.length > 0)
+        .sort((a, b) => b.points.length - a.points.length)[0];
+      const rec = playable.find((r) => r.id === timed?.recording_id) ?? playable[0];
+      if (err || !rec) {
+        setSyncPick(null);
+        return;
+      }
+      const stamps = (rec.movement_timestamps ?? {}) as Record<string, unknown>;
+      const at = (n: number) => (typeof stamps[String(n)] === "number" ? (stamps[String(n)] as number) : null);
+      const start = at(shownMovement);
+      const end = at(shownMovement + 1) ?? rec.duration_seconds;
+      setSyncPick({
+        id: rec.id,
+        name: rec.performers_text,
+        start: start ?? 0,
+        span: start !== null && end !== null && end > start ? { start, end } : null,
+        saved: timed?.recording_id === rec.id ? timed : null,
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canSync, recordingId, workId, shownMovement]);
+
   const startSync = useCallback(
-    (fromBar?: number, pass = 1) => {
+    (fromBar?: number, pass = 1, placed = false) => {
+      // Stay on this movement, whatever the recording passes through
+      setMovement(shownMovement);
       if (!recordingId) {
-        toast("Play one of this work's recordings in the player first.");
+        if (!syncPick) return;
+        // Loaded but not playing: the first press on the pad starts it, so bar 1 can't slip by
+        // The video can't be moved until it has loaded, so it gets the bar's place to start with
+        const { saved, span } = syncPick;
+        const tl = buildBarTimeline(liveMeasures, saved?.points ?? null, span, saved?.settings?.skipRepeats ?? []);
+        const at = tl ? tl.starts[Math.max(0, positionOf(tl.order, fromBar ?? firstBarOnPage, pass))] - 3 : syncPick.start;
+        if (player.launchRecording(workId, syncPick.id, Math.max(0, at), false)) {
+          setSyncAsked({ recordingId: syncPick.id, bar: fromBar, pass, placed: true });
+        } else toast("Open the work page's Listen section to start this recording.");
+        return;
+      }
+      if (syncsOf !== recordingId) {
+        setSyncAsked({ recordingId, bar: fromBar, pass, placed });
         return;
       }
       setSync({
@@ -1160,11 +1239,20 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
       setFollowBars(true);
       if (fromBar !== undefined && order?.[pos] && timeline) {
         goToBarPage(order[pos].i);
-        player.seekTo(Math.max(0, timeline.starts[pos] - 3), false);
+        if (!placed) player.seekTo(Math.max(0, timeline.starts[pos] - 3), false);
       }
     },
-    [recordingId, savedSync, active, order, firstBarOnPage, timeline, setCursor, goToBarPage, player, toast]
+    [liveMeasures, recordingId, syncPick, syncsOf, shownMovement, workId, savedSync, active, order, firstBarOnPage, timeline, setCursor, goToBarPage, player, toast]
   );
+  useEffect(() => {
+    if (!syncAsked || recordingId === null) return;
+    // Another recording was started meanwhile
+    if (recordingId !== syncAsked.recordingId) setSyncAsked(null);
+    else if (syncsOf === recordingId) {
+      setSyncAsked(null);
+      startSync(syncAsked.bar, syncAsked.pass, syncAsked.placed);
+    }
+  }, [syncAsked, recordingId, syncsOf, startSync]);
 
   // Hold Alt to tap or drag without snapping to the nearest attack
   const altRef = useRef(false);
@@ -1606,6 +1694,7 @@ export function useScorePdfBarMap(opts: UseScorePdfBarMapOptions) {
     getTime,
     synced: Boolean(timeline?.synced),
     hasRecording: Boolean(recordingId),
+    syncPick,
     playingThisWork,
     isPlaying: clockPlaying,
     playbackRate: localActive ? localRate : player.playbackRate,
@@ -2933,14 +3022,20 @@ function SyncStart({ state: s, onStarted }: { state: ScorePdfBarMapState; onStar
             }`}
           />
         </label>
-        <VButton type="submit" kind="soft" disabled={!s.hasRecording || wrong}>
+        <VButton type="submit" kind="soft" disabled={(!s.hasRecording && !s.syncPick) || wrong}>
           <Timer className="h-4 w-4" aria-hidden />
           Sync
         </VButton>
       </div>
       {passes > 1 && <PassSelect className="mt-2" passes={passes} value={pass} onChange={setPass} />}
       {!s.hasRecording && (
-        <p className="mt-2 text-xs leading-relaxed text-stone-400">Start one of this work&apos;s recordings first.</p>
+        <p className="mt-2 text-xs leading-relaxed text-stone-400">
+          {s.syncPick
+            ? `Loads ${s.syncPick.name}. To use another recording, start it first.`
+            : s.syncPick === null
+              ? "Syncing needs a recording on YouTube. Add one to this work under Listen."
+              : "Looking for a recording"}
+        </p>
       )}
     </form>
   );

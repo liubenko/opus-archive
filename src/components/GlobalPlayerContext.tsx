@@ -122,13 +122,16 @@ interface GlobalPlayerContextValue {
    */
   registerRecordingLauncher: (
     workId: number,
-    launch: ((recordingId: number, startSeconds?: number) => boolean) | null
+    launch: RecordingLauncher | null
   ) => void;
-  launchRecording: (workId: number, recordingId: number, startSeconds?: number) => boolean;
+  /** `autoPlay: false` loads it and waits at `startSeconds` */
+  launchRecording: (workId: number, recordingId: number, startSeconds?: number, autoPlay?: boolean) => boolean;
   /** Shrinks the dock to one slim row (while the score viewer is open). */
   dockCompact: boolean;
   setDockCompact: (compact: boolean) => void;
 }
+
+type RecordingLauncher = (recordingId: number, startSeconds?: number, autoPlay?: boolean) => boolean;
 
 const GlobalPlayerContext = createContext<GlobalPlayerContextValue | null>(null);
 
@@ -153,17 +156,17 @@ export function GlobalPlayerProvider({ children }: { children: ReactNode }) {
   const [videoAnchors, setVideoAnchors] = useState<Record<string, HTMLElement>>({});
   const [viewerVideoSlot, setViewerVideoSlot] = useState<HTMLElement | null>(null);
   const [dockCompact, setDockCompact] = useState(false);
-  const launchersRef = useRef(new Map<number, (recordingId: number, startSeconds?: number) => boolean>());
+  const launchersRef = useRef(new Map<number, RecordingLauncher>());
   const registerRecordingLauncher = useCallback(
-    (workId: number, launch: ((recordingId: number, startSeconds?: number) => boolean) | null) => {
+    (workId: number, launch: RecordingLauncher | null) => {
       if (launch) launchersRef.current.set(workId, launch);
       else launchersRef.current.delete(workId);
     },
     []
   );
   const launchRecording = useCallback(
-    (workId: number, recordingId: number, startSeconds?: number) =>
-      launchersRef.current.get(workId)?.(recordingId, startSeconds) ?? false,
+    (workId: number, recordingId: number, startSeconds?: number, autoPlay?: boolean) =>
+      launchersRef.current.get(workId)?.(recordingId, startSeconds, autoPlay) ?? false,
     []
   );
   const registerVideoAnchor = useCallback((youtubeId: string, el: HTMLElement | null) => {
