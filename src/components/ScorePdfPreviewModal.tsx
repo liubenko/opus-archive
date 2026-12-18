@@ -184,11 +184,11 @@ import {
 } from "@/lib/score-stamps";
 import {
   ScorePdfToolbar,
-  type PdfGestureProfile,
   type PdfSweepMode,
   type PdfToolMode,
   type SelectedPencil,
 } from "@/components/ScorePdfToolbar";
+import { resolvePdfGesture, type PdfGestureProfile } from "@/lib/pdf-gesture";
 import type { BowSign } from "@/lib/pencil-signs";
 import {
   NoteHoverPulseReticle,
@@ -277,18 +277,6 @@ interface ScorePdfPreviewModalProps {
   onPdfCached?: () => void;
 }
 
-interface GestureResolution {
-  active: boolean;
-  direction: "idle" | "down" | "up" | "right" | "left";
-  symbol: string;
-  label: string;
-  markType: OverlayMarkType;
-  color: string;
-  placement: "above_bow" | "above_finger" | "below_staff";
-  fingerIndex?: number;
-  maxFingers?: number;
-}
-
 /** Free a loaded PDF. Never throws: a failed cleanup must not block opening the next PDF. */
 async function releasePdfDoc(doc: PdfDocumentProxy | null): Promise<void> {
   if (!doc || typeof doc.destroy !== "function") return;
@@ -297,128 +285,6 @@ async function releasePdfDoc(doc: PdfDocumentProxy | null): Promise<void> {
   } catch {
     /* already released */
   }
-}
-
-function resolvePdfGesture(
-  profile: PdfGestureProfile,
-  dx: number,
-  dy: number
-): GestureResolution {
-  const dist = Math.hypot(dx, dy);
-  if (dist < 14) {
-    return {
-      active: false,
-      direction: "idle",
-      symbol: "",
-      label:
-        profile === "strings"
-          ? "Drag ↓ ⊓  ↑ ∨  → 1–4  ← ϙ"
-          : "Drag → 1–5 (RH)  ← 1–5 (LH)  ↓ Ped.  ↑ ✳",
-      markType: "down_bow",
-      color: "#d4af6a",
-      placement: "above_bow",
-    };
-  }
-
-  const horizontal = Math.abs(dx) > Math.abs(dy);
-
-  if (profile === "strings") {
-    if (!horizontal && dy > 0) {
-      return {
-        active: true,
-        direction: "down",
-        symbol: "⊓",
-        label: "Down-bow",
-        markType: "down_bow",
-        color: "#b91c1c",
-        placement: "above_bow",
-      };
-    }
-    if (!horizontal && dy < 0) {
-      return {
-        active: true,
-        direction: "up",
-        symbol: "∨",
-        label: "Up-bow",
-        markType: "up_bow",
-        color: "#1d4ed8",
-        placement: "above_bow",
-      };
-    }
-    if (horizontal && dx > 0) {
-      const finger = Math.min(4, Math.max(1, Math.floor((dx - 14) / 22) + 1));
-      return {
-        active: true,
-        direction: "right",
-        symbol: String(finger),
-        label: `Finger ${finger}`,
-        markType: "fingering",
-        color: "#1d4ed8",
-        placement: "above_finger",
-        fingerIndex: finger,
-        maxFingers: 4,
-      };
-    }
-    return {
-      active: true,
-      direction: "left",
-      symbol: "ϙ",
-      label: "Thumb Position",
-      markType: "thumb",
-      color: "#1d4ed8",
-      placement: "above_finger",
-    };
-  }
-
-  // Piano profile
-  if (horizontal && dx > 0) {
-    const finger = Math.min(5, Math.max(1, Math.floor((dx - 14) / 20) + 1));
-    return {
-      active: true,
-      direction: "right",
-      symbol: String(finger),
-      label: `R.H. Finger ${finger}`,
-      markType: "fingering",
-      color: "#1d4ed8",
-      placement: "above_finger",
-      fingerIndex: finger,
-      maxFingers: 5,
-    };
-  }
-  if (horizontal && dx < 0) {
-    const finger = Math.min(5, Math.max(1, Math.floor((Math.abs(dx) - 14) / 20) + 1));
-    return {
-      active: true,
-      direction: "left",
-      symbol: String(finger),
-      label: `L.H. Finger ${finger}`,
-      markType: "fingering",
-      color: "#7e22ce",
-      placement: "below_staff",
-      fingerIndex: finger,
-      maxFingers: 5,
-    };
-  }
-  if (dy > 0) {
-    return {
-      active: true,
-      direction: "down",
-      symbol: "Ped.",
-      label: "Sustain Pedal",
-      markType: "text",
-      color: "#1c1917",
-      placement: "below_staff",
-    };
-  }
-  return {
-    active: true,
-    direction: "up",
-    symbol: "✳",
-    label: "Pedal Release",
-    markType: "text",
-    color: "#1c1917",
-    placement: "below_staff",
-  };
 }
 
 /** Keys that pick a tool while writing */
@@ -594,6 +460,7 @@ export function ScorePdfPreviewModal({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageOffset, setPageOffset] = useState(0);
   const [zoom, setZoom] = useState(1.1);
+  const [fit, setFit] = useState<"auto" | "width" | "page" | null>("auto");
   const [renderedZoom, setRenderedZoom] = useState(1.1);
   const [basePageSize, setBasePageSize] = useState<{ w: number; h: number }>({
     w: 760,
@@ -619,10 +486,11 @@ export function ScorePdfPreviewModal({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const lastTargetKeyRef = useRef<string | null>(null);
   const lastInitialRef = useRef<File | null>(null);
-  const [canvasDims, setCanvasDims] = useState<{ w: number; h: number }>({
-    w: 720,
-    h: 1018,
-  });
+  // The overlay and paper must resize in the same frame as a trackpad pinch.
+  const canvasDims = {
+    w: Math.max(120, Math.round(basePageSize.w * zoom)),
+    h: Math.max(120, Math.round(basePageSize.h * zoom)),
+  };
 
   // Match & fingerprint state
   const [fileSha256, setFileSha256] = useState<string | null>(null);
@@ -679,6 +547,7 @@ export function ScorePdfPreviewModal({
   const [panel, setPanel] = useState<ViewerPanelId | null>(null);
   // Places in the frame the writing tools draw into
   const [capsuleSlot, setCapsuleSlot] = useState<HTMLElement | null>(null);
+  const [guideSlot, setGuideSlot] = useState<HTMLElement | null>(null);
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
   const [flyoutOpen, setFlyoutOpen] = useState(false);
   /** The bar at the foot of the page: its height, and whether the video has to step over it */
@@ -825,6 +694,13 @@ export function ScorePdfPreviewModal({
   const [sweepMode, setSweepMode] = useState<PdfSweepMode>("flip");
   const [activeStamp, setActiveStamp] = useState<ScoreStampPreset>(SCORE_STAMP_PRESETS[0]);
   const [stringSpanLabel, setStringSpanLabel] = useState("sul D");
+  const snapFriendly =
+    tool === "gesture" ||
+    (tool === "sweep_bow" && sweepMode !== "flip") ||
+    tool === "slur" ||
+    tool === "shift" ||
+    (tool === "stamp" && (activeStamp.placement ?? "exact") !== "exact") ||
+    (tool === "stamp" && activeStamp.type === "accidental");
   const [snapToNote, setSnapToNote] = useState(true);
   const [inkColor, setInkColor] = useState("#b91c1c");
   const [markerColor, setMarkerColor] = useState(DEFAULT_HIGHLIGHTER);
@@ -1019,25 +895,33 @@ export function ScorePdfPreviewModal({
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const stepZoom = useCallback((factor: number) => {
+    setFit(null);
+    setZoom((z) => Math.max(0.3, Math.min(3, Number((z * factor).toFixed(3)))));
+  }, []);
 
-  /** Zoom so the page fills the score area's width. */
-  const fitPageWidth = useCallback(() => {
+  // A narrow Mac window and a docked panel both change the space left for paper.
+  // A deliberate pinch or keyboard zoom takes precedence until the next fit.
+  useLayoutEffect(() => {
+    if (pdfDoc) setFit("auto");
+  }, [pdfDoc]);
+  useLayoutEffect(() => {
     const el = scrollContainerRef.current;
-    if (!el || !basePageSize.w) return;
-    const cs = getComputedStyle(el);
-    const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    if (inner <= 0) return;
-    setZoom(Math.min(3, Math.max(0.3, Number((inner / basePageSize.w).toFixed(3)))));
-  }, [basePageSize.w]);
+    if (!fit || !isOpen || !pdfDoc || !el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const w = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const h = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      if (w <= 0 || h <= 0) return;
+      const limit = fit === "page" ? h / basePageSize.h : fit === "auto" ? 1.1 : 3;
+      setZoom(Math.max(0.3, Math.floor(1000 * Math.min(w / basePageSize.w, limit, 3)) / 1000));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fit, isOpen, pdfDoc, basePageSize]);
 
-  /** Zoom so a whole page is in view. */
-  const fitPageHeight = () => {
-    const el = scrollContainerRef.current;
-    if (!el || !basePageSize.h) return;
-    const cs = getComputedStyle(el);
-    const inner = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-    if (inner > 0) setZoom(Math.min(3, Math.max(0.3, Number((inner / basePageSize.h).toFixed(3)))));
-  };
   useEffect(() => {
     const area = scoreAreaRef.current;
     if (!footEl || !area) {
@@ -1055,11 +939,6 @@ export function ScorePdfPreviewModal({
     ro.observe(area);
     return () => ro.disconnect();
   }, [footEl]);
-
-  // Phones: start with the page fitted to the width
-  useEffect(() => {
-    if (isPhone && isOpen && pdfDoc) fitPageWidth();
-  }, [isPhone, isOpen, pdfDoc, fitPageWidth]);
 
   // The site's player dock slims down to one row while the score is open
   const { setDockCompact } = globalPlayer;
@@ -2854,17 +2733,17 @@ export function ScorePdfPreviewModal({
       }
       if (meta && (k === "=" || k === "+")) {
         e.preventDefault();
-        setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))));
+        stepZoom(1.15);
         return;
       }
       if (meta && k === "-") {
         e.preventDefault();
-        setZoom((z) => Math.max(0.5, Number((z / 1.15).toFixed(3))));
+        stepZoom(1 / 1.15);
         return;
       }
       if (meta && k === "0") {
         e.preventDefault();
-        setZoom(1.1);
+        setFit("auto");
         return;
       }
       if (noteRecognitionActive && (e.key === "Backspace" || e.key === "Delete") && e.altKey && hoveredSnapNote) {
@@ -2962,6 +2841,7 @@ export function ScorePdfPreviewModal({
     handleRedo,
     handleDuplicateSelected,
     handleDeleteSelected,
+    stepZoom,
   ]);
 
   // Opened for a layer that was just made
@@ -3298,15 +3178,22 @@ export function ScorePdfPreviewModal({
 
   // Instant CSS dimensions during active pinch-to-zoom, plus 70ms debounced high-DPI canvas re-render
   useEffect(() => {
-    setCanvasDims({
-      w: Math.max(120, Math.round(basePageSize.w * zoom)),
-      h: Math.max(120, Math.round(basePageSize.h * zoom)),
-    });
     const timer = window.setTimeout(() => {
       setRenderedZoom(zoom);
     }, 70);
     return () => window.clearTimeout(timer);
-  }, [zoom, basePageSize]);
+  }, [zoom]);
+
+  const pinchAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null);
+  useLayoutEffect(() => {
+    const anchor = pinchAnchor.current;
+    pinchAnchor.current = null;
+    const box = scrollContainerRef.current;
+    const paper = pageBoxRef.current?.getBoundingClientRect();
+    if (!anchor || !box || !paper) return;
+    box.scrollLeft += paper.left + anchor.x * paper.width - anchor.clientX;
+    box.scrollTop += paper.top + anchor.y * paper.height - anchor.clientY;
+  }, [zoom]);
 
   // Smooth macOS trackpad pinch-to-zoom (Ctrl+wheel) & Safari gesture events with focal-point preservation
   useEffect(() => {
@@ -3315,23 +3202,20 @@ export function ScorePdfPreviewModal({
 
     const applyZoomAroundClientPoint = (nextZoomRaw: number, clientX: number, clientY: number) => {
       const prevZoom = zoomRef.current;
-      const nextZoom = Math.max(0.5, Math.min(3.0, Number(nextZoomRaw.toFixed(3))));
+      const nextZoom = Math.max(0.3, Math.min(3.0, Number(nextZoomRaw.toFixed(3))));
       if (Math.abs(nextZoom - prevZoom) < 0.002) return;
 
-      const rect = container.getBoundingClientRect();
-      const relX = clientX - rect.left;
-      const relY = clientY - rect.top;
-      const contentX = container.scrollLeft + relX;
-      const contentY = container.scrollTop + relY;
-      const ratio = nextZoom / prevZoom;
-
+      const paper = pageBoxRef.current?.getBoundingClientRect();
+      if (!paper?.width || !paper.height) return;
+      // Account for the centred page margins, which disappear as the paper grows.
+      pinchAnchor.current = {
+        x: (clientX - paper.left) / paper.width,
+        y: (clientY - paper.top) / paper.height,
+        clientX, clientY,
+      };
       zoomRef.current = nextZoom;
+      setFit(null);
       setZoom(nextZoom);
-
-      requestAnimationFrame(() => {
-        container.scrollLeft = Math.max(0, contentX * ratio - relX);
-        container.scrollTop = Math.max(0, contentY * ratio - relY);
-      });
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -4541,14 +4425,6 @@ export function ScorePdfPreviewModal({
     }
 
     // 9. Hover magnetic reticle
-    const snapFriendly =
-      tool === "gesture" ||
-      (tool === "sweep_bow" && sweepMode !== "flip") ||
-      tool === "slur" ||
-      tool === "shift" ||
-      (tool === "stamp" && activeStamp.placement !== "exact") ||
-      (tool === "stamp" && activeStamp.type === "accidental");
-
     if (snapToNote && snapFriendly) {
       const near = findNearestPdfNote(on.notation, nx, ny, on.aspect);
       const validNear = near && !pitchesByNoteId[near.id]?.suppressed ? near : null;
@@ -6178,6 +6054,8 @@ export function ScorePdfPreviewModal({
 
   if (!isOpen) return null;
 
+  const temporaryPages = !accessToken && activeScoreFileId && visibleLayerIds.has(-activeScoreFileId)
+    ? layerPagesById[-activeScoreFileId] : undefined;
   const unsavedPages = dirtyPages.size;
   const onDesk = surfaceOf(desk);
   const activeBucketForSelection = getActiveBucket(onDesk.layerKey, onDesk.page);
@@ -6585,6 +6463,7 @@ export function ScorePdfPreviewModal({
       <>
         {noteAt && (
           <NoteHoverPulseReticle
+            key={note.id}
             leftPct={noteAt.left}
             topPct={noteAt.top}
             badgeText={p ? (p.aiVerified ? `✦ ${p.pitchName}` : p.pitchName) : undefined}
@@ -6665,7 +6544,7 @@ export function ScorePdfPreviewModal({
     <div
       ref={rootRef}
       tabIndex={-1}
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#12110f] text-stone-100 outline-none"
+      className="opus-score-viewer fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#12110f] text-stone-100 outline-none"
       // The hairline player (36 px) sits along the bottom of the window
       style={{ paddingBottom: globalPlayer.track ? 36 : undefined, colorScheme: "dark" }}
       role="dialog"
@@ -6673,13 +6552,18 @@ export function ScorePdfPreviewModal({
       aria-label={`Score: ${viewerTitle}`}
     >
       {/* Where you are, where the music is, how you look at it */}
-      <header className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-2 sm:gap-3 sm:px-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+      <header className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-2 md:gap-3 md:px-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
         <div className={`flex min-w-0 flex-1 items-center gap-1 ${annotating ? "max-sm:hidden" : "max-sm:flex-none"}`}>
-          <VIcon label="Back to the work page" hint="Back to the work page (Esc)" onClick={closeViewer} className="!h-11 !w-11">
+          <VIcon label="Back to the work page" hint="Back to the work page (Esc)" onClick={closeViewer} className="!h-11 !w-11 max-md:!w-8">
             <ArrowLeft className="h-5 w-5" aria-hidden />
           </VIcon>
+          {annotating && openPartName && (
+            <span className="truncate font-serif text-[17px] text-[#f3efe6] lg:hidden" title={viewerTitle}>
+              {openPartName}
+            </span>
+          )}
           <div
-            className="min-w-0 max-sm:hidden"
+            className={`min-w-0 max-sm:hidden ${annotating && openPartName ? "max-lg:hidden" : ""}`}
             title={pdfFile ? `${pdfFile.name}. The file stays in your browser` : undefined}
           >
             <h1 className="truncate font-serif text-[17px] leading-tight text-[#f3efe6]">
@@ -6762,7 +6646,7 @@ export function ScorePdfPreviewModal({
           )}
         </div>
 
-        <div className="flex flex-none items-center justify-end gap-1.5 sm:flex-1">
+        <div className="flex flex-none items-center justify-end gap-1.5 max-md:gap-0 sm:flex-1">
           {pdfDoc && (
             <div className={`flex h-11 items-center p-1 ${CAPSULE}`}>
               <VIcon
@@ -6770,11 +6654,11 @@ export function ScorePdfPreviewModal({
                 hint="Previous page (←)"
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 disabled={currentPage <= 1}
-                className="max-sm:!w-8"
+                className="max-md:!w-8"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden />
               </VIcon>
-              <span className="min-w-[3.25rem] text-center text-[13px] font-medium tabular-nums text-[#f3efe6] max-sm:min-w-10" aria-live="polite">
+              <span className="min-w-[3.25rem] text-center text-[13px] font-medium tabular-nums text-[#f3efe6] max-md:min-w-10" aria-live="polite">
                 {currentPage}
                 <span className="text-stone-400"> / {numPages}</span>
               </span>
@@ -6783,19 +6667,20 @@ export function ScorePdfPreviewModal({
                 hint="Next page (→)"
                 onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
                 disabled={currentPage >= numPages}
-                className="max-sm:!w-8"
+                className="max-md:!w-8"
               >
                 <ChevronRight className="h-4 w-4" aria-hidden />
               </VIcon>
-              <div className={`relative hidden items-center ${annotating ? "xl:flex" : "md:flex"}`} ref={zoomMenuRef}>
+              <div className="relative hidden items-center sm:flex" ref={zoomMenuRef}>
                 <VSep />
                 <button
                   type="button"
                   onClick={() => setOpenBarMenu((m) => (m === "zoom" ? null : "zoom"))}
                   aria-expanded={openBarMenu === "zoom"}
                   aria-haspopup="menu"
+                  aria-label={`Zoom, ${Math.round(zoom * 100)}%`}
                   title="Zoom (⌘ + and ⌘ −, or pinch)"
-                  className={`h-9 min-w-14 rounded-full px-2 text-[13px] font-medium tabular-nums transition-colors duration-150 cursor-pointer ${VFOCUS} ${
+                  className={`h-9 min-w-14 rounded-full px-2 max-md:min-w-11 max-md:px-1 text-[13px] font-medium tabular-nums transition-colors duration-150 cursor-pointer ${VFOCUS} ${
                     openBarMenu === "zoom" ? "bg-[#f3efe6] text-[#161411]" : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
                   }`}
                 >
@@ -6804,25 +6689,27 @@ export function ScorePdfPreviewModal({
                 {openBarMenu === "zoom" && (
                   <VMenu className="right-0 w-52">
                     <div className="flex items-center justify-between pb-1 pl-1">
-                      <VIcon label="Zoom out" onClick={() => setZoom((z) => Math.max(0.3, Number((z / 1.15).toFixed(3))))}>
+                      <VIcon label="Zoom out" onClick={() => stepZoom(1 / 1.15)}>
                         <ZoomOut className="h-4 w-4" aria-hidden />
                       </VIcon>
                       <span className="text-[13px] font-medium tabular-nums text-[#f3efe6]">{Math.round(zoom * 100)}%</span>
-                      <VIcon label="Zoom in" onClick={() => setZoom((z) => Math.min(3.0, Number((z * 1.15).toFixed(3))))}>
+                      <VIcon label="Zoom in" onClick={() => stepZoom(1.15)}>
                         <ZoomIn className="h-4 w-4" aria-hidden />
                       </VIcon>
                     </div>
                     <VMenuRow
+                      checked={fit === "page"}
                       onClick={() => {
-                        fitPageHeight();
+                        setFit("page");
                         setOpenBarMenu(null);
                       }}
                     >
                       Whole page
                     </VMenuRow>
                     <VMenuRow
+                      checked={fit === "width"}
                       onClick={() => {
-                        fitPageWidth();
+                        setFit("width");
                         setOpenBarMenu(null);
                       }}
                     >
@@ -6831,8 +6718,9 @@ export function ScorePdfPreviewModal({
                     {[1, 1.5, 2].map((z) => (
                       <VMenuRow
                         key={z}
-                        checked={Math.abs(zoom - z) < 0.01}
+                        checked={!fit && Math.abs(zoom - z) < 0.001}
                         onClick={() => {
+                          setFit(null);
                           setZoom(z);
                           setOpenBarMenu(null);
                         }}
@@ -6923,9 +6811,9 @@ export function ScorePdfPreviewModal({
                 {pdfDoc && (
                   <VMenuRow
                     icon={<MoveHorizontal className="h-4 w-4" />}
-                    className="md:hidden"
+                    className="sm:hidden"
                     onClick={() => {
-                      fitPageWidth();
+                      setFit("width");
                       setOpenBarMenu(null);
                     }}
                   >
@@ -7046,6 +6934,10 @@ export function ScorePdfPreviewModal({
           (annotating && pdfDoc && !pencil.active ? (
             <ScorePdfToolbar
               capsuleSlot={capsuleSlot}
+              guideSlot={guideSlot}
+              scratchHasMarks={hasContent(scratchPages) || hasContent(temporaryPages)}
+              onExport={exportPdfWithLayers}
+              exporting={Boolean(exportProgress)}
               optionsSlot={stampingLandmarkId === null ? optionsSlot : null}
               onDone={() => {
                 cleanup.setActive(false);
@@ -7068,6 +6960,7 @@ export function ScorePdfPreviewModal({
               onSelectStamp={setActiveStamp}
               stringSpanLabel={stringSpanLabel}
               onChangeStringSpanLabel={setStringSpanLabel}
+              snapFriendly={snapFriendly}
               snapToNote={snapToNote}
               onToggleSnap={() => setSnapToNote((v) => !v)}
               detectedNoteCount={currentNotation ? currentNotation.notes.length : null}
@@ -7300,7 +7193,7 @@ export function ScorePdfPreviewModal({
         <div ref={scoreAreaRef} className="relative flex min-h-0 min-w-0 flex-1">
         <div
           ref={scrollContainerRef}
-          className="min-w-0 flex-1 overflow-auto p-2 sm:px-4 sm:pb-6 sm:pt-1"
+          className="min-w-0 flex-1 overflow-auto p-2 sm:px-3 sm:pb-6 sm:pt-1"
           onTouchStart={(e) => {
             if (annotating || e.touches.length !== 1) return;
             swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
@@ -7955,6 +7848,9 @@ export function ScorePdfPreviewModal({
         )}
         </div>
 
+        {annotating && pdfDoc && !pencil.active && !cleanup.active && !showComparison && !busyWithBars && stampingLandmarkId === null && (
+          <div ref={setGuideSlot} className="@container hidden shrink-0 sm:block [@media(max-height:520px)]:!hidden" />
+        )}
         {pdfDoc && <BarMapEditDock state={barMap} />}
         {pdfDoc && <BarMapSyncDock state={barMap} />}
         {showComparison && compare && pdfDoc && (

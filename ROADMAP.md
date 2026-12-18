@@ -214,4 +214,5 @@
 - Persistent Bottom Player Dock (`SitePlayerDock.tsx`) & YouTube mini-video framing
 - Work Detail Page (`WorkListeningPanel.tsx`, `WorkMovementsSection.tsx`, `WorkImslpEditions.tsx`)
 - Floating Score PDF Preview Modal (`ScorePdfPreviewModal.tsx`) & Rehearsal Stamp strip
+  - [x] Mac annotation pass with responsive page fit, trackpad zoom, separate ink and tool menus, temporary layer feedback, and an animated gesture practice staff
 - Deep Study Drawer (`MovementDeepStudyDrawer.tsx`) & Personal Cabinet (`MusicianStudio.tsx`)

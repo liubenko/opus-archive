@@ -2,16 +2,16 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { GesturePractice, GestureDirections } from "@/components/ScoreGestureGuide";
+import type { PdfGestureProfile } from "@/lib/pdf-gesture";
 import {
-  ArrowDown,
-  ArrowLeft,
   ArrowLeftRight,
-  ArrowRight,
-  ArrowUp,
   BrushCleaning,
   Camera,
   ChevronDown,
   Copy,
+  Download,
+  Magnet,
   Eraser,
   Glasses,
   Highlighter,
@@ -19,7 +19,6 @@ import {
   Layers as LayersIcon,
   Loader2,
   MousePointer2,
-  PenLine,
   PenTool,
   Pipette,
   Plus,
@@ -90,7 +89,6 @@ export type PdfToolMode =
   | "eraser"
   | "suggest_range";
 
-export type PdfGestureProfile = "strings" | "piano";
 export type PdfSweepMode = "flip" | "paint_down" | "paint_up";
 
 const INK_PALETTE = [
@@ -113,6 +111,10 @@ interface ScorePdfToolbarProps {
   capsuleSlot: HTMLElement | null;
   /** Where the options of the tool in hand go (over the foot of the page) */
   optionsSlot: HTMLElement | null;
+  guideSlot: HTMLElement | null;
+  scratchHasMarks: boolean;
+  onExport: () => void;
+  exporting: boolean;
   onDone: () => void;
   /** The clean-up finder is open: it brings its own bar */
   cleaningUp: boolean;
@@ -133,6 +135,7 @@ interface ScorePdfToolbarProps {
   onSelectStamp: (preset: ScoreStampPreset) => void;
   stringSpanLabel: string;
   onChangeStringSpanLabel: (label: string) => void;
+  snapFriendly: boolean;
   snapToNote: boolean;
   onToggleSnap: () => void;
   detectedNoteCount: number | null;
@@ -418,17 +421,20 @@ const GROUP_IDS = Object.keys(TOOL_GROUPS) as GroupId[];
 const GROUPS_KEY = "opus_viewer_tool_groups_v1";
 const LONG_PRESS_MS = 380;
 
-type FlyoutId = "stamps" | "lines" | "ink" | "fingerings" | "shortcuts" | GroupId;
+type FlyoutId = "stamps" | "lines" | "settings" | "ink" | "fingerings" | "shortcuts" | GroupId;
 const isGroup = (id: FlyoutId): id is GroupId => id in TOOL_GROUPS;
 
 /**
- * Writing on the score. Three parts in three places: the tools down the rail,
- * the options of the tool in hand in a bar over the foot of the page, and
- * "which layer, undo, save, done" in the capsule at the top.
+ * Tools on the rail, layer and history controls in the header, and a guide
+ * below the paper. Only actions on a selection float over the page.
  */
 export function ScorePdfToolbar({
   capsuleSlot,
   optionsSlot,
+  guideSlot,
+  scratchHasMarks,
+  onExport,
+  exporting,
   onDone,
   cleaningUp,
   layersOpen,
@@ -446,6 +452,7 @@ export function ScorePdfToolbar({
   onSelectStamp,
   stringSpanLabel,
   onChangeStringSpanLabel,
+  snapFriendly,
   snapToNote,
   onToggleSnap,
   detectedNoteCount,
@@ -525,19 +532,28 @@ export function ScorePdfToolbar({
   const toggleFlyout = (id: FlyoutId, e: React.MouseEvent<HTMLElement>) => {
     const root = rootRef.current?.getBoundingClientRect();
     const at = root ? e.currentTarget.getBoundingClientRect().top - root.top : 0;
+    window.clearTimeout(tipTimer.current);
     setTip(null);
     setFlyout((f) => (f?.id === id ? null : { id, at }));
   };
   // Open beside its button, but never past the foot of the rail
   useLayoutEffect(() => {
     if (!flyout || !rootRef.current || !flyRef.current) return;
-    setFlyTop(Math.max(0, Math.min(flyout.at, rootRef.current.clientHeight - flyRef.current.offsetHeight - 12)));
-  }, [flyout, stampTab, markStyle.colorMode]);
+    const rail = rootRef.current;
+    const menu = flyRef.current;
+    const place = () => setFlyTop(Math.max(0, Math.min(flyout.at, rail.clientHeight - menu.offsetHeight - 12)));
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    observer.observe(rail);
+    return () => observer.disconnect();
+  }, [flyout]);
 
   useEffect(() => {
     if (!flyout) return;
     const onDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setFlyout(null);
+      // A pressed preview may replace its SVG children before this window listener runs.
+      if (rootRef.current && !e.composedPath().includes(rootRef.current)) setFlyout(null);
     };
     window.addEventListener("pointerdown", onDown);
     return () => window.removeEventListener("pointerdown", onDown);
@@ -694,14 +710,15 @@ export function ScorePdfToolbar({
         window.clearTimeout(tipTimer.current);
         tipTimer.current = window.setTimeout(() => setTip(null), 80);
       }}
-      className={`relative inline-flex h-10 w-12 shrink-0 max-sm:w-10 select-none [-webkit-touch-callout:none] items-center justify-center rounded-2xl transition-colors duration-150 cursor-pointer pointer-coarse:h-11 sm:[@media(min-height:641px)_and_(max-height:800px)]:h-[34px] sm:[@media(max-height:640px)]:h-7 ${VFOCUS} ${
+      className={`opus-tool relative inline-flex h-10 w-10 shrink-0 select-none [-webkit-touch-callout:none] items-center justify-center rounded-xl cursor-pointer pointer-coarse:h-11 sm:[@media(max-height:680px)]:h-9 ${VFOCUS} ${
         p.on
-          ? "bg-[#d4af6a] text-[#161411]"
+          ? "text-[#161411]"
           : p.open
             ? "bg-white/[0.12] text-stone-50"
             : "text-stone-300 hover:bg-white/[0.07] hover:text-stone-50"
       }`}
     >
+      {p.on && <span className="opus-tool-gold absolute inset-0 -z-10 rounded-xl bg-[#d4af6a]" aria-hidden />}
       {p.icon}
       {p.menu && (
         <svg viewBox="0 0 6 6" className="absolute bottom-1.5 right-1.5 h-1.5 w-1.5 opacity-70" aria-hidden>
@@ -763,8 +780,8 @@ export function ScorePdfToolbar({
   const gap = <span className="h-px w-6 shrink-0 bg-white/10 max-sm:h-6 max-sm:w-px sm:my-1" aria-hidden />;
   const held = cleaningUp ? null : tool;
 
-  const usesSnap = !cleaningUp && ["gesture", "sweep_bow", "slur", "shift", "stamp"].includes(tool);
-  const hasSettings = colorInHand !== null || (!cleaningUp && tool === "sweep_bow");
+  const usesSnap = !cleaningUp && snapFriendly;
+  const hasSettings = usesSnap || held === "sweep_bow" || held === "string_span" || held === "pen" || held === "highlighter";
   const drawing = tool === "pen" || tool === "highlighter";
   const strokeWidth = tool === "highlighter" ? markerWidth : penWidth;
   const hint = (text: string) => <span className="px-2 text-[13px] text-stone-300 max-sm:text-xs">{text}</span>;
@@ -837,20 +854,6 @@ export function ScorePdfToolbar({
 
   const toolOptions = options();
 
-  const strings = gestureProfile === "strings";
-  const directions: [typeof ArrowDown, React.ReactNode, string][] = strings
-    ? [
-        [ArrowDown, <DownBow key="d" className="h-3.5 w-3.5" />, "Down-bow"],
-        [ArrowUp, <UpBow key="u" className="h-3.5 w-3.5" />, "Up-bow"],
-        [ArrowRight, "1–4", "Fingers"],
-        [ArrowLeft, null, "Thumb"],
-      ]
-    : [
-        [ArrowRight, "1–5", "Right hand"],
-        [ArrowLeft, "1–5", "Left hand"],
-        [ArrowDown, null, "Pedal"],
-        [ArrowUp, null, "Release"],
-      ];
   /** The part of the settings menu that belongs to this tool alone */
   const ownSettings = (): React.ReactNode => {
     switch (tool) {
@@ -867,15 +870,7 @@ export function ScorePdfToolbar({
               ]}
               onChange={onChangeGestureProfile}
             />
-            <ul aria-label="Drag from a note" className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 px-1">
-              {directions.map(([Arrow, sign, name]) => (
-                <li key={name} className="flex items-center gap-2">
-                  <Arrow className="h-3.5 w-3.5 shrink-0 text-[#d4af6a]" aria-hidden />
-                  {name}
-                  {sign && <span className="inline-flex text-stone-400">{sign}</span>}
-                </li>
-              ))}
-            </ul>
+            <GesturePractice key={gestureProfile} profile={gestureProfile} style={markStyle} ink={inkColor} />
           </section>
         );
       case "sweep_bow":
@@ -936,18 +931,29 @@ export function ScorePdfToolbar({
   };
   const own = ownSettings();
   const dirty = canSavePage;
+  const temporary = activeEditLayerId === "scratch" || signedOut;
+  const showExport = temporary && scratchHasMarks && !comparing;
+  const grouped = GROUP_IDS.flatMap((id) => TOOL_GROUPS[id].tools).find((t) => t.id === tool);
+  const line = LINE_TOOLS.find((t) => t.id === tool);
+  const extra: Partial<Record<PdfToolMode, { label: string; hint: string }>> = {
+    select: { label: "Select", hint: "Drag around marks to select them together" },
+    slur: { label: "Slur", hint: "Drag between notes, then pull the curve into shape" },
+    stamp: { label: activeStamp.label, hint: "Click to place the symbol" },
+    suggest_range: { label: "Fingerings", hint: "Drag around a passage" },
+  };
+  const guide = grouped ?? line ?? extra[tool];
   const layerName = activeEditLayerId === "scratch" ? "Scratch layer" : (ownedLayers.find((l) => l.id === activeEditLayerId)?.title ?? "Layer");
 
   return (
     <div
       ref={rootRef}
-      className="opus-viewer-fade relative z-40 shrink-0 max-sm:h-[60px] sm:w-[76px]"
+      className="opus-writing-rail relative z-40 shrink-0 max-sm:h-[60px] sm:ml-2 sm:mb-2 sm:mt-1 sm:w-[52px]"
     >
       <div
         role="toolbar"
         aria-label="Writing tools"
         aria-orientation="vertical"
-        className="flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:pb-3 sm:pt-1"
+        className="flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:rounded-2xl sm:bg-[#1c1915] sm:py-1.5"
       >
         {toolButton({ id: "select", label: "Select and move", keys: "V", icon: <MousePointer2 className="h-5 w-5" aria-hidden />, on: held === "select", onClick: () => pick("select") })}
         {groupButton("draw")}
@@ -965,20 +971,26 @@ export function ScorePdfToolbar({
           onClick: (e) => toggleFlyout("lines", e),
         })}
         {toolButton({ id: "stamps", label: "Symbols", icon: <DynamicIcon />, on: held === "stamp", menu: true, open: flyout?.id === "stamps", onClick: (e) => toggleFlyout("stamps", e) })}
-        {hasSettings && gap}
-        {hasSettings &&
+        {(colorInHand || hasSettings) && gap}
+        {colorInHand &&
           toolButton({
             id: "ink",
-            label: "Tool settings",
-            icon: colorInHand ? (
-              <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: colorInHand }} />
-            ) : (
-              <SlidersHorizontal className="h-5 w-5" aria-hidden />
-            ),
+            label: drawing ? "Ink colour" : "Ink and lettering",
+            icon: <span className="h-5 w-5 rounded-full shadow-[0_0_0_1.5px_rgba(255,255,255,0.45)]" style={{ backgroundColor: colorInHand }} />,
             on: false,
             menu: true,
             open: flyout?.id === "ink",
             onClick: (e) => toggleFlyout("ink", e),
+          })}
+        {hasSettings &&
+          toolButton({
+            id: "settings",
+            label: "Tool settings",
+            icon: <SlidersHorizontal className="h-5 w-5" aria-hidden />,
+            on: false,
+            menu: true,
+            open: flyout?.id === "settings",
+            onClick: (e) => toggleFlyout("settings", e),
           })}
         {noteRecognitionBetaEnabled &&
           toolButton({
@@ -1025,7 +1037,8 @@ export function ScorePdfToolbar({
             onToggleLayers();
           },
         })}
-        <span className="max-sm:hidden">
+        {/* Leave the shortcut button clear of the Next.js development badge. */}
+        <span className={process.env.NODE_ENV === "development" ? "max-sm:hidden sm:mb-10" : "max-sm:hidden"}>
           {toolButton({
             id: "shortcuts",
             label: "Keyboard shortcuts",
@@ -1052,16 +1065,17 @@ export function ScorePdfToolbar({
 
       {flyout && (
         <div
+          key={flyout.id}
           ref={flyRef}
           role="dialog"
           aria-label={
             isGroup(flyout.id)
               ? TOOL_GROUPS[flyout.id].label
-              : { stamps: "Symbols", lines: "Lines", ink: "Tool settings", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
+              : { stamps: "Symbols", lines: "Lines", settings: "Tool settings", ink: drawing ? "Ink colour" : "Ink and lettering", fingerings: "Fingering suggestions", shortcuts: "Keyboard shortcuts" }[flyout.id]
           }
           style={{ ["--fly-top" as string]: `${flyTop}px` }}
-          className={`opus-viewer-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:bottom-full max-sm:left-1/2 max-sm:mb-2 max-sm:max-h-[70vh] max-sm:max-w-[calc(100vw-32px)] max-sm:-translate-x-1/2 sm:left-full sm:top-[var(--fly-top)] sm:ml-1 ${FLOAT} ${
-            flyout.id === "stamps" ? "p-4 max-sm:w-max sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 max-sm:w-max sm:w-80" : flyout.id === "ink" ? (drawing ? "w-64 p-4" : "w-[300px] p-4") : "p-4 max-sm:w-max sm:w-[340px]"
+          className={`opus-tool-menu absolute z-50 max-h-[min(640px,calc(100%-12px))] overflow-y-auto rounded-3xl text-[13px] text-stone-300 max-sm:bottom-full max-sm:left-1/2 max-sm:mb-2 max-sm:max-h-[70vh] max-sm:max-w-[calc(100vw-32px)] max-sm:-translate-x-1/2 sm:left-full sm:top-[var(--fly-top)] sm:ml-2 ${FLOAT} ${
+            flyout.id === "stamps" ? "p-4 max-sm:w-max sm:w-[430px]" : flyout.id === "lines" || isGroup(flyout.id) ? "p-2 max-sm:w-max sm:w-80" : flyout.id === "ink" || flyout.id === "settings" ? (drawing ? "w-64 p-4" : "w-[300px] p-4") : "p-4 max-sm:w-max sm:w-[340px]"
           }`}
         >
           {isGroup(flyout.id) &&
@@ -1220,6 +1234,10 @@ export function ScorePdfToolbar({
                   onChange={tool === "pen" ? onChangeInkColor : onChangeMarkerColor}
                 />
               </div>
+            </div>
+          )}
+          {flyout.id === "settings" && drawing && (
+            <div className="space-y-4">
               {/* As thick as it will be on the page at this zoom */}
               <svg viewBox="0 0 224 48" className="block h-12 w-full rounded-xl bg-[#f3efe6]" aria-hidden>
                 <path
@@ -1242,7 +1260,7 @@ export function ScorePdfToolbar({
               />
             </div>
           )}
-          {flyout.id === "ink" && !drawing && (
+          {flyout.id === "settings" && !drawing && (
             <div className="space-y-4">
               {own}
               {usesSnap && (
@@ -1259,6 +1277,10 @@ export function ScorePdfToolbar({
                   onChange={onToggleSnap}
                 />
               )}
+            </div>
+          )}
+          {flyout.id === "ink" && !drawing && (
+            <div className="space-y-4">
               {colorInHand && markStyle.colorMode === "one_ink" && (
                 <section>
                   <h3 className="font-medium text-stone-100">Ink</h3>
@@ -1518,6 +1540,45 @@ export function ScorePdfToolbar({
         </div>
       )}
 
+      {guideSlot && guide && createPortal(
+        <div className="flex h-10 items-center justify-center gap-3 px-3 text-xs text-stone-300" aria-label="Writing guide" role="group">
+          <div key={tool} className="opus-tool-guide flex min-w-0 items-center gap-3">
+            {tool === "gesture" ? (
+              <>
+                <span className="hidden shrink-0 font-medium text-[#f3efe6] @md:inline">Drag from a note</span>
+                <GestureDirections profile={gestureProfile} />
+              </>
+            ) : (
+              <>
+                <span className="max-w-44 shrink-0 truncate font-medium text-[#f3efe6]" title={guide.label}>{guide.label}</span>
+                {drawing && (
+                  <svg className="h-6 w-16 shrink-0 rounded-lg bg-[#f3efe6]" viewBox="0 0 64 24" aria-hidden>
+                    <path className="opus-ink-sample" d="M8 15 Q18 4 32 12 T56 9" pathLength="1" fill="none" strokeLinecap="round"
+                      stroke={colorInHand ?? inkColor} strokeOpacity={tool === "pen" ? 1 : 0.45} strokeWidth={Math.max(1, strokeWidth * pageWidth)} />
+                  </svg>
+                )}
+                <span className="truncate text-stone-400">
+                  {drawing ? `${(strokeWidth * 210).toFixed(1)} mm`
+                    : tool === "sweep_bow" ? sweepMode === "flip" ? "Drag across bowings to flip them" : `Alternate bowings, starting ${sweepMode === "paint_down" ? "down" : "up"}`
+                    : guide.hint}
+                </span>
+              </>
+            )}
+          </div>
+          {usesSnap && (
+            <>
+              <VSep />
+              <button type="button" aria-pressed={snapToNote} aria-label="Snap to notes" title="Snap to notes (N)"
+                onClick={onToggleSnap} className={`flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 hover:bg-white/[0.07] ${VFOCUS} ${snapToNote ? "text-[#d4af6a]" : "text-stone-400"}`}>
+                <Magnet className="h-4 w-4" aria-hidden />
+                {snapToNote ? "Snap on" : "Snap off"}
+              </button>
+            </>
+          )}
+        </div>,
+        guideSlot
+      )}
+
       {optionsSlot &&
         !cleaningUp &&
         toolOptions &&
@@ -1535,16 +1596,17 @@ export function ScorePdfToolbar({
               type="button"
               aria-haspopup="menu"
               aria-expanded={layerMenuOpen}
-              aria-label={`Writing on ${layerName}. Choose another layer`}
-              title={`Writing on ${layerName}${partName ? ` in ${partName}` : ""}`}
+              aria-label={`Writing on ${layerName}${temporary ? ". Temporary, not saved" : ""}. Choose another layer`}
+              title={temporary ? "Temporary marks. Export the PDF to keep a copy." : `Writing on ${layerName}${partName ? ` in ${partName}` : ""}`}
               onClick={onToggleLayerMenu}
               className={`flex h-9 min-w-0 items-center gap-2 rounded-full px-2.5 transition-colors duration-150 cursor-pointer max-sm:gap-1.5 max-sm:px-2 ${VFOCUS} ${
                 layerMenuOpen ? "bg-white/[0.12]" : "hover:bg-white/[0.07]"
               }`}
             >
-              <PenLine className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
-              <span className={`max-w-28 truncate text-[13px] font-medium text-stone-100 lg:max-w-44 max-sm:max-w-16 ${dirty || savingPage ? "max-sm:hidden" : ""}`}>
-                {partName ?? layerName}
+              <LayersIcon className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
+              <span className={`min-w-0 max-w-28 truncate text-left text-[13px] font-medium leading-tight text-stone-100 lg:max-w-44 max-md:max-w-[72px] ${dirty || savingPage || showExport ? "max-sm:hidden" : ""}`}>
+                {partName ?? (temporary ? "Temporary" : layerName)}
+                {temporary && <span className="block text-xs font-normal text-[#d4af6a] max-sm:hidden">Not saved</span>}
               </span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden />
             </button>
@@ -1606,27 +1668,34 @@ export function ScorePdfToolbar({
             <span className="max-sm:hidden">
               <VSep />
             </span>
-            <VIcon label="Undo" hint="Undo (⌘Z)" onClick={onUndo} disabled={!canUndo} className="max-sm:!w-8">
+            <VIcon label="Undo" hint="Undo (⌘Z)" onClick={onUndo} disabled={!canUndo} className="max-md:!w-8">
               <Undo2 className="h-4 w-4" aria-hidden />
             </VIcon>
-            <VIcon label="Redo" hint="Redo (⌘⇧Z)" onClick={onRedo} disabled={!canRedo} className="max-sm:!w-8">
+            <VIcon label="Redo" hint="Redo (⌘⇧Z)" onClick={onRedo} disabled={!canRedo} className="max-md:!w-8">
               <Redo2 className="h-4 w-4" aria-hidden />
             </VIcon>
-            {(activeEditLayerId !== "scratch" || dirty) && (
+            {showExport && (
+              <VButton kind="primary" onClick={onExport} disabled={exporting} title="Export this PDF with your marks" aria-label="Export this PDF with your marks" className={`max-lg:!px-2.5 ${dirty && !signedOut ? "max-md:hidden" : ""}`}>
+                <Download className="h-4 w-4" aria-hidden />
+                <span className="max-xl:hidden">{exporting ? "Exporting…" : "Export PDF"}</span>
+              </VButton>
+            )}
+            {!signedOut && (!temporary || dirty) && (
               <VButton
                 kind={dirty || savingPage ? "primary" : "quiet"}
                 onClick={onSavePage}
+                title={temporary ? "Save other layers. Export this PDF to keep temporary marks." : "Save marks on all edited layers"}
                 disabled={savingPage || !canSavePage}
                 className={`max-sm:!px-3 ${dirty || savingPage ? "" : "max-sm:hidden"}`}
               >
                 {savingPage && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}
                 <span>
-                  {dirty ? "Save" : "Saved"}
-                  {dirty && unsavedPages > 1 && <span className="max-sm:hidden"> {unsavedPages} pages</span>}
+                  {savingPage ? "Saving…" : temporary ? "Save layers" : dirty ? "Save" : "Saved"}
+                  {dirty && !temporary && !savingPage && unsavedPages > 1 && <span className="max-lg:hidden"> {unsavedPages} pages</span>}
                 </span>
               </VButton>
             )}
-            <VButton kind="soft" onClick={onDone} title="Put the tools away (Esc)" className="max-sm:!px-3">
+            <VButton kind="soft" onClick={onDone} title="Finish editing and return to reading (Esc)" className="max-md:!px-3">
               Done
             </VButton>
           </div>,
