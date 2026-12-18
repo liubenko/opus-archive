@@ -345,7 +345,10 @@ export function classifyInstrumentGroup(partName: string, scoreKind: ScoreKind):
       return "full_score";
     }
   }
-  const s = partName.toLowerCase();
+  // "Bass Clarinet", "Alto Trombone" and "Bass Clef" are not string parts
+  const s = partName
+    .toLowerCase()
+    .replace(/\b(?:contrabass|bass|alto|tenor)\s+(clarinet|trombone|flute|oboe|tuba|horn|trumpet|saxophone|drum|clef)/g, "$1");
   if (/\b(?:violoncello|cello|cellos|vc\b|violoncelle)\b/.test(s)) return "cello";
   if (/\b(?:violin|violins|violon|violine|vn\b|vl\b)\b/.test(s)) return "violin";
   if (/\b(?:viola|violas|alto|bratsche|va\b)\b/.test(s)) return "viola";

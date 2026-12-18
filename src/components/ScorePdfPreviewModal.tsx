@@ -83,7 +83,7 @@ import {
   VSwitch,
   WELL,
 } from "@/components/ScoreViewerUi";
-import { LayersPanel, ViewPanel, type LayerRow } from "@/components/ScorePdfLayersPanel";
+import { LayersPanel, ViewPanel, type LayerRow, type LayerSetup } from "@/components/ScorePdfLayersPanel";
 import {
   BarMapEditDock,
   BarMapPageOverlay,
@@ -264,6 +264,8 @@ interface ScorePdfPreviewModalProps {
   workKeySignature?: string | null;
   initialFile?: File | null;
   targetPartContext?: TargetPartPreviewContext | null;
+  /** A layer that was just made for this part: the viewer opens ready to write on it */
+  startLayerId?: number | null;
   layers: PreviewLayerItem[];
   /** The list of layers is still being read */
   layersLoading?: boolean;
@@ -576,6 +578,7 @@ export function ScorePdfPreviewModal({
   workKeySignature,
   initialFile,
   targetPartContext,
+  startLayerId = null,
   layers: savedLayers,
   layersLoading = false,
   scoreFiles,
@@ -644,6 +647,9 @@ export function ScorePdfPreviewModal({
 
   /** Layers made here a moment ago; the list from the server follows */
   const [madeLayers, setMadeLayers] = useState<PreviewLayerItem[]>([]);
+  const [deletedLayers, setDeletedLayers] = useState<ReadonlySet<number>>(new Set());
+  /** The form for a new layer, under Layers */
+  const [addingLayer, setAddingLayer] = useState(false);
   const isMine = useCallback(
     (l: ScoreLayer) => l.id < 0 || Boolean(userId && l.owner_user_id === userId),
     [userId]
@@ -653,8 +659,8 @@ export function ScorePdfPreviewModal({
     return open && !scoreFiles.some((f) => f.id === open.id) ? [...scoreFiles, open] : scoreFiles;
   }, [scoreFiles, matchStatus]);
   const storedLayers = useMemo(
-    () => [...savedLayers, ...madeLayers.filter((m) => !savedLayers.some((l) => l.id === m.id))],
-    [savedLayers, madeLayers]
+    () => [...savedLayers, ...madeLayers.filter((m) => !savedLayers.some((l) => l.id === m.id))].filter((l) => !deletedLayers.has(l.id)),
+    [savedLayers, madeLayers, deletedLayers]
   );
   // A part nobody here has a layer on gets an empty one to write on. It is stored with its first marks
   const blankFor = knownFiles
@@ -744,7 +750,7 @@ export function ScorePdfPreviewModal({
   const [autoFollowScore, setAutoFollowScore] = useState(true);
 
   // Top bar menus (one open at a time) and read / annotate mode
-  const [openBarMenu, setOpenBarMenu] = useState<"jump" | "zoom" | "more" | null>(null);
+  const [openBarMenu, setOpenBarMenu] = useState<"jump" | "zoom" | "more" | "write" | null>(null);
   const jumpMenuRef = useRef<HTMLDivElement | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
@@ -871,6 +877,8 @@ export function ScorePdfPreviewModal({
   }, []);
   const markFont = markFontFamily(markStyle);
   const [activeEditLayerId, setActiveEditLayerId] = useState<number | "scratch">("scratch");
+  const heldLayerRef = useRef<number | "scratch">(activeEditLayerId);
+  heldLayerRef.current = activeEditLayerId;
   const [scratchPages, setScratchPages] = useState<Record<number, PageDataBucket>>({});
   const [dirtyPages, setDirtyPages] = useState<Set<string>>(new Set());
   /** The pages stored last: newer than a copy of the layer that was asked for before them */
@@ -2525,7 +2533,7 @@ export function ScorePdfPreviewModal({
     setStatusToast(
       compared > 0 && added + erased === 0
         ? "Saved. Nothing has changed since the last photo."
-        : "Saved. You'll find it under History."
+        : `Saved on “${layers.find((l) => l.id === savedTo)?.title ?? pencilLayerName}”. You'll find it under Layers, and each date under History.`
     );
   };
 
@@ -2956,6 +2964,13 @@ export function ScorePdfPreviewModal({
     handleDeleteSelected,
   ]);
 
+  // Opened for a layer that was just made
+  useEffect(() => {
+    if (!isOpen || startLayerId === null) return;
+    showLayerNextRef.current = startLayerId;
+    setPanel("layers");
+  }, [isOpen, startLayerId]);
+
   // Auto-select ONLY compatible layers for the current edition (at most 1 per category, preferring user's own fork!)
   useEffect(() => {
     if (!isOpen) return;
@@ -2989,15 +3004,19 @@ export function ScorePdfPreviewModal({
     const visible = new Set(Array.from(bestByType.values()).map((l) => l.id));
     const justSaved = matchingLayers.find((l) => l.id === showLayerNextRef.current);
     if (justSaved) {
-      visible.delete(bestByType.get(justSaved.layer_type)?.id ?? -1);
+      // An empty sheet covers nothing, so what was showing stays
+      if (justSaved.mark_count > 0) visible.delete(bestByType.get(justSaved.layer_type)?.id ?? -1);
       visible.add(justSaved.id);
       showLayerNextRef.current = null;
     }
     for (const l of matchingLayers) if (l.id < 0) visible.add(l.id);
-    setVisibleLayerIds(visible);
     // Signed out, nothing can be stored: the scratch layer says so
     const mine = matchingLayers.filter((l) => isMine(l) && (userId || hasContent(layerPagesRef.current[l.id])));
-    setActiveEditLayerId((prev) => justSaved?.id ?? mine.find((l) => l.id === prev)?.id ?? mine[0]?.id ?? "scratch");
+    const held = mine.find((l) => l.id === heldLayerRef.current);
+    // The one in hand stays in sight
+    if (held) visible.add(held.id);
+    setVisibleLayerIds(visible);
+    setActiveEditLayerId(justSaved?.id ?? held?.id ?? mine[0]?.id ?? "scratch");
   }, [isOpen, activeScoreFileId, matchingLayers, userId, isMine]);
 
   // Fetch all pages for all available layers when modal opens
@@ -4782,6 +4801,72 @@ export function ScorePdfPreviewModal({
     return made.id;
   }
 
+  const layerRequest = async (path: string, method: "POST" | "PATCH" | "DELETE", body?: object) => {
+    const res = await fetch(`/api/v1/scores/layers${path}`, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = (await res.json()) as { error?: string; layer?: ScoreLayer };
+    if (!res.ok) throw new Error(data.error || "the server didn't answer as expected");
+    return data;
+  };
+  const whatFailed = (doing: string, err: unknown) => `Couldn't ${doing}: ${err instanceof Error ? err.message : "unknown error"}`;
+  /** An empty layer, named by the reader and ready to write on */
+  async function addLayer({ title, visibility }: LayerSetup): Promise<string | null> {
+    if (cannotSavePencil) return cannotSavePencil;
+    try {
+      const file = knownFiles.find((f) => f.id === activeScoreFileId) ?? (await registerOpenPdf());
+      const { layer } = await layerRequest("", "POST", { score_file_id: file.id, title, visibility, layer_type: "mixed" });
+      if (!layer) throw new Error("the layer wasn't created");
+      showLayerNextRef.current = layer.id;
+      setLayerPagesById((prev) => ({ ...prev, [layer.id]: {} }));
+      setMadeLayers((prev) => [...prev, { ...layer, score_files: file }]);
+      setAddingLayer(false);
+      writeOn(layer.id);
+      onLayersUpdated?.();
+      return null;
+    } catch (err) {
+      return whatFailed("add the layer", err);
+    }
+  }
+  async function changeLayer(id: number, setup: LayerSetup): Promise<string | null> {
+    try {
+      const { layer } = await layerRequest(`/${id}`, "PATCH", setup);
+      if (layer) setMadeLayers((prev) => prev.map((l) => (l.id === id ? { ...l, ...layer } : l)));
+      onLayersUpdated?.();
+      return null;
+    } catch (err) {
+      return whatFailed("change the layer", err);
+    }
+  }
+  async function deleteLayer(id: number): Promise<string | null> {
+    try {
+      await layerRequest(`/${id}`, "DELETE");
+      setMadeLayers((prev) => prev.filter((l) => l.id !== id));
+      setDeletedLayers((prev) => new Set(prev).add(id));
+      setUndoStack((prev) => prev.filter((h) => h.layerKey !== id));
+      setRedoStack((prev) => prev.filter((h) => h.layerKey !== id));
+      setDirtyPages((prev) => new Set([...prev].filter((k) => !k.startsWith(`${id}:`))));
+      setSelectedMarkIds(new Set());
+      onLayersUpdated?.();
+      return null;
+    } catch (err) {
+      return whatFailed("delete the layer", err);
+    }
+  }
+  /** Takes up the pen on one layer of the open part */
+  function writeOn(key: number | "scratch") {
+    takeDesk(null);
+    setSelectedMarkIds(new Set());
+    setActiveEditLayerId(key);
+    if (key !== "scratch") setVisibleLayerIds((prev) => new Set(prev).add(key));
+    if (busyWithBars || pencil.active) return;
+    setHist(null);
+    setAnnotating(true);
+    if (isPhone) setPanel(null);
+  }
+
   /** Every page with unsaved marks, of every part that was written on */
   async function handleSaveMarks() {
     if (!accessToken) {
@@ -6227,8 +6312,8 @@ export function ScorePdfPreviewModal({
       />
     );
   };
-  /** A blank layer counts once something is on it */
-  const worthListing = (l: ScoreLayer) => l.id > 0 || hasContent(layerPagesById[l.id]);
+  /** A blank layer counts once something is on it, and so does another reader's */
+  const worthListing = (l: ScoreLayer) => (l.id > 0 ? isMine(l) || l.mark_count > 0 : hasContent(layerPagesById[l.id]));
   /** Layers of one part that share a name are told apart by the day they were made */
   const layerName = (l: ScoreLayer) =>
     l.id > 0 && layers.some((o) => o.id !== l.id && o.title === l.title && o.score_file_id === l.score_file_id && isMine(o) === isMine(l))
@@ -6270,14 +6355,27 @@ export function ScorePdfPreviewModal({
         .filter(([, b]) => b.marks.some(isCurrent) || liveStrokes(b.strokes).length > 0)
         .map(([n]) => Number(n))
         .sort((a, b) => a - b),
+      marks: layerPagesById[layer.id]
+        ? Object.values(pagesMap).reduce((n, b) => n + b.marks.filter(isCurrent).length + liveStrokes(b.strokes).length, 0)
+        : null,
+      photo: lastPhotoOf(layer.id),
+      visibility: layer.visibility,
       owned,
       canFork: !owned && Boolean(accessToken),
       // Someone else's pencil can't be printed, but their printed signs can be looked at as pencil
       signs: owned || !signs ? signs : signs.as === "pencil" ? null : { ...signs, as: handwritten.has(layer.id) ? "pencil" : "printed" },
     };
   };
+  /** A second layer of one's own doesn't get the name of the first */
+  const newLayerTitle = (() => {
+    const first = `My markings, ${openPartName || "this part"}`;
+    let name = first;
+    for (let n = 2; ownedLayers.some((l) => l.id > 0 && l.title === name); n++) name = `${first} (${n})`;
+    return name;
+  })();
   const togglePanel = (id: ViewerPanelId) => {
     setOpenBarMenu(null);
+    setAddingLayer(false);
     setPanel((p) => (p === id ? null : id));
   };
   const railItems: RailItem[] = [
@@ -6770,7 +6868,7 @@ export function ScorePdfPreviewModal({
                         photoPickerRef.current?.click();
                       }}
                     >
-                      Add pencil from a photo
+                      Add rehearsal photos
                     </VMenuRow>
                     <VMenuRow
                       icon={<BrushCleaning className="h-4 w-4" />}
@@ -6990,16 +7088,46 @@ export function ScorePdfPreviewModal({
               onRedo={handleRedo}
               activeEditLayerId={onDesk.layerKey}
               partName={showComparison ? (desk ? (partFiles.find((p) => p.file.id === desk.fileId)?.label ?? null) : openPartName) : null}
-              ownedLayers={(desk ? layersToWriteOn(desk.fileId) : ownedLayers).map((l) => ({
-                id: l.id,
-                title: l.id < 0 && !userId ? "Scratch layer" : layerName(l),
-              }))}
+              ownedLayers={(desk ? layersToWriteOn(desk.fileId) : ownedLayers)
+                // Signed out there is one sheet to write on, not a blank layer and the scratch layer as well
+                .filter((l) => l.id > 0 || userId || l.id === onDesk.layerKey || hasContent(layerPagesById[l.id]))
+                .map((l) => ({
+                  id: l.id,
+                  title: l.id < 0 && !userId ? "Scratch layer" : layerName(l),
+                  photo: lastPhotoOf(l.id) !== null,
+                }))}
               onChangeActiveEditLayer={(key) => {
+                setOpenBarMenu(null);
                 setSelectedMarkIds(new Set());
-                if (!desk || desk.fileId === activeScoreFileId) setActiveEditLayerId(key);
-                else if (key !== "scratch") setPartLayers((prev) => ({ ...prev, [desk.fileId]: key }));
+                if (!desk || desk.fileId === activeScoreFileId) {
+                  setActiveEditLayerId(key);
+                  if (key !== "scratch") setVisibleLayerIds((prev) => new Set(prev).add(key));
+                } else if (key !== "scratch") setPartLayers((prev) => ({ ...prev, [desk.fileId]: key }));
               }}
-              allowScratch={!desk || desk.fileId === activeScoreFileId}
+              allowScratch={
+                (!desk || desk.fileId === activeScoreFileId) &&
+                (Boolean(userId) || onDesk.layerKey === "scratch" || hasContent(scratchPages) || !ownedLayers.some((l) => hasContent(layerPagesById[l.id])))
+              }
+              layerMenuOpen={openBarMenu === "write"}
+              onToggleLayerMenu={() => setOpenBarMenu((m) => (m === "write" ? null : "write"))}
+              onNewLayer={
+                cannotSavePencil || (desk && desk.fileId !== activeScoreFileId)
+                  ? undefined
+                  : () => {
+                      setOpenBarMenu(null);
+                      setPanel("layers");
+                      setAddingLayer(true);
+                    }
+              }
+              onPhoto={
+                desk && desk.fileId !== activeScoreFileId
+                  ? undefined
+                  : () => {
+                      setOpenBarMenu(null);
+                      photoPickerRef.current?.click();
+                    }
+              }
+              signedOut={!accessToken}
               canSavePage={unsavedPages > 0}
               savingPage={savingPage}
               unsavedPages={unsavedPages}
@@ -7067,7 +7195,18 @@ export function ScorePdfPreviewModal({
               {panel === "layers" ? (
                 <LayersPanel
                   layers={matchingLayers.filter(worthListing).map(layerRow)}
-                  others={otherEditionLayers.filter(worthListing).map((l) => ({ ...layerRow(l), part: l.score_files?.part_name || "Other part" }))}
+                  others={otherEditionLayers.filter(worthListing).map((l) => ({ ...layerRow(l), part: l.score_files ? partLabel(l.score_files) : "Other part" }))}
+                  writingOn={annotating && !desk ? activeEditLayerId : null}
+                  adding={addingLayer}
+                  newTitle={newLayerTitle}
+                  cannotAdd={cannotSavePencil}
+                  photoLayer={photoLayer === null ? null : (layers.find((l) => l.id === photoLayer)?.title ?? null)}
+                  onAdding={setAddingLayer}
+                  onCreate={addLayer}
+                  onChange={changeLayer}
+                  onDelete={deleteLayer}
+                  onWrite={writeOn}
+                  onPhoto={() => photoPickerRef.current?.click()}
                   loading={loadingLayers}
                   unmatched={Boolean(pdfFile && matchStatus && !matchStatus.matched)}
                   signedIn={Boolean(accessToken)}
