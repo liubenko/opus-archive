@@ -1,0 +1,2 @@
+# Ignored files that the ChatGPT app and Claude Code copy into the worktrees they make
+.env.local

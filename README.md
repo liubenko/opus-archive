@@ -30,10 +30,9 @@ Opus Archive is an interactive classical music catalog, musician practice studio
    # or
    npm run dev:vinext   # Vite / Vinext dev server (http://localhost:3001)
    ```
-3. Type-check & deploy:
+3. Check & deploy:
    ```bash
-   npx tsc --noEmit
-   npm run build:vinext
+   npm run check        # types, tests and build
    npm run deploy:vinext
    ```
 

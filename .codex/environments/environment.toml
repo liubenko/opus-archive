@@ -1,0 +1,16 @@
+# Runs when the ChatGPT app makes a new Codex worktree. .env.local is copied by .worktreeinclude.
+version = 1
+name = "Opus Archive"
+
+[setup]
+script = "npm ci --no-audit --no-fund"
+
+[[actions]]
+name = "Run"
+icon = "run"
+command = "npm run dev:vinext"
+
+[[actions]]
+name = "Check"
+icon = "test"
+command = "npm run check"

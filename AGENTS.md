@@ -1,6 +1,7 @@
 # AGENTS.md — Opus Archive Engineering & Agent Handbook
 
-> Single source of truth for **Claude Code**, **Antigravity**, and any coding agent working on **Opus Archive**.
+> Single source of truth for **Claude Code**, **Codex**, **Antigravity**, and any coding agent working on **Opus Archive**.
+> Before changing an area of the code, read what [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) says about it.
 > Production URL: `https://opus-archive.mykolaliubenko.workers.dev`
 > GitHub: `https://github.com/liubenko/opus-archive`
 
@@ -12,12 +13,18 @@
 - **Target Project ONLY:** `composers` (`project_id: "iyfzoobqtegrrvexcqkk"`, URL `https://iyfzoobqtegrrvexcqkk.supabase.co`).
 - **NEVER touch** `vere-music-hub` (`qcfbchhqiaiqfvcawwjd`) or `liubenko's Project` (`udbxudokxlffozvpzdyp`). Double-check `project_id` on every single Supabase tool call.
 
+### There Is No Test Database
+Local dev, previews and worktrees all talk to the **production** database. While trying something out:
+- Never save, edit or delete real records (bar maps, bar timings, score layers, recordings, catalog entries). Block or mock write requests in the browser, or stop before Save and say what you could not test.
+- `scripts/sync-*`, `scripts/enrich-*`, `scripts/hygiene-*` and `scripts/seed-*` write to production. Ask first, every time. `scripts/dry-run-*` only reads.
+
 ### Approval Gate for Deploys & Database Migrations
-- **Autonomous (no approval needed):** reading code, editing files, running `npx tsc --noEmit`, `npm run lint`, `npm run dev`, `npm run dev:vinext`, `npm run build:vinext`, and read-only `SELECT` queries against `iyfzoobqtegrrvexcqkk`.
+- **Autonomous (no approval needed):** reading code, editing files, running `npm run check` and its parts, `npm run dev`, `npm run dev:vinext`, `npm run build:vinext`, and read-only `SELECT` queries against `iyfzoobqtegrrvexcqkk`.
 - **Ask the user BEFORE running:**
   1. Any Supabase DDL migration (`apply_migration`) or mutating SQL (`INSERT`/`UPDATE`/`DELETE`) on production.
   2. Any production deployment (`npm run deploy:vinext`).
-  3. Any `git push` to `main` (prefer feature branches — see Section 2).
+  3. Merging a pull request, or any `git push` to `main` (work goes through pull requests, see Section 2).
+- An approval covers that one action, that one time. `.codex/rules/opus.rules` makes Codex stop at the same gates.
 
 ### Mandatory Supabase Postgres `GRANT` Rule
 Every new table created via raw SQL migration **must** include explicit `GRANT` statements alongside RLS policies, or PostgREST returns `permission denied for table ...` before RLS evaluates:
@@ -35,17 +42,24 @@ Also always wrap `auth.uid()` and `auth.jwt()` in `(SELECT ...)` inside RLS poli
 
 ---
 
-## 2. Parallel-Agent Git Workflow (Claude Code + Antigravity)
+## 2. Parallel-Agent Git Workflow (Claude Code + Codex + Antigravity)
 
 When multiple agents work on this repo in parallel:
 1. **Use a dedicated feature branch or `git worktree` per task** (e.g., `polish/player-ui`, `feat/work-page-layout`, `fix/imslp-preview`) so agents never overwrite each other's uncommitted edits.
    ```bash
    git fetch origin
-   git worktree add ../opus-polish -b polish/player-ui origin/main
+   git worktree add ../opus-polish -b polish/player-ui --no-track origin/main
+   cp .env.local ../opus-polish/ && cd ../opus-polish && npm ci
    ```
-2. **Never force-push `main`** and never rewrite shared commits.
-3. **Only deploy to Cloudflare from `main` after merging** (and only after explicit user confirmation), so parallel branches don't race or overwrite each other on the live Worker.
-4. Keep `ROADMAP.md` updated when completing a phase or milestone.
+   Worktrees made by the ChatGPT app get `.env.local` (`.worktreeinclude`) and their packages (`.codex/environments/environment.toml`) by themselves.
+2. **One agent per file.** Before starting, look at the open pull requests and `git worktree list`. Only one task at a time may touch `ScorePdfPreviewModal.tsx`, `ScorePdfBarMap.tsx`, `WorkImslpEditions.tsx`, `AdminPanel.tsx`, `globals.css` or `package-lock.json`: nearly everything meets there. Leave files you did not change alone, including untracked ones.
+3. **Every change goes through a pull request.** `checks.yml` runs the types, the tests and the build on it. Say in the description what changed, how it was checked and what was not. Another agent than the author reviews it; the user decides on the merge.
+4. **Never force-push** and never rewrite shared commits.
+5. **Only deploy to Cloudflare from `main` after merging** (and only after explicit user confirmation), so parallel branches don't race or overwrite each other on the live Worker. One agent deploys at a time, and it looks at the live site afterwards. Database migrations are applied by one agent at a time too.
+6. Keep `ROADMAP.md` updated when completing a phase or milestone, and `docs/ARCHITECTURE.md` when behaviour it describes changes.
+
+### A task for an agent
+Give each agent one small task with: the goal as the user would notice it, the files it may touch, what must not change, and how to check it. Larger work is split in [docs/AGENT_IMPLEMENTATION_PLAN.md](./docs/AGENT_IMPLEMENTATION_PLAN.md).
 
 ---
 
@@ -79,8 +93,12 @@ Rules:
 ## 4. Build, Type-Check & Deploy Commands
 
 ```bash
-# Type-check (always run before committing or asking to deploy)
+# Types, tests and build, the same as on a pull request (always run before asking to merge or deploy)
+npm run check
+
+# One at a time
 npx tsc --noEmit
+npm test             # src/**/*.test.ts, plain logic, no browser or database
 
 # Local dev (Next.js or Vinext/Vite)
 npm run dev          # http://localhost:3000
@@ -98,6 +116,7 @@ npm run deploy:vinext
 - Bindings available in production: `env.AI` (Workers AI) and `env.ASSETS`.
 - From Cloudflare datacenter IPs, YouTube strips `<title>`/`shortDescription` on watch pages; `/api/v1/recordings/inspect-youtube` intentionally combines YouTube `oEmbed` + `attributedDescriptionBodyText` + `chapterRenderer`.
 - Never add `!/_next/static/*` back to `runWorkerFirst` in `cloudflare.config.ts` (`vinext init` writes it by default). Those paths then skip the Worker, and a file that isn't there yet seconds after a deploy gets a 404 browsers keep for a year.
+- ESLint is not set up. Don't add it, or reformat files, as part of another task.
 - `curl` works for live smoke tests (Python's default `urllib` user-agent is blocked by Cloudflare WAF).
 
 ---
@@ -107,3 +126,14 @@ npm run deploy:vinext
 - [PRODUCT.md](./PRODUCT.md) — Product vision, user personas, and feature specs.
 - [ROADMAP.md](./ROADMAP.md) — Completed phases (0.5–21) and upcoming **Phase 22 (UI/UX Polish Pass)**.
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Codebase map, key components, API routes, and Supabase schema overview.
+- [docs/AGENT_IMPLEMENTATION_PLAN.md](./docs/AGENT_IMPLEMENTATION_PLAN.md) — Milestones ready for an agent to pick up.
+
+---
+
+## Code Review Rules
+
+Report what would break for a user or put data at risk. Leave out style and naming.
+- **Data:** any write to production the change doesn't mention; a new table without `GRANT`s and RLS; a service-role key or private data in code that reaches the browser.
+- **Player and scores:** the YouTube frame hidden while playing; note recognition available without the admin beta toggle; saved marks, bar maps or photo layers that can be lost, or stored pages older code can't read.
+- **Interface:** colours or fonts outside the theme, motion without a reduced-motion fallback, or a visible gender label.
+- **Logic without a test:** changed rules in `src/lib/` that a small test could cover.

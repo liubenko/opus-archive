@@ -11,3 +11,6 @@ next-env.d.ts
 
 # catalog dry-run reports
 scripts/data/dry-run/
+
+# copied in by the excerpts engine
+/public/score-engine/

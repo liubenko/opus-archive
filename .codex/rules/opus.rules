@@ -1,0 +1,87 @@
+# Backs up the approval gates in AGENTS.md. Test a change with:
+#   codex execpolicy check --pretty --rules .codex/rules/opus.rules -- npm run deploy:vinext
+
+prefix_rule(
+    pattern = ["npm", ["run", "run-script"], "deploy:vinext"],
+    decision = "prompt",
+    justification = "Puts the site live. Only from main, after the user says so.",
+    match = ["npm run deploy:vinext"],
+    not_match = ["npm run build:vinext"],
+)
+
+prefix_rule(
+    pattern = ["npx", ["vinext-cloudflare", "wrangler", "cf"]],
+    decision = "prompt",
+    justification = "Can change the live Cloudflare Worker.",
+    match = ["npx vinext-cloudflare deploy"],
+)
+
+prefix_rule(
+    pattern = ["npm", ["run", "run-script"], [
+        "sync:openopus",
+        "sync:musicbrainz",
+        "sync:imslp",
+        "sync:relations",
+        "sync:seasons",
+        "enrich:composers",
+        "enrich:works",
+        "hygiene:catalog",
+    ]],
+    decision = "prompt",
+    justification = "Writes to the production database.",
+    match = ["npm run sync:seasons"],
+)
+
+prefix_rule(
+    pattern = ["node", [
+        "scripts/sync-openopus.mjs",
+        "scripts/sync-musicbrainz.mjs",
+        "scripts/sync-imslp.mjs",
+        "scripts/sync-relations.mjs",
+        "scripts/sync-seasons.mjs",
+        "scripts/sync-work-movements.mjs",
+        "scripts/enrich-composers.mjs",
+        "scripts/enrich-works.mjs",
+        "scripts/hygiene-catalog.mjs",
+        "scripts/seed-top-100-venues.mjs",
+    ]],
+    decision = "prompt",
+    justification = "Writes to the production database.",
+    match = ["node scripts/sync-seasons.mjs --no-jitter"],
+    not_match = ["node scripts/dry-run-catalog-expand.mjs"],
+)
+
+prefix_rule(
+    pattern = ["supabase"],
+    decision = "prompt",
+    justification = "Can change the production database. Only project iyfzoobqtegrrvexcqkk.",
+)
+
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "prompt",
+    justification = "Push feature branches only.",
+    match = ["git push -u origin feat/example"],
+)
+
+prefix_rule(
+    pattern = ["git", "push", "origin", ["main", "HEAD:main"]],
+    decision = "forbidden",
+    justification = "Nothing is pushed to main directly. Push a feature branch and open a pull request.",
+    match = ["git push origin main"],
+    not_match = ["git push origin feat/example"],
+)
+
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]],
+    decision = "forbidden",
+    justification = "Other agents may be using the branch. Add a commit instead.",
+    match = ["git push --force origin main"],
+)
+
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "prompt",
+    justification = "Merging needs the user's approval.",
+    match = ["gh pr merge 26 --merge"],
+)

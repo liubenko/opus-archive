@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build:vinext",
     "sync:openopus": "node scripts/sync-openopus.mjs",
     "sync:musicbrainz": "node scripts/sync-musicbrainz.mjs",
     "sync:imslp": "node scripts/sync-imslp.mjs",
@@ -45,7 +47,8 @@
     "cf": "^1.0.0-rc.2",
     "tailwindcss": "4.1.7",
     "typescript": "5.8.3",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "vitest": "^5.1.2"
   },
   "type": "module"
 }
