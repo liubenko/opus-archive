@@ -368,7 +368,7 @@ export function classifyInstrumentGroup(partName: string, scoreKind: ScoreKind):
   return "other";
 }
 
-function buildImslpFileUrl(fileName: string | null, imslpId: string | null, fallbackUrl: string): string {
+export function buildImslpFileUrl(fileName: string | null, imslpId: string | null, fallbackUrl: string): string {
   if (fileName) {
     return `https://imslp.org/wiki/File:${encodeURIComponent(fileName.replace(/ /g, "_"))}`;
   }

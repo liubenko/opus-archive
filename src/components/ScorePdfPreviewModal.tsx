@@ -65,6 +65,7 @@ import { playChanges } from "@/lib/mark-magic";
 import { photoDate } from "@/lib/photo-date";
 import { ScoreViewerVideoTile, TILE_SPAN } from "@/components/ScoreViewerVideoTile";
 import { OpeningStage, StringPage, writeMarksIn, type Opening } from "@/components/ScoreOpening";
+import { ScoreFolderWait } from "@/components/ScoreFolderWait";
 import { NowCapsule, ViewerRail, type RailItem, type ViewerPanelId } from "@/components/ScoreViewerChrome";
 import {
   CAPSULE,
@@ -92,7 +93,9 @@ import {
   toRoman,
   useScorePdfBarMap,
 } from "@/components/ScorePdfBarMap";
-import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
+import { findScore } from "@/lib/find-score";
+import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
+import { sizeText } from "@/lib/score-space";
 import { notationInEdition, rememberPdfFit } from "@/lib/pdf-fit";
 import { partLabel, partNameFromFile, partRank, partTitle } from "@/lib/score-parts";
 import type { ScoreBarMapRow } from "@/lib/score-bar-map";
@@ -2661,13 +2664,14 @@ export function ScorePdfPreviewModal({
   }, [comparing, annotating, pdfDoc, activeScoreFileId]);
   const openPart = async (fileId: number) => {
     const file = scoreFiles.find((f) => f.id === fileId);
-    const pdf = await findCachedPdfInLocalVault({
+    const pdf = await findScore({
       scoreFileId: fileId,
       imslpFileId: file?.imslp_file_id,
       fileName: file?.imslp_filename,
       sha256: file?.file_sha256,
+      workId,
     });
-    if (pdf) switchPdf(pdf);
+    if (pdf) switchPdf(pdf.file);
     else {
       setStatusToast(`${file ? partLabel(file) : "This part"}'s PDF isn't on this device. Choose it from your files.`);
       filePickerRef.current?.click();
@@ -3198,13 +3202,29 @@ export function ScorePdfPreviewModal({
           !switched && (!ownId || !targetPartContext?.imslpFileId || ownId === targetPartContext.imslpFileId.toUpperCase())
             ? targetPartContext
             : null;
-        await savePdfToLocalVault(file, {
+        const kept = await savePdfToLocalVault(file, {
           workId,
+          label: matchedScoreFile
+            ? partLabel(matchedScoreFile)
+            : forTarget && partTitle(forTarget.partName ?? forTarget.title, forTarget.imslpFilename),
           scoreFileId: matchedScoreFile?.id ?? forTarget?.scoreFileId ?? null,
           imslpFileId: matchedScoreFile?.imslp_file_id ?? forTarget?.imslpFileId ?? ownId,
           imslpFilename: matchedScoreFile?.imslp_filename ?? forTarget?.imslpFilename ?? file.name,
           sha256,
         });
+        if (!kept.saved) {
+          setStatusToast(
+            kept.reason === "full"
+              ? `Not saved on this device: ${sizeText(file.size)} doesn't fit in the space for scores. Change it in My Studio, My scores.`
+              : kept.reason === "disk"
+                ? "Not saved on this device: the disk is full."
+                : "Not saved: this browser doesn't let the site keep files, perhaps because the window is private."
+          );
+        } else if (kept.removed.length) {
+          setStatusToast(
+            `Saved. ${kept.removed.length === 1 ? `${kept.removed[0].fileName} made` : `${kept.removed.length} scores you hadn't opened the longest made`} room for it.`
+          );
+        }
         onPdfCached?.();
       } catch {
         if (pdfDocRef.current) {
@@ -7241,6 +7261,7 @@ export function ScorePdfPreviewModal({
                     {pdfError}
                   </p>
                 )}
+                <ScoreFolderWait want={targetPartContext ?? {}} onOpen={switchPdf} />
               </div>
             </div>
           ) : (

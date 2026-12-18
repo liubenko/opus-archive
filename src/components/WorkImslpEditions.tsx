@@ -34,11 +34,18 @@ import {
 } from "@/components/ScorePdfPreviewModal";
 import {
   deleteLocalVaultEntry,
-  findCachedPdfInLocalVault,
   listLocalVaultEntries,
+  matchVaultEntry,
+  openVaultEntry,
   savePdfToLocalVault,
+  tidyVault,
   type LocalVaultSummary,
 } from "@/lib/pdf-local-vault";
+import { findScore } from "@/lib/find-score";
+import { canGetAgain } from "@/lib/score-space";
+import { partLabel } from "@/lib/score-parts";
+import { buildImslpFileUrl } from "@/lib/score-backbone";
+import { normalizePdfName as stripFilenamePrefix } from "@/lib/score-names";
 
 interface ParsedImslpFile {
   blockIndex: number;
@@ -254,15 +261,6 @@ const INSTRUMENT_ORDER = [
   "full_score",
 ];
 
-function stripFilenamePrefix(name: string | null | undefined): string {
-  if (!name) return "";
-  return name
-    .trim()
-    .replace(/^IMSLP\d+-/i, "")
-    .replace(/_/g, " ")
-    .toLowerCase();
-}
-
 function formatFileSize(bytes?: number | null): string | null {
   if (!bytes || bytes <= 0) return null;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -413,7 +411,8 @@ export function WorkImslpEditions({
 
   useEffect(() => {
     let cancelled = false;
-    refreshVault();
+    // Scores nobody opened for as long as the reader allows make way first
+    void tidyVault().then(refreshVault);
 
     Promise.all([
       fetch(`/api/v1/imslp/editions?url=${encodeURIComponent(imslpUrl)}`).then((res) =>
@@ -521,20 +520,9 @@ export function WorkImslpEditions({
       imslpFileId?: string | null;
       fileName?: string | null;
     }): LocalVaultSummary | null => {
-      const normId = q.imslpFileId ? q.imslpFileId.toUpperCase() : null;
-      const stripped = stripFilenamePrefix(q.fileName);
-      return (
-        (q.scoreFileId
-          ? vaultEntries.find((v) => v.scoreFileId === q.scoreFileId)
-          : undefined) ??
-        (normId ? vaultEntries.find((v) => v.imslpFileId === normId) : undefined) ??
-        (stripped
-          ? vaultEntries.find((v) => v.strippedFileName === stripped)
-          : undefined) ??
-        null
-      );
+      return matchVaultEntry(vaultEntries, { ...q, workId }) ?? null;
     },
-    [vaultEntries]
+    [vaultEntries, workId]
   );
 
   // Helper: resolve all correlated shared layers for an entire IMSLP edition block OR a single part
@@ -1000,21 +988,52 @@ export function WorkImslpEditions({
   // ---- Open Cached PDF in 1 Click OR Launch Guided 2-Step Preview Modal ----
   const handleOpenPartOrEdition = useCallback(
     async (ctx: TargetPartPreviewContext) => {
-      const cachedFile = await findCachedPdfInLocalVault({
+      const found = await findScore({
         scoreFileId: ctx.scoreFileId ?? null,
         imslpFileId: ctx.imslpFileId ?? null,
         fileName: ctx.imslpFilename ?? null,
+        workId,
       });
       setTargetPartContext(ctx);
-      if (cachedFile) {
-        setSelectedLocalPdf(cachedFile);
-      } else {
-        setSelectedLocalPdf(null);
-      }
+      setSelectedLocalPdf(found?.file ?? null);
       setPreviewOpen(true);
     },
-    []
+    [workId]
   );
+
+  // Coming from My scores: ?score= is the saved PDF to open
+  const askedScoreRef = useRef(false);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get("score");
+    if (!id || askedScoreRef.current) return;
+    askedScoreRef.current = true;
+    url.searchParams.delete("score");
+    window.history.replaceState(window.history.state, "", url);
+    void (async () => {
+      const entry = (await listLocalVaultEntries()).find((e) => e.id === id);
+      const file = entry ? await openVaultEntry(id) : null;
+      if (!entry || !file) {
+        setActionMsg("That score is no longer saved on this device. Choose it below to open it again.");
+        return;
+      }
+      const name = entry.label ?? entry.fileName.replace(/\.pdf$/i, "").replace(/_/g, " ");
+      setTargetPartContext(
+        canGetAgain(entry)
+          ? {
+              title: name,
+              partName: name,
+              imslpUrl: buildImslpFileUrl(null, entry.imslpFileId, imslpUrl),
+              imslpFileId: entry.imslpFileId,
+              imslpFilename: entry.fileName,
+              scoreFileId: entry.scoreFileId,
+            }
+          : null
+      );
+      setSelectedLocalPdf(file);
+      setPreviewOpen(true);
+    })();
+  }, [imslpUrl]);
 
   // ---- Existing Actions (Votes, Indexing, Local Match, Layer CRUD) ----
   async function toggleVote(key: string) {
@@ -1129,6 +1148,7 @@ export function WorkImslpEditions({
       const matchedSf = data.best_match?.score_file ?? null;
       await savePdfToLocalVault(file, {
         workId,
+        label: matchedSf && partLabel(matchedSf),
         scoreFileId: matchedSf?.id ?? null,
         imslpFileId:
           matchedSf?.imslp_file_id ?? (imslpMatch ? imslpMatch[0].toUpperCase() : null),
