@@ -203,13 +203,13 @@ const LAYER_TYPE_META: Record<
     dotColor: "#047857",
   },
   freehand: {
-    label: "Freehand Ink",
+    label: "Handwritten",
     badgeClass:
       "bg-stone-100 dark:bg-stone-800/80 border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300",
     dotColor: "#57534e",
   },
   mixed: {
-    label: "Full Edition",
+    label: "All markings",
     badgeClass:
       "bg-amber-50 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-900/70 text-[#8a6526] dark:text-[#e3c27d]",
     dotColor: "#9a7432",
@@ -352,11 +352,13 @@ export function WorkImslpEditions({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newScoreFileId, setNewScoreFileId] = useState<string>("");
   const [newTitle, setNewTitle] = useState("");
-  const [newLayerType, setNewLayerType] = useState("bowings");
-  const [newVisibility, setNewVisibility] = useState("public");
-  const [newTradition, setNewTradition] = useState("");
-  const [newDescription, setNewDescription] = useState("");
+  const [newLayerType, setNewLayerType] = useState("mixed");
+  const [newVisibility, setNewVisibility] = useState("private");
   const [creatingLayer, setCreatingLayer] = useState(false);
+  /** The layer the viewer opens to write on */
+  const [startLayerId, setStartLayerId] = useState<number | null>(null);
+  /** One's own layer waiting for a yes before it is deleted */
+  const [deletingLayer, setDeletingLayer] = useState<{ id: number; busy: boolean } | null>(null);
 
   const refreshVault = useCallback(async () => {
     const list = await listLocalVaultEntries();
@@ -619,6 +621,7 @@ export function WorkImslpEditions({
       {
         scoreFileId: number;
         partName: string;
+        pageCount: number | null;
         publisher: string | null;
         plateNumber: string | null;
         imslpFileId: string | null;
@@ -632,6 +635,8 @@ export function WorkImslpEditions({
     >();
 
     for (const layer of layers) {
+      // A sheet with nothing on it is of use only to whoever made it
+      if (layer.mark_count === 0 && !(userId && layer.owner_user_id === userId)) continue;
       const sf = layer.score_files;
       const sfId = layer.score_file_id;
       let existing = groups.get(sfId);
@@ -651,10 +656,10 @@ export function WorkImslpEditions({
 
         existing = {
           scoreFileId: sfId,
-          partName:
-            sf?.part_name ||
-            matchedParsed?.file.partName ||
-            "Orchestral Part / Score",
+          partName: sf
+            ? partLabel({ ...sf, part_name: sf.part_name || matchedParsed?.file.partName })
+            : matchedParsed?.file.partName || "Orchestral part or score",
+          pageCount: sf?.page_count ?? null,
           publisher:
             sf?.publisher || matchedParsed?.edition.publisher || null,
           plateNumber:
@@ -698,10 +703,12 @@ export function WorkImslpEditions({
       if (target) target.bundles.push(b);
     }
 
+    // Parts that only have an empty layer come last
+    const written = (g: { layers: ScoreLayerWithFile[] }) => g.layers.filter((l) => l.mark_count > 0).length;
     return Array.from(groups.values()).sort(
-      (a, b) => b.layers.length - a.layers.length
+      (a, b) => written(b) - written(a) || b.layers.length - a.layers.length
     );
-  }, [layers, bundles, parsedFileLookup, partThumbCache, imslpUrl, findVaultMatch]);
+  }, [layers, bundles, parsedFileLookup, partThumbCache, imslpUrl, findVaultMatch, userId]);
 
   // Lazily warm thumbnails for spotlight score_files that didn't match a primary block thumb
   useEffect(() => {
@@ -987,7 +994,8 @@ export function WorkImslpEditions({
 
   // ---- Open Cached PDF in 1 Click OR Launch Guided 2-Step Preview Modal ----
   const handleOpenPartOrEdition = useCallback(
-    async (ctx: TargetPartPreviewContext) => {
+    async (ctx: TargetPartPreviewContext, layerId: number | null = null) => {
+      setStartLayerId(layerId);
       const found = await findScore({
         scoreFileId: ctx.scoreFileId ?? null,
         imslpFileId: ctx.imslpFileId ?? null,
@@ -1223,14 +1231,15 @@ export function WorkImslpEditions({
     }
   }
 
+  const newLayerPart = scoreFiles.find((f) => f.id === Number(newScoreFileId));
   async function handleCreateLayer(e: React.FormEvent) {
     e.preventDefault();
     if (!accessToken) {
       window.location.href = "/studio";
       return;
     }
-    const sfId = Number(newScoreFileId);
-    if (!sfId || !newTitle.trim()) return;
+    const file = scoreFiles.find((f) => f.id === Number(newScoreFileId));
+    if (!file) return;
     setCreatingLayer(true);
     setActionMsg(null);
     try {
@@ -1241,27 +1250,53 @@ export function WorkImslpEditions({
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
-          score_file_id: sfId,
-          title: newTitle.trim(),
+          score_file_id: file.id,
+          title: newTitle.trim() || `My markings, ${partLabel(file)}`,
           layer_type: newLayerType,
           visibility: newVisibility,
-          tradition_tag: newTradition.trim() || undefined,
-          description: newDescription.trim() || undefined,
         }),
       });
       const data = (await res.json()) as { layer?: ScoreLayer; error?: string };
-      if (!res.ok) {
-        setActionMsg(data.error || "Could not create layer.");
-      } else {
-        setNewTitle("");
-        setNewTradition("");
-        setNewDescription("");
-        setShowCreateForm(false);
-        setActionMsg("Overlay layer created and linked to its IMSLP score file.");
-        await refreshBackboneData(accessToken);
+      if (!res.ok || !data.layer) {
+        setActionMsg(data.error || "Could not create the layer.");
+        return;
       }
+      setNewTitle("");
+      setShowCreateForm(false);
+      await refreshBackboneData(accessToken);
+      const part = partLabel(file);
+      await handleOpenPartOrEdition(
+        {
+          title: part,
+          partName: part,
+          publisher: file.publisher,
+          imslpUrl: file.imslp_page_url ?? imslpUrl,
+          imslpFileId: file.imslp_file_id,
+          imslpFilename: file.imslp_filename,
+          scoreFileId: file.id,
+        },
+        data.layer.id
+      );
+    } catch {
+      setActionMsg("Could not create the layer. Check your connection and try again.");
     } finally {
       setCreatingLayer(false);
+    }
+  }
+
+  async function handleDeleteLayer(layer: ScoreLayerWithFile) {
+    setDeletingLayer({ id: layer.id, busy: true });
+    try {
+      const res = await fetch(`/api/v1/scores/layers/${layer.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) throw new Error();
+      await refreshBackboneData(accessToken);
+    } catch {
+      setActionMsg(`Could not delete “${layer.title}”. Try again.`);
+    } finally {
+      setDeletingLayer(null);
     }
   }
 
@@ -1348,11 +1383,13 @@ export function WorkImslpEditions({
           {layer.visibility !== "public" && (
             <span className="inline-flex items-center gap-0.5 text-[10px] text-stone-400">
               <Lock className="w-2.5 h-2.5" />
-              {layer.visibility}
+              {{ private: "Only you", unlisted: "With link", ensemble: "Ensemble" }[layer.visibility] ?? layer.visibility}
             </span>
           )}
           <span className="text-[11px] text-stone-400">
-            by {layer.author_name} · {layer.mark_count} marks · v{layer.version}
+            {isOwner ? "Yours" : `By ${layer.author_name}`} ·{" "}
+            {layer.mark_count === 0 ? "nothing on it yet" : `${layer.mark_count} mark${layer.mark_count === 1 ? "" : "s"}`}
+            {layer.version > 1 && ` · version ${layer.version}`}
           </span>
         </div>
 
@@ -1392,7 +1429,43 @@ export function WorkImslpEditions({
               {copiedId === `share-${layer.id}` ? "Copied" : "Share"}
             </button>
           )}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setDeletingLayer({ id: layer.id, busy: false })}
+              aria-label={`Delete ${layer.title}`}
+              title="Delete this layer"
+              className="inline-flex items-center px-2 py-1.5 rounded-md border border-stone-200 dark:border-stone-800 text-stone-500 dark:text-stone-400 hover:text-rose-600 dark:hover:text-rose-300 hover:border-rose-300 dark:hover:border-rose-800 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
         </div>
+        {deletingLayer?.id === layer.id && (
+          <div role="alert" className="flex w-full flex-wrap items-center gap-2 pt-1 text-stone-700 dark:text-stone-200">
+            <span>
+              Delete “{layer.title}”
+              {layer.mark_count > 0 ? ` and its ${layer.mark_count} mark${layer.mark_count === 1 ? "" : "s"}` : ""}? This can&apos;t be undone.
+            </span>
+            <button
+              type="button"
+              disabled={deletingLayer.busy}
+              onClick={() => void handleDeleteLayer(layer)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-700 text-white font-semibold hover:bg-rose-600 cursor-pointer disabled:opacity-50"
+            >
+              {deletingLayer.busy && <Loader2 className="w-3 h-3 animate-spin" />}
+              Delete layer
+            </button>
+            <button
+              type="button"
+              disabled={deletingLayer.busy}
+              onClick={() => setDeletingLayer(null)}
+              className="px-2.5 py-1 rounded-md font-medium hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              Keep it
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -1405,7 +1478,7 @@ export function WorkImslpEditions({
           <div className="flex items-start justify-between gap-3">
           <h2 className="font-serif text-xl font-bold text-stone-900 dark:text-[#f3efe6] flex items-center gap-2 flex-wrap">
             <BookMarked className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a] shrink-0" />
-            <span>Scores, Parts &amp; Shared Overlays</span>
+            <span>Scores, parts and layers</span>
             {workVaultCount > 0 && (
               <span className="inline-flex items-center gap-1 text-[10.5px] font-sans font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300">
                 <HardDrive className="w-3 h-3" />
@@ -1424,7 +1497,7 @@ export function WorkImslpEditions({
             </a>
           </div>
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
-            Hover any edition to preview page 1, filter by instrument, or open your local PDF with synced bowings &amp; fingerings.
+            Open a part to read it, write bowings and fingerings on it, or add photos of your marked copy.
           </p>
         </div>
 
@@ -1445,7 +1518,7 @@ export function WorkImslpEditions({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
-            Open Local PDF
+            Open a PDF
           </button>
           <button
             type="button"
@@ -1473,7 +1546,7 @@ export function WorkImslpEditions({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 text-xs font-medium text-stone-700 dark:text-stone-200 hover:border-[#9a7432] dark:hover:border-[#d4af6a] transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 text-[#9a7432] dark:text-[#d4af6a]" />
-            New Layer
+            New layer
           </button>
           {isAdmin && (
             <button
@@ -1526,7 +1599,7 @@ export function WorkImslpEditions({
               <div className="text-emerald-700 dark:text-emerald-300">
                 Matched{" "}
                 <strong>
-                  {localMatch.matchedFile.part_name || localMatch.matchedFile.imslp_filename}
+                  {partLabel(localMatch.matchedFile)}
                 </strong>{" "}
                 ({localMatch.tier}, {Math.round((localMatch.confidence ?? 1) * 100)}%) ·{" "}
                 {localMatch.layerCount} overlay layer{localMatch.layerCount === 1 ? "" : "s"} available.
@@ -1565,116 +1638,88 @@ export function WorkImslpEditions({
           onSubmit={handleCreateLayer}
           className="px-6 py-4 bg-stone-50/90 dark:bg-[#141210] border-b border-stone-200/80 dark:border-stone-800/80 space-y-3"
         >
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-stone-800 dark:text-stone-200 uppercase tracking-wider">
-              Create Composable Overlay Layer
-            </h3>
+          <div>
+            <h3 className="text-sm font-semibold text-stone-900 dark:text-[#f3efe6]">New layer</h3>
+            <p className="mt-1 max-w-[68ch] text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+              A layer is a clear sheet over one part. Your marks are on the sheet, so the printed page never changes. Write on it yourself, or add photos of
+              your marked paper part once it is open.
+            </p>
+          </div>
+
+          {scoreFiles.length === 0 ? (
+            <p className="text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+              No part of this work is listed yet. Open one below with Preview and press Annotate: your first marks start its layer.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-stone-600 dark:text-stone-400">Part</span>
+                <select value={newScoreFileId} onChange={(e) => setNewScoreFileId(e.target.value)} required className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100">
+                  {scoreFiles.map((sf) => (
+                    <option key={sf.id} value={sf.id}>
+                      {[partLabel(sf), sf.publisher, sf.imslp_file_id].filter(Boolean).join(", ")}
+                    </option>
+                  ))}
+                </select>
+                <span className="block leading-relaxed text-stone-500 dark:text-stone-400">
+                  Not here? Open it below with Preview and press Annotate. Your first marks start its layer.
+                </span>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-stone-600 dark:text-stone-400">Name</span>
+                <input
+                  type="text"
+                  value={newTitle}
+                  maxLength={140}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder={newLayerPart ? `My markings, ${partLabel(newLayerPart)}` : "My markings"}
+                  className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-stone-600 dark:text-stone-400">What goes on it</span>
+                <select value={newLayerType} onChange={(e) => setNewLayerType(e.target.value)} className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100">
+                  <option value="mixed">All markings</option>
+                  <option value="bowings">Bowings</option>
+                  <option value="fingerings">Fingerings</option>
+                  <option value="dynamics">Dynamics</option>
+                  <option value="cuts">Cuts and form</option>
+                  <option value="analysis">Analysis</option>
+                  <option value="freehand">Handwriting</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-stone-600 dark:text-stone-400">Who sees it</span>
+                <select value={newVisibility} onChange={(e) => setNewVisibility(e.target.value)} className="w-full px-2.5 py-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100">
+                  <option value="private">Only me</option>
+                  <option value="unlisted">People with its link</option>
+                  <option value="public">Everyone</option>
+                </select>
+              </label>
+            </div>
+          )}
+          <div className="flex items-center gap-2 text-xs">
+            {scoreFiles.length > 0 && (
+              <button
+                type="submit"
+                disabled={creatingLayer}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {creatingLayer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Create and open
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowCreateForm(false)}
-              className="text-xs text-stone-400 hover:text-stone-600 cursor-pointer"
+              className="px-3 py-2 rounded-lg font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-stone-800 cursor-pointer"
             >
               Cancel
             </button>
           </div>
-
-          {scoreFiles.length === 0 ? (
-            <div className="text-xs text-stone-600 dark:text-stone-400 flex flex-wrap items-center gap-2">
-              <span>No IMSLP PDFs indexed for this work yet.</span>
-              <button
-                type="button"
-                onClick={handleIndexImslpParts}
-                disabled={indexingParts}
-                className="px-2.5 py-1 rounded bg-[#9a7432] text-white font-medium cursor-pointer"
-              >
-                Index IMSLP Parts First
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] text-stone-500">Target IMSLP Score / Part</span>
-                <select
-                  value={newScoreFileId}
-                  onChange={(e) => setNewScoreFileId(e.target.value)}
-                  required
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                >
-                  {scoreFiles.map((sf) => (
-                    <option key={sf.id} value={sf.id}>
-                      {sf.part_name || sf.imslp_filename || `File #${sf.id}`}
-                      {sf.publisher ? ` — ${sf.publisher}` : ""}
-                      {sf.imslp_file_id ? ` (${sf.imslp_file_id})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-stone-500">Layer Type</span>
-                <select
-                  value={newLayerType}
-                  onChange={(e) => setNewLayerType(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                >
-                  <option value="bowings">Bowings</option>
-                  <option value="fingerings">Fingerings</option>
-                  <option value="dynamics">Dynamics</option>
-                  <option value="cuts">Cuts &amp; Form</option>
-                  <option value="analysis">Analysis</option>
-                  <option value="freehand">Freehand Ink</option>
-                  <option value="mixed">Full Edition (Mixed)</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-stone-500">Visibility</span>
-                <select
-                  value={newVisibility}
-                  onChange={(e) => setNewVisibility(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                >
-                  <option value="public">Public (Community)</option>
-                  <option value="unlisted">Unlisted (Share Link)</option>
-                  <option value="private">Private (Only Me)</option>
-                </select>
-              </label>
-
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] text-stone-500">Layer Title</span>
-                <input
-                  type="text"
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Principal Cello Bowings — Mvts. I–IV"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-stone-500">Tradition / Style (optional)</span>
-                <input
-                  type="text"
-                  value={newTradition}
-                  onChange={(e) => setNewTradition(e.target.value)}
-                  placeholder="e.g. Audition Standard"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191714] text-stone-900 dark:text-stone-100"
-                />
-              </label>
-
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  disabled={creatingLayer}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#9a7432] dark:bg-[#d4af6a] text-white dark:text-[#11100e] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  {creatingLayer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Create Layer
-                </button>
-              </div>
-            </div>
-          )}
         </form>
       )}
 
@@ -1690,18 +1735,11 @@ export function WorkImslpEditions({
              =================================================================== */}
           {spotlightGroups.length > 0 && (
             <div className="p-6 bg-gradient-to-b from-amber-50/45 via-amber-50/15 to-transparent dark:from-amber-950/20 dark:via-amber-950/5 dark:to-transparent space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-[#9a7432] dark:text-[#d4af6a]" />
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#8a6526] dark:text-[#e3c27d]">
-                    Ready with Shared Overlays ({layers.length} layer
-                    {layers.length === 1 ? "" : "s"} across {spotlightGroups.length} score
-                    {spotlightGroups.length === 1 ? "" : "s"})
-                  </h3>
-                </div>
-                <span className="text-[11px] text-stone-500 dark:text-stone-400">
-                  Overlays are tied directly to their exact IMSLP edition &amp; part
-                </span>
+              <div>
+                <h3 className="text-base font-semibold text-stone-900 dark:text-[#f3efe6]">Parts with layers</h3>
+                <p className="mt-0.5 text-xs leading-relaxed text-stone-600 dark:text-stone-400">
+                  Someone has written on these. Each layer fits only the edition it was written on.
+                </p>
               </div>
 
               <div className="space-y-3">
@@ -1712,7 +1750,7 @@ export function WorkImslpEditions({
                   >
                     {/* Correlated Score Header */}
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                      <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
                         {/* First-Page Sheet Music Thumbnail */}
                         <div
                           onMouseEnter={(e) =>
@@ -1743,7 +1781,7 @@ export function WorkImslpEditions({
 
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
+                            <span className="min-w-0 break-words font-serif text-base font-bold text-stone-900 dark:text-[#f3efe6]">
                               {group.partName}
                             </span>
                             <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-950/70 border border-amber-300/60 dark:border-amber-800/70 text-[#8a6526] dark:text-[#e3c27d]">
@@ -1757,6 +1795,7 @@ export function WorkImslpEditions({
                               </span>
                             )}
                           </div>
+                          <p className="text-xs text-stone-600 dark:text-stone-300">{workTitle}</p>
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-stone-500 dark:text-stone-400">
                             {group.publisher && <span>{group.publisher}</span>}
                             {group.plateNumber && (
@@ -1767,6 +1806,7 @@ export function WorkImslpEditions({
                                 {group.imslpFileId}
                               </span>
                             )}
+                            {group.pageCount && <span>{group.pageCount} pages</span>}
                           </div>
 
                           {/* Curated Bundles attached to this score */}
@@ -1890,7 +1930,7 @@ export function WorkImslpEditions({
 
               {/* Instrument Filter Pills */}
               {instrumentFacets.length > 1 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1 text-[11px] text-stone-400 mr-1 shrink-0">
                     <SlidersHorizontal className="w-3 h-3" />
                     Part:
@@ -2396,12 +2436,16 @@ export function WorkImslpEditions({
 
       <ScorePdfPreviewModal
         isOpen={previewOpen}
-        onClose={() => setPreviewOpen(false)}
+        onClose={() => {
+          setPreviewOpen(false);
+          setStartLayerId(null);
+        }}
         workId={workId}
         workTitle={workTitle}
         workKeySignature={workKeySignature}
         initialFile={selectedLocalPdf}
         targetPartContext={targetPartContext}
+        startLayerId={startLayerId}
         layers={layers}
         layersLoading={loading || refreshing > 0}
         scoreFiles={scoreFiles}

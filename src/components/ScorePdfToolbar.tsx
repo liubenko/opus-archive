@@ -9,6 +9,7 @@ import {
   ArrowRight,
   ArrowUp,
   BrushCleaning,
+  Camera,
   ChevronDown,
   Copy,
   Eraser,
@@ -18,8 +19,10 @@ import {
   Layers as LayersIcon,
   Loader2,
   MousePointer2,
+  PenLine,
   PenTool,
   Pipette,
+  Plus,
   Redo2,
   Rows3,
   SlidersHorizontal,
@@ -37,6 +40,9 @@ import {
   VFOCUS,
   VIcon,
   VKey,
+  VMenu,
+  VMenuRow,
+  VRule,
   VSegmented,
   VSep,
   VSlider,
@@ -98,6 +104,8 @@ const INK_PALETTE = [
 interface OwnedLayerOption {
   id: number;
   title: string;
+  /** Its marks came from photos */
+  photo?: boolean;
 }
 
 interface ScorePdfToolbarProps {
@@ -152,6 +160,13 @@ interface ScorePdfToolbarProps {
   /** The scratch layer belongs to the open page */
   allowScratch: boolean;
   onChangeActiveEditLayer: (val: number | "scratch") => void;
+  /** The menu with the layers to write on */
+  layerMenuOpen: boolean;
+  onToggleLayerMenu: () => void;
+  /** Left out where the open part isn't the one being written on */
+  onNewLayer?: () => void;
+  onPhoto?: () => void;
+  signedOut: boolean;
   canSavePage: boolean;
   savingPage: boolean;
   /** Unsaved pages on the layer; more than one are saved together */
@@ -454,6 +469,11 @@ export function ScorePdfToolbar({
   partName,
   allowScratch,
   onChangeActiveEditLayer,
+  layerMenuOpen,
+  onToggleLayerMenu,
+  onNewLayer,
+  onPhoto,
+  signedOut,
   canSavePage,
   savingPage,
   unsavedPages,
@@ -1511,27 +1531,78 @@ export function ScorePdfToolbar({
       {capsuleSlot &&
         createPortal(
           <div className={`opus-viewer-fade flex h-11 items-center gap-0.5 pl-1.5 pr-1 max-sm:gap-0 max-sm:pl-1 ${CAPSULE}`}>
-            <label
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={layerMenuOpen}
+              aria-label={`Writing on ${layerName}. Choose another layer`}
               title={`Writing on ${layerName}${partName ? ` in ${partName}` : ""}`}
-              className="relative flex h-9 min-w-0 items-center gap-2 rounded-full px-2.5 hover:bg-white/[0.07] focus-within:ring-2 focus-within:ring-[#d4af6a]/80 max-sm:w-9 max-sm:justify-center max-sm:px-0"
+              onClick={onToggleLayerMenu}
+              className={`flex h-9 min-w-0 items-center gap-2 rounded-full px-2.5 transition-colors duration-150 cursor-pointer max-sm:gap-1.5 max-sm:px-2 ${VFOCUS} ${
+                layerMenuOpen ? "bg-white/[0.12]" : "hover:bg-white/[0.07]"
+              }`}
             >
-              <LayersIcon className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
-              <span className="max-w-28 truncate text-[13px] font-medium text-stone-100 max-sm:hidden lg:max-w-44">{partName ?? layerName}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 max-sm:hidden" aria-hidden />
-              <select
-                aria-label="Layer you are writing on"
-                value={activeEditLayerId}
-                onChange={(e) => onChangeActiveEditLayer(e.target.value === "scratch" ? "scratch" : Number(e.target.value))}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-              >
-                {allowScratch && <option value="scratch">Scratch layer (not saved)</option>}
-                {ownedLayers.map((ol) => (
-                  <option key={ol.id} value={ol.id}>
-                    {ol.title}
-                  </option>
+              <PenLine className="h-4 w-4 shrink-0 text-[#d4af6a]" aria-hidden />
+              <span className={`max-w-28 truncate text-[13px] font-medium text-stone-100 lg:max-w-44 max-sm:max-w-16 ${dirty || savingPage ? "max-sm:hidden" : ""}`}>
+                {partName ?? layerName}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden />
+            </button>
+            {layerMenuOpen && (
+              <VMenu label="Layer you are writing on" className="left-0 w-72 max-sm:fixed max-sm:inset-x-2 max-sm:top-[60px] max-sm:mt-0 max-sm:w-auto">
+                <p className="px-3 pb-1 pt-1.5 text-xs text-stone-400">Your marks go on</p>
+                {ownedLayers.map((l) => (
+                  <VMenuRow
+                    key={l.id}
+                    checked={l.id === activeEditLayerId}
+                    icon={l.photo ? <Camera className="h-4 w-4" aria-hidden /> : <LayersIcon className="h-4 w-4" aria-hidden />}
+                    onClick={() => onChangeActiveEditLayer(l.id)}
+                  >
+                    {l.title}
+                  </VMenuRow>
                 ))}
-              </select>
-            </label>
+                {allowScratch && (
+                  <VMenuRow
+                    checked={activeEditLayerId === "scratch"}
+                    icon={<LayersIcon className="h-4 w-4" aria-hidden />}
+                    hint="not saved"
+                    onClick={() => onChangeActiveEditLayer("scratch")}
+                  >
+                    Scratch layer
+                  </VMenuRow>
+                )}
+                <VRule />
+                {onNewLayer && (
+                  <VMenuRow icon={<Plus className="h-4 w-4" aria-hidden />} onClick={onNewLayer}>
+                    New layer
+                  </VMenuRow>
+                )}
+                {onPhoto && (
+                  <VMenuRow icon={<Camera className="h-4 w-4" aria-hidden />} onClick={onPhoto}>
+                    Add rehearsal photos
+                  </VMenuRow>
+                )}
+                {!layersOpen && (
+                  <VMenuRow
+                    icon={<LayersIcon className="h-4 w-4" aria-hidden />}
+                    onClick={() => {
+                      onToggleLayerMenu();
+                      onToggleLayers();
+                    }}
+                  >
+                    See all layers
+                  </VMenuRow>
+                )}
+                {signedOut && (
+                  <p className="px-3 pb-1.5 pt-1 text-xs leading-relaxed text-amber-200">
+                    Without signing in, your marks are gone when you close the score.{" "}
+                    <a href="/studio" target="_blank" rel="noreferrer" className={`rounded font-medium underline underline-offset-2 hover:text-amber-100 ${VFOCUS}`}>
+                      Sign in
+                    </a>
+                  </p>
+                )}
+              </VMenu>
+            )}
             <span className="max-sm:hidden">
               <VSep />
             </span>

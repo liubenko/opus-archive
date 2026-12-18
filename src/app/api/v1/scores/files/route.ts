@@ -11,6 +11,7 @@ import {
   fetchAndParseImslpCatalog,
   normalizePageFingerprints,
 } from "@/lib/score-backbone";
+import { partLabel } from "@/lib/score-parts";
 import type { Json } from "@/types/database";
 
 export const dynamic = "force-dynamic";
@@ -221,9 +222,10 @@ export async function POST(request: Request) {
       ? body.score_kind
       : "part";
 
+  // A client may only have the file's name: "IMSLP717675_Symphony_No_5_Cellos" is listed as "Cello"
   const partName =
     typeof body.part_name === "string" && body.part_name.trim()
-      ? body.part_name.trim().slice(0, 120)
+      ? partLabel({ part_name: body.part_name }).slice(0, 120)
       : "Complete Score";
   const instrumentGroup =
     typeof body.instrument_group === "string" && body.instrument_group.trim()
