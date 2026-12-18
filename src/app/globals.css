@@ -57,6 +57,14 @@ body {
 .opus-tool {
   isolation: isolate;
 }
+.opus-wheel-face {
+  filter: drop-shadow(0 2px 3px rgb(18 17 15 / 28%));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opus-wheel-finger {
+    transition: transform 85ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+}
 .opus-radial-pop {
   transform: translate(-50%, -50%);
 }

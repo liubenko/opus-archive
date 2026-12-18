@@ -3765,13 +3765,9 @@ export function InteractiveScoreStage({
                 profile={gestureProfile}
                 direction={gesturePreview.direction}
                 active={gesturePreview.active}
-                dx={gestureDrag.curClientX - gestureDrag.startClientX}
-                dy={gestureDrag.curClientY - gestureDrag.startClientY}
-                symbol={gesturePreview.symbol}
                 label={gesturePreview.label}
                 accentColor={gesturePreview.color}
                 fingerIndex={gesturePreview.fingerIndex}
-                maxFingers={gesturePreview.maxFingers}
               />
             )}
 

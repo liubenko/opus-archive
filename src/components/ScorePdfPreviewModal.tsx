@@ -6495,20 +6495,11 @@ export function ScorePdfPreviewModal({
         profile={gestureProfile}
         direction={gp.direction}
         active={gp.active}
-        dx={dx}
-        dy={dy}
-        symbol={gp.symbol}
         label={gp.label}
         accentColor={inkFor(gp.markType)}
-        directionColors={
-          gestureProfile === "strings"
-            ? { down: inkFor("down_bow"), up: inkFor("up_bow"), right: inkFor("fingering"), left: inkFor("thumb") }
-            : { down: inkFor("text"), up: inkFor("text"), right: inkFor("fingering"), left: inkFor("fingering") }
-        }
         fingerStepPx={gestureProfile === "strings" ? 22 : 20}
         fontFamily={markFont}
         fingerIndex={gp.fingerIndex}
-        maxFingers={gp.maxFingers}
         notePitch={p ? (p.aiVerified ? `✦ ${p.pitchName}` : p.pitchName) : undefined}
       />
     );

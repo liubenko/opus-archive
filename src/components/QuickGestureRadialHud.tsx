@@ -11,18 +11,10 @@ export interface QuickGestureRadialHudProps {
   profile: "strings" | "piano";
   direction: RadialDirection;
   active: boolean;
-  /** Live drag vector in screen pixels from gesture start */
-  dx: number;
-  dy: number;
-  /** The mark as text, for callers that draw it themselves */
-  symbol: string;
   label: string;
   /** Ink colour of the mark that will be placed */
   accentColor: string;
-  /** Ink colour per direction, so each target previews the mark as it will look on paper */
-  directionColors?: Partial<Record<Exclude<RadialDirection, "idle">, string>>;
   fingerIndex?: number;
-  maxFingers?: number;
   /** Drag distance (px) between finger numbers; must match the gesture resolver */
   fingerStepPx?: number;
   /** Font used for fingering numbers on the score */
@@ -35,236 +27,107 @@ export interface QuickGestureRadialHudProps {
 
 /** Drag distance (px) before any gesture counts; must match the gesture resolver. */
 const DEAD_ZONE = 14;
-const SIZE = 236;
-const C = SIZE / 2;
-const CHIP_DIST = 34;
-const CHIP_R = 13;
-const STOP_R = 10.5;
-const FACE_R = CHIP_DIST + CHIP_R + 7;
 const PAPER = "#f3efe6";
 const GOLD = "#d4af6a";
+const CANVAS = "#161411";
 const DEFAULT_FONT = '"Times New Roman", Times, Georgia, serif';
 
-type Dir = Exclude<RadialDirection, "idle">;
-const DIR_VEC: Record<Dir, [number, number]> = {
-  up: [0, -1],
-  right: [1, 0],
-  down: [0, 1],
-  left: [-1, 0],
-};
+// One rounded sector, facing up. The central cutout leaves the printed note visible.
+const SECTOR = "M-23-32 Q-27-37-21-40 A45 45 0 0 1 21-40 Q27-37 23-32 L11-16 Q9-13 5-14 A15 15 0 0 0-5-14 Q-9-13-11-16Z";
+const TARGETS = [
+  { dir: "up", angle: 0, x: 0, y: -30 },
+  { dir: "down", angle: 180, x: 0, y: 30 },
+  { dir: "left", angle: -90, x: -30, y: 0 },
+] as const;
 
-const DIR_ANGLE: Record<Dir, number> = { up: -90, right: 0, down: 90, left: 180 };
-
-/** A wedge opening from the centre */
-function beam(deg: number, r: number) {
-  const half = 30;
-  const at = (a: number) => `${C + r * Math.cos((a * Math.PI) / 180)} ${C + r * Math.sin((a * Math.PI) / 180)}`;
-  return `M ${C} ${C} L ${at(deg - half)} A ${r} ${r} 0 0 1 ${at(deg + half)} Z`;
-}
-
-/**
- * Quick Gesture wheel: shows where each drag direction leads, drawn as the marks themselves
- * (in the colour they will have), with finger numbers placed at the exact drag distance that
- * selects them. The centre stays open so the notehead remains visible.
- */
 export function QuickGestureRadialHud({
-  leftPct,
-  topPct,
-  profile,
-  direction,
-  active,
-  dx,
-  dy,
-  label,
-  accentColor,
-  directionColors,
-  fingerIndex,
-  fingerStepPx,
-  fontFamily = DEFAULT_FONT,
-  notePitch,
-  labelAbove = false,
+  leftPct, topPct, profile, direction, active, label, accentColor,
+  fingerIndex, fingerStepPx, fontFamily = DEFAULT_FONT, notePitch, labelAbove,
 }: QuickGestureRadialHudProps) {
-  const step = fingerStepPx ?? (profile === "strings" ? 22 : 20);
-  const fingerCount = profile === "strings" ? 4 : 5;
-  // Directions whose drag distance picks a finger number (shown as a ruler instead of one chip)
-  const rulerDirs: Dir[] = profile === "strings" ? ["right"] : ["right", "left"];
-  const chipDirs: Dir[] = (["up", "right", "down", "left"] as Dir[]).filter((d) => !rulerDirs.includes(d));
-  const rulerLen = DEAD_ZONE + step * fingerCount + 4;
-
-  /** The ruler up to the chosen number */
-  const reach = DEAD_ZONE + step * ((fingerIndex ?? 1) - 0.5) + 15;
-
-  const dist = Math.hypot(dx, dy);
-  const tether = Math.min(rulerLen, dist);
-  const ang = Math.atan2(dy, dx);
-  const tipX = C + Math.cos(ang) * tether;
-  const tipY = C + Math.sin(ang) * tether;
-
-  const inkFor = (d: Dir) => directionColors?.[d] ?? accentColor;
-
-  function glyph(d: Dir, color: string) {
-    if (profile === "strings") {
-      if (d === "down") {
-        return (
-          <g>
-            <path d="M -5.5 4.5 L -5.5 -4.5 L 5.5 -4.5 L 5.5 4.5" fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="square" />
-            <rect x={-5.5} y={-4.5} width={11} height={3} fill={color} />
-          </g>
-        );
-      }
-      if (d === "up") {
-        return (
-          <path d="M -5 -5 L 0 5.5 L 5 -5" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" />
-        );
-      }
-      return (
-        <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={15} fontWeight={700} fontFamily={fontFamily}>
-          ϙ
-        </text>
-      );
-    }
-    if (d === "down") {
-      return (
-        <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={10.5} fontWeight={700} fontStyle="italic" fontFamily={DEFAULT_FONT}>
-          Ped.
-        </text>
-      );
-    }
-    return (
-      <text textAnchor="middle" dominantBaseline="central" fill={color} fontSize={13} fontWeight={700} fontFamily={DEFAULT_FONT}>
-        ✳
-      </text>
-    );
-  }
-
-  const stateLabel = active ? label : "Drag from the note";
+  const id = React.useId();
+  const piano = profile === "piano";
+  const step = fingerStepPx ?? (piano ? 20 : 22);
+  const count = piano ? 5 : 4;
+  const glass = `url(#${id}-glass)`;
+  const gold = `url(#${id}-gold)`;
 
   return (
     <div
+      aria-hidden="true"
       style={{ left: `${leftPct}%`, top: `${topPct}%` }}
       className="opus-radial-pop pointer-events-none absolute z-40 select-none"
     >
-      <div className="relative" style={{ width: SIZE, height: SIZE }}>
-        <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} className="overflow-visible" aria-hidden="true">
-          <defs>
-            <filter id="opus-gesture-shadow" x="-30%" y="-30%" width="160%" height="160%">
-              <feDropShadow dx="0" dy="3" stdDeviation="4" floodColor="#000000" floodOpacity="0.35" />
-            </filter>
-            <radialGradient id="opus-gesture-beam" gradientUnits="userSpaceOnUse" cx={C} cy={C} r={FACE_R + 12}>
-              <stop offset="0.15" stopColor={GOLD} stopOpacity="0.1" />
-              <stop offset="1" stopColor={GOLD} stopOpacity="0.75" />
-            </radialGradient>
-          </defs>
-
-          {/* Dark backing so the targets read on any score; finger rulers extend as arms */}
-          <g filter="url(#opus-gesture-shadow)" fill="#1c1915">
-            <circle cx={C} cy={C} r={FACE_R} />
-            {rulerDirs.map((d) => {
-              const [vx] = DIR_VEC[d];
-              const x0 = vx > 0 ? C : C - rulerLen - 8;
-              return <rect key={`arm-${d}`} x={x0} y={C - 15} width={rulerLen + 8} height={30} rx={15} />;
-            })}
-          </g>
-
-          {/* Light from the note towards what letting go will write */}
-          {active && direction !== "idle" && !rulerDirs.includes(direction) && (
-            <path d={beam(DIR_ANGLE[direction], FACE_R)} fill="url(#opus-gesture-beam)" />
-          )}
-          {active && direction !== "idle" && rulerDirs.includes(direction) && fingerIndex && (
-            <rect
-              x={DIR_VEC[direction][0] > 0 ? C : C - reach}
-              y={C - 15}
-              width={reach}
-              height={30}
-              rx={15}
-              fill={GOLD}
-              fillOpacity={0.4}
-            />
-          )}
-
-          {/* Single-mark targets (bowings, thumb, pedal) drawn on paper chips in their ink */}
-          {chipDirs.map((d) => {
-            const [vx, vy] = DIR_VEC[d];
-            const isAct = active && direction === d;
+      <svg width="240" height="96" viewBox="-120 -48 240 96" className="overflow-visible">
+        <defs>
+          <linearGradient id={`${id}-glass`} x2="0" y2="1">
+            <stop stopColor={CANVAS} stopOpacity=".78" />
+            <stop offset="1" stopColor={CANVAS} stopOpacity=".95" />
+          </linearGradient>
+          <linearGradient id={`${id}-gold`} x2="0" y2="1">
+            <stop stopColor="#f3d28f" />
+            <stop offset="1" stopColor={GOLD} />
+          </linearGradient>
+        </defs>
+        <g className="opus-wheel-face">
+          {TARGETS.map(({ dir, angle, x, y }) => {
+            if (piano && dir === "left") return null;
+            const selected = active && direction === dir;
             return (
-              <g
-                key={d}
-                transform={`translate(${C + vx * CHIP_DIST}, ${C + vy * CHIP_DIST})`}
-                style={{ opacity: active && !isAct ? 0.45 : 1, transition: "opacity 100ms ease" }}
-              >
-                <g style={{ transform: isAct ? "scale(1.18)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
-                  <circle r={CHIP_R} fill={PAPER} stroke={GOLD} strokeWidth={isAct ? 2.5 : 0} />
-                  {glyph(d, inkFor(d))}
+              <g key={dir} fill={selected ? CANVAS : PAPER}>
+                <path d={SECTOR} transform={`rotate(${angle})`} fill={selected ? gold : glass} stroke={PAPER} strokeOpacity=".45" />
+                <g transform={`translate(${x} ${y})`}>
+                  {piano ? (
+                    <text textAnchor="middle" dominantBaseline="central" fontSize={dir === "up" ? 16 : 13} fontFamily={DEFAULT_FONT} fontStyle="italic" fontWeight={700}>
+                      {dir === "up" ? "✳" : "Ped."}
+                    </text>
+                  ) : dir === "up" ? (
+                    <path d="M-6-6H-3L1 3 5-6H6.5L.5 7H-1Z" />
+                  ) : dir === "down" ? (
+                    <path d="M-6 6V-6H6V6H4.5V-2.5H-4.5V6Z" />
+                  ) : (
+                    <g fill="none" stroke="currentColor" color={selected ? CANVAS : PAPER} strokeWidth="1.8">
+                      <ellipse cy="-1.5" rx="4.5" ry="5" />
+                      <path d="M0 3.5V8" />
+                    </g>
+                  )}
                 </g>
               </g>
             );
           })}
-
-          {/* Finger rulers: each number sits where the drag selects it */}
-          {rulerDirs.map((d) => {
-            const [vx] = DIR_VEC[d];
-            return Array.from({ length: fingerCount }).map((_, i) => {
-              const n = i + 1;
-              const at = DEAD_ZONE + step * (i + 0.5);
-              const isAct = active && direction === d && fingerIndex === n;
-              const dim = active && !isAct;
-              return (
-                <g
-                  key={`${d}-${n}`}
-                  transform={`translate(${C + vx * at}, ${C})`}
-                  style={{ opacity: dim ? 0.45 : 1, transition: "opacity 100ms ease" }}
-                >
-                  <g style={{ transform: isAct ? "scale(1.25)" : "scale(1)", transition: "transform 110ms cubic-bezier(0.22, 1, 0.36, 1)" }}>
-                    <circle r={STOP_R} fill={PAPER} stroke={GOLD} strokeWidth={isAct ? 2.5 : 0} />
-                    <text textAnchor="middle" dominantBaseline="central" fill={inkFor(d)} fontSize={12} fontWeight={700} fontFamily={fontFamily}>
-                      {n}
-                    </text>
+          {(piano ? ["left", "right"] : ["right"]).map((dir) => {
+            const sign = dir === "right" ? 1 : -1;
+            const selected = active && direction === dir && fingerIndex;
+            // Centre every numeral in its actual screen-pixel drag interval.
+            const at = (n: number) => sign * (DEAD_ZONE + step * (n - .5));
+            const width = count * step + 5;
+            return (
+              <g key={dir} textAnchor="middle" dominantBaseline="central" fontSize={15} fontWeight={600} fontFamily={fontFamily} fill={PAPER}>
+                <rect x={sign > 0 ? 12 : -12 - width} y="-14" width={width} height="28" rx="14" fill={glass} stroke={PAPER} strokeOpacity=".45" />
+                {Array.from({ length: count }, (_, i) => (
+                  <text key={i} x={at(i + 1)} opacity={selected ? .75 : 1}>{i + 1}</text>
+                ))}
+                {selected && (
+                  <g className="opus-wheel-finger" style={{ transform: `translateX(${at(selected)}px)` }}>
+                    <circle r={step / 2} fill={gold} />
+                    <text fill={CANVAS}>{selected}</text>
                   </g>
-                </g>
-              );
-            });
+                )}
+              </g>
+            );
           })}
-          {profile === "piano" &&
-            (["left", "right"] as Dir[]).map((d) => (
-              <text
-                key={`hand-${d}`}
-                x={C + DIR_VEC[d][0] * (rulerLen + 2)}
-                y={C - 19}
-                textAnchor="middle"
-                fill="#a8a29e"
-                fontSize={9}
-                fontWeight={600}
-                fontFamily="var(--font-inter), system-ui, sans-serif"
-              >
-                {d === "left" ? "LH" : "RH"}
-              </text>
-            ))}
-
-          {/* Open centre: the notehead stays visible */}
-          <circle cx={C} cy={C} r={DEAD_ZONE - 3} fill="none" stroke="rgba(212, 175, 106, 0.75)" strokeWidth={1.25} />
-
-          {/* Drag tether */}
-          {dist > 4 && (
-            <g>
-              <line x1={C} y1={C} x2={tipX} y2={tipY} stroke={active ? "#f3d28f" : "rgba(212, 175, 106, 0.6)"} strokeWidth={1.75} strokeLinecap="round" />
-              <circle cx={tipX} cy={tipY} r={active ? 4 : 3} fill={active ? "#f3d28f" : GOLD} stroke="#141210" strokeWidth={1.5} />
-            </g>
-          )}
-          <circle cx={C} cy={C} r={2} fill={GOLD} />
-        </svg>
-
-        {/* Result label under the wheel, clear of the staff above the note where marks go */}
+        </g>
+        <circle r="10" fill="none" stroke={CANVAS} strokeWidth="2.5" strokeOpacity=".5" />
+        <circle r="10" fill="none" stroke={GOLD} strokeWidth="1.5" />
+      </svg>
+      {(active || notePitch) && (
         <div
-          className="absolute left-1/2 flex h-8 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-[#1c1915] px-3.5 text-[13px] font-semibold shadow-[0_8px_24px_-8px_rgba(0,0,0,0.8)]"
-          style={{ top: labelAbove ? C - FACE_R - 42 : C + FACE_R + 10, color: active ? "#f3efe6" : "#a8a29e" }}
+          className="absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#161411]/90 px-2.5 py-1 text-xs font-medium text-[#f3efe6] shadow-md backdrop-blur-sm"
+          style={labelAbove ? { bottom: "105%" } : { top: "105%" }}
         >
-          {notePitch && (
-            <span className="tabular-nums text-[#e3c27d]">{notePitch}</span>
-          )}
-          {active && <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/40" style={{ backgroundColor: accentColor }} />}
-          <span>{stateLabel}</span>
+          {notePitch && <span className="tabular-nums text-[#e3c27d]">{notePitch}</span>}
+          {active && <><span className="size-2 rounded-full ring-1 ring-white/40" style={{ backgroundColor: accentColor }} />{label}</>}
         </div>
-      </div>
+      )}
     </div>
   );
 }
