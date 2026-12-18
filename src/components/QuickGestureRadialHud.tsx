@@ -53,11 +53,10 @@ export function QuickGestureRadialHud({
 
   return (
     <div
-      aria-hidden="true"
       style={{ left: `${leftPct}%`, top: `${topPct}%` }}
       className="opus-radial-pop pointer-events-none absolute z-40 select-none"
     >
-      <svg width="240" height="96" viewBox="-120 -48 240 96" className="overflow-visible">
+      <svg aria-hidden="true" width="240" height="96" viewBox="-120 -48 240 96" className="overflow-visible">
         <defs>
           <linearGradient id={`${id}-glass`} x2="0" y2="1">
             <stop stopColor={CANVAS} stopOpacity=".78" />
@@ -121,6 +120,7 @@ export function QuickGestureRadialHud({
       </svg>
       {(active || notePitch) && (
         <div
+          role="status"
           className="absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#161411]/90 px-2.5 py-1 text-xs font-medium text-[#f3efe6] shadow-md backdrop-blur-sm"
           style={labelAbove ? { bottom: "105%" } : { top: "105%" }}
         >
