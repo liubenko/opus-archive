@@ -18,83 +18,59 @@ export interface RailItem {
   onClick: () => void;
   badge?: React.ReactNode;
   disabled?: boolean;
-  /** Runs to the foot of the rail */
-  foot?: boolean;
 }
 
-function RailButton({ item }: { item: RailItem }) {
-  return (
-    <button
-      type="button"
-      onClick={item.onClick}
-      disabled={item.disabled}
-      aria-pressed={item.active}
-      title={item.hint}
-      className={`group flex w-16 flex-col items-center gap-1 rounded-2xl py-1.5 max-sm:w-full cursor-pointer disabled:cursor-default disabled:opacity-35 ${VFOCUS}`}
-    >
-      <span
-        className={`relative flex h-8 w-12 items-center justify-center rounded-full transition-colors duration-150 ${
-          item.active
-            ? "bg-[#f3efe6] text-[#161411]"
-            : "text-stone-300 group-hover:bg-white/[0.07] group-hover:text-stone-50 group-disabled:bg-transparent"
-        }`}
-      >
-        {item.icon}
-        {item.badge !== undefined && (
-          <span className="absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#d4af6a] px-1 text-[11px] font-semibold leading-none tabular-nums text-[#161411]">
-            {item.badge}
-          </span>
-        )}
-      </span>
-      <span
-        className={`max-w-full truncate text-[11px] font-medium leading-none transition-colors duration-150 ${
-          item.active ? "text-[#f3efe6]" : "text-stone-400 group-hover:text-stone-100"
-        }`}
-      >
-        {item.label}
-      </span>
-    </button>
-  );
-}
-
-/** Down the left side; along the bottom on phones */
+/** The writing tools use the top of the same rail. Keep navigation anchored below them. */
 export function ViewerRail({
-  items,
-  annotate,
+  items, annotate, children,
 }: {
   items: RailItem[];
   annotate: { onClick: () => void; unsaved: boolean; disabled: boolean; icon: React.ReactNode };
+  children?: React.ReactNode;
 }) {
   return (
-    <nav
-      aria-label="Score"
-      className="opus-viewer-fade flex shrink-0 items-center gap-1 max-sm:h-[60px] max-sm:gap-0 max-sm:px-1 sm:w-[76px] sm:flex-col sm:pb-3 sm:pt-1"
-    >
-      <button
-        type="button"
-        onClick={annotate.onClick}
-        disabled={annotate.disabled}
-        title="Write on the score: bowings, fingerings, pen and more"
-        className={`group flex w-16 flex-col items-center gap-1 rounded-2xl py-1 max-sm:w-auto max-sm:min-w-0 max-sm:flex-1 max-sm:py-1.5 sm:mb-3 cursor-pointer disabled:cursor-default disabled:opacity-35 ${VFOCUS}`}
+    <div className="opus-score-rail relative z-40 flex shrink-0 max-sm:h-[60px] sm:mb-2 sm:ml-2 sm:mt-2 sm:w-[52px] sm:flex-col sm:gap-2">
+      {children || (
+        <button
+          type="button"
+          onClick={annotate.onClick}
+          disabled={annotate.disabled}
+          aria-label="Annotate"
+          title="Annotate — write on the score"
+          className={`opus-score-glass flex shrink-0 flex-col items-center justify-center gap-1 rounded-2xl p-1.5 cursor-pointer disabled:cursor-default disabled:opacity-50 ${VFOCUS}`}
+        >
+          <span className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-[#d4af6a] text-[#161411] hover:bg-[#e3c27d]">
+            {annotate.icon}
+            {annotate.unsaved && <span role="img" aria-label="Marks not saved yet" className="absolute right-1 top-1 size-2 rounded-full bg-[#f3efe6] ring-2 ring-[#12110f]" />}
+          </span>
+        </button>
+      )}
+      <nav
+        aria-label="Score"
+        className={`opus-score-glass flex min-h-0 items-center gap-0.5 overflow-auto rounded-2xl p-1.5 [scrollbar-width:none] max-sm:flex-1 sm:mt-auto sm:shrink-0 sm:max-h-[44%] sm:flex-col ${children ? "max-sm:hidden" : ""} ${process.env.NODE_ENV === "development" ? "sm:mb-12" : ""}`}
       >
-        <span className="relative flex h-8 w-12 items-center justify-center rounded-full bg-[#d4af6a] text-[#161411] transition-colors duration-150 group-hover:bg-[#e3c27d] sm:h-12">
-          {annotate.icon}
-          {annotate.unsaved && (
-            <span
-              role="img"
-              aria-label="Marks not saved yet"
-              className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full bg-[#f3efe6] ring-2 ring-[#12110f]"
-            />
-          )}
-        </span>
-        <span className="text-[11px] font-medium leading-none text-stone-200">Annotate</span>
-      </button>
-      {items.map((item) => (
-        <div key={item.id} className={`max-sm:min-w-0 max-sm:flex-1 ${item.foot ? "sm:mt-auto" : ""}`}>
-          <RailButton item={item} />
-        </div>
-      ))}
-    </nav>
+        {items.map(item => (
+          <button
+            key={item.id}
+            type="button"
+            aria-label={item.label}
+            aria-description={item.hint}
+            title={`${item.label} — ${item.hint}`}
+            onClick={item.onClick}
+            disabled={item.disabled}
+            aria-pressed={item.active}
+            className={`relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-stone-300 hover:bg-white/10 aria-pressed:bg-[#d4af6a] aria-pressed:text-[#161411] disabled:cursor-default disabled:opacity-35 max-sm:flex-1 ${VFOCUS}`}
+          >
+            {item.icon}
+            {item.badge !== undefined && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#d4af6a] px-1 text-[11px] font-semibold tabular-nums text-[#161411]">
+                {item.badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </nav>
+    </div>
   );
 }
 
@@ -164,7 +140,7 @@ export function NowCapsule({
         aria-expanded={open}
         aria-haspopup="dialog"
         title="Go to a bar or section"
-        className={`flex h-11 min-w-0 items-center gap-3 pl-4 pr-3 text-left transition-colors duration-150 hover:bg-[#26221c] cursor-pointer ${CAPSULE} ${VFOCUS}`}
+        className={`opus-score-glass flex h-11 min-w-0 items-center gap-3 pl-4 pr-3 text-left transition-colors duration-150 hover:bg-[#26221c] cursor-pointer ${CAPSULE} ${VFOCUS}`}
       >
         {bar ? (
           <>
