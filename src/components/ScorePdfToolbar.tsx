@@ -627,7 +627,7 @@ export function ScorePdfToolbar({
   // Open beside its button, but never past the foot of the rail
   useLayoutEffect(() => {
     if (!flyout || !rootRef.current || !flyRef.current) return;
-    const rail = rootRef.current;
+    const rail = rootRef.current.parentElement ?? rootRef.current;
     const menu = flyRef.current;
     // Keep category buttons still when switching from the eight-row strings grid to a shorter one.
     const place = () => {
@@ -1039,13 +1039,13 @@ export function ScorePdfToolbar({
   return (
     <div
       ref={rootRef}
-      className="opus-writing-rail relative z-40 shrink-0 max-sm:h-[60px] sm:ml-2 sm:mb-2 sm:mt-1 sm:w-[52px]"
+      className="opus-writing-rail min-h-0 min-w-0 max-sm:flex-1 sm:shrink"
     >
       <div
         role="toolbar"
         aria-label="Writing tools"
         aria-orientation="vertical"
-        className="flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:rounded-2xl sm:bg-[#1c1915] sm:py-1.5"
+        className="opus-score-glass flex h-full items-center gap-0.5 overflow-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:px-2 sm:flex-col sm:rounded-2xl sm:py-1.5"
       >
         {toolButton({ id: "select", label: "Select and move", keys: "V", icon: <MousePointer2 className="h-5 w-5" aria-hidden />, on: held === "select", onClick: () => pick("select") })}
         {groupButton("draw")}
@@ -1104,7 +1104,7 @@ export function ScorePdfToolbar({
             open: flyout?.id === "fingerings",
             onClick: (e) => toggleFlyout("fingerings", e),
           })}
-        <span className="sm:mt-auto" />
+        <div className="flex sm:hidden">
         {onToggleCompare &&
           toolButton({
             id: "compare",
@@ -1129,8 +1129,8 @@ export function ScorePdfToolbar({
             onToggleLayers();
           },
         })}
-        {/* Leave the shortcut button clear of the Next.js development badge. */}
-        <span className={process.env.NODE_ENV === "development" ? "max-sm:hidden sm:mb-10" : "max-sm:hidden"}>
+        </div>
+        <span className="max-sm:hidden">
           {toolButton({
             id: "shortcuts",
             label: "Keyboard shortcuts",
@@ -1586,7 +1586,7 @@ export function ScorePdfToolbar({
       )}
 
       {guideSlot && guide && createPortal(
-        <div className="flex h-10 items-center justify-center gap-3 px-3 text-xs text-stone-300" aria-label="Writing guide" role="group">
+        <div className="opus-score-glass pointer-events-auto mx-auto flex h-10 w-fit max-w-full items-center justify-center gap-3 rounded-full px-3 text-xs text-stone-300" aria-label="Writing guide" role="group">
           <div key={tool} className="opus-tool-guide flex min-w-0 items-center gap-3">
             {tool === "gesture" ? (
               <>
@@ -1636,7 +1636,7 @@ export function ScorePdfToolbar({
 
       {capsuleSlot &&
         createPortal(
-          <div className={`opus-viewer-fade flex h-11 items-center gap-0.5 pl-1.5 pr-1 max-sm:gap-0 max-sm:pl-1 ${CAPSULE}`}>
+          <div className={`opus-score-glass opus-viewer-fade flex h-11 items-center gap-0.5 pl-1.5 pr-1 max-sm:gap-0 max-sm:pl-1 ${CAPSULE}`}>
             <button
               type="button"
               aria-haspopup="menu"

@@ -1191,7 +1191,7 @@ export function ScorePdfPreviewModal({
     const el = scrollContainerRef.current;
     const page = canvasRef.current?.getBoundingClientRect();
     if (!el || !page?.height) return;
-    const view = el.getBoundingClientRect();
+    const view = (scoreAreaRef.current ?? el).getBoundingClientRect();
     const room = view.height - footRef.current.h;
     const top = page.top - view.top + box.y0 * page.height;
     const bottom = page.top - view.top + box.y1 * page.height;
@@ -5852,7 +5852,7 @@ export function ScorePdfPreviewModal({
     const box = scrollContainerRef.current;
     if (!el || !box) return;
     const r = el.getBoundingClientRect();
-    const v = box.getBoundingClientRect();
+    const v = (scoreAreaRef.current ?? box).getBoundingClientRect();
     const foot = comparing ? 24 : 190;
     if (r.top < v.top + 24 || r.bottom > v.bottom - foot || r.left < v.left + 12 || r.right > v.right - 12)
       box.scrollBy({
@@ -6313,7 +6313,6 @@ export function ScorePdfPreviewModal({
       icon: <SlidersHorizontal className="h-5 w-5" aria-hidden />,
       active: panel === "view",
       onClick: () => togglePanel("view"),
-      foot: true,
     },
   ];
   // ---- What is being drawn right now, on every picture of that page ----
@@ -6543,18 +6542,19 @@ export function ScorePdfPreviewModal({
       aria-label={`Score: ${viewerTitle}`}
     >
       {/* Where you are, where the music is, how you look at it */}
-      <header className="relative z-40 flex h-[60px] shrink-0 items-center gap-2 px-2 md:gap-3 md:px-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+      <header className="opus-score-header relative z-[41] flex h-[60px] shrink-0 items-center gap-2 px-2 md:gap-3 md:px-3 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
         <div className={`flex min-w-0 flex-1 items-center gap-1 ${annotating ? "max-sm:hidden" : "max-sm:flex-none"}`}>
+          <div className="opus-score-glass flex h-11 min-w-0 items-center gap-1 rounded-full sm:pr-4">
           <VIcon label="Back to the work page" hint="Back to the work page (Esc)" onClick={closeViewer} className="!h-11 !w-11 max-md:!w-8">
             <ArrowLeft className="h-5 w-5" aria-hidden />
           </VIcon>
-          {annotating && openPartName && (
-            <span className="truncate font-serif text-[17px] text-[#f3efe6] lg:hidden" title={viewerTitle}>
+          {openPartName && (
+            <span className="truncate font-serif text-[17px] text-[#f3efe6] max-sm:hidden lg:hidden" title={viewerTitle}>
               {openPartName}
             </span>
           )}
           <div
-            className={`min-w-0 max-sm:hidden ${annotating && openPartName ? "max-lg:hidden" : ""}`}
+            className={`min-w-0 max-sm:hidden ${openPartName ? "max-lg:hidden" : ""}`}
             title={pdfFile ? `${pdfFile.name}. The file stays in your browser` : undefined}
           >
             <h1 className="truncate font-serif text-[17px] leading-tight text-[#f3efe6]">
@@ -6581,6 +6581,7 @@ export function ScorePdfPreviewModal({
                 <span>Checking the edition</span>
               )}
             </p>
+          </div>
           </div>
         </div>
 
@@ -6639,7 +6640,7 @@ export function ScorePdfPreviewModal({
 
         <div className="flex flex-none items-center justify-end gap-1.5 max-md:gap-0 sm:flex-1">
           {pdfDoc && (
-            <div className={`flex h-11 items-center p-1 ${CAPSULE}`}>
+            <div className={`opus-score-glass flex h-11 items-center p-1 ${CAPSULE}`}>
               <VIcon
                 label="Previous page"
                 hint="Previous page (←)"
@@ -6732,7 +6733,7 @@ export function ScorePdfPreviewModal({
               aria-expanded={openBarMenu === "more"}
               aria-haspopup="menu"
               onClick={() => setOpenBarMenu((m) => (m === "more" ? null : "more"))}
-              className={`!h-11 !w-11 ${openBarMenu === "more" ? "" : "bg-[#1c1915]"}`}
+              className={`!h-11 !w-11 ${openBarMenu === "more" ? "" : "opus-score-glass"}`}
             >
               <MoreHorizontal className="h-5 w-5" aria-hidden />
             </VIcon>
@@ -6921,8 +6922,31 @@ export function ScorePdfPreviewModal({
       </header>
 
       <div className="relative flex min-h-0 flex-1 max-sm:flex-col-reverse">
-        {(pdfDoc || (loadingPdf && pdfFile)) &&
-          (annotating && pdfDoc && !pencil.active ? (
+        {(pdfDoc || (loadingPdf && pdfFile)) && (
+          <ViewerRail
+            items={railItems.map(item => ({
+              ...item,
+              disabled: item.disabled || !ready,
+              onClick: () => {
+                // History and bar mapping operate on the reading copy.
+                if (annotating && (item.id === "history" || item.id === "bars")) {
+                  cleanup.setActive(false);
+                  setAnnotating(false);
+                }
+                item.onClick();
+              },
+            }))}
+            annotate={{
+              onClick: () => {
+                setPanel(p => p === "layers" || p === "view" ? p : null);
+                setAnnotating(true);
+              },
+              unsaved: unsavedPages > 0,
+              disabled: !ready || pencil.active || busyWithBars,
+              icon: <PenLine className="h-5 w-5" aria-hidden />,
+            }}
+          >
+          {annotating && pdfDoc && !pencil.active && (
             <ScorePdfToolbar
               capsuleSlot={capsuleSlot}
               guideSlot={guideSlot}
@@ -7053,20 +7077,9 @@ export function ScorePdfPreviewModal({
               )}
               onAiVerifyPassage={handleAiVerifyPassage}
             />
-          ) : (
-            <ViewerRail
-              items={railItems.map((i) => ({ ...i, disabled: i.disabled || !ready }))}
-              annotate={{
-                onClick: () => {
-                  setPanel((p) => (p === "layers" ? p : null));
-                  setAnnotating(true);
-                },
-                unsaved: unsavedPages > 0,
-                disabled: !ready || pencil.active || busyWithBars,
-                icon: <PenLine className="h-5 w-5" aria-hidden />,
-              }}
-            />
-          ))}
+          )}
+          </ViewerRail>
+        )}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           {pdfDoc && panel && (panel !== "bars" || barsOffered(barMap)) && (
@@ -7184,7 +7197,7 @@ export function ScorePdfPreviewModal({
         <div ref={scoreAreaRef} className="relative flex min-h-0 min-w-0 flex-1">
         <div
           ref={scrollContainerRef}
-          className="min-w-0 flex-1 overflow-auto p-2 sm:px-3 sm:pb-6 sm:pt-1"
+          className={`isolate min-w-0 flex-1 overflow-auto p-2 sm:px-3 sm:pb-16 sm:pt-2 ${pdfDoc ? "opus-paper-scroll" : ""} ${panel ? "opus-panel-open" : ""}`}
           onTouchStart={(e) => {
             if (annotating || e.touches.length !== 1) return;
             swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
@@ -7292,7 +7305,7 @@ export function ScorePdfPreviewModal({
               // Behind the opening until the page has arrived exactly here
               className={`mx-auto flex w-fit flex-col items-center ${opening ? "opacity-0" : ""}`}
               // Room to scroll every line clear of the bar at the foot
-              style={{ paddingBottom: foot.h ? foot.h + 20 : undefined }}
+              style={{ paddingBottom: foot.h ? Math.max(0, foot.h + 20 - (isPhone ? 0 : 40)) : undefined }}
             >
               {/* Clef and key of the page, and what was suggested for it (admin beta only) */}
               {noteRecognitionActive && annotating && (
@@ -7733,7 +7746,7 @@ export function ScorePdfPreviewModal({
         {/* The foot of the page: whatever is being worked on */}
         {pdfDoc && (
           <div className="pointer-events-none absolute inset-x-2 bottom-2 z-30 flex justify-center sm:inset-x-3 sm:bottom-3">
-            <div ref={setFootEl} className="flex max-w-full flex-col items-center gap-2">
+            <div ref={setFootEl} className={`flex ${annotating && !showComparison && hist === null ? "w-full max-w-xl" : "max-w-full"} flex-col items-center gap-2`}>
               {stampingLandmarkId !== null && (
                 <VFloatBar label="Placing a rehearsal mark" className="flex items-center gap-1">
                   <span className="px-3">
@@ -7788,6 +7801,9 @@ export function ScorePdfPreviewModal({
                     // Panels lie over the page on narrower windows; the options wait until they close
                     <div ref={setOptionsSlot} className={`flex max-w-full justify-center ${panel ? "max-lg:hidden" : ""}`} />
                   )}
+                  {annotating && hist === null && !showComparison && !busyWithBars && stampingLandmarkId === null && (
+                    <div ref={setGuideSlot} className="@container hidden w-full sm:block [@media(max-height:520px)]:!hidden" />
+                  )}
                   {hist !== null && !showComparison && !busyWithBars && !(annotating && isPhone) && (
                     <VFloatBar label="History of this part" className={`w-[680px] !px-1 !pb-0.5 !pt-1 ${panel ? "max-lg:hidden" : ""}`}>
                       {historyStrip()}
@@ -7839,9 +7855,6 @@ export function ScorePdfPreviewModal({
         )}
         </div>
 
-        {annotating && pdfDoc && !pencil.active && !cleanup.active && !showComparison && !busyWithBars && stampingLandmarkId === null && (
-          <div ref={setGuideSlot} className="@container hidden shrink-0 sm:block [@media(max-height:520px)]:!hidden" />
-        )}
         {pdfDoc && <BarMapEditDock state={barMap} />}
         {pdfDoc && <BarMapSyncDock state={barMap} />}
         {showComparison && compare && pdfDoc && (
