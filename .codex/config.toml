@@ -1,0 +1,4 @@
+# Codex settings for this repository. Codex loads them once the project is trusted.
+# Instructions for agents are in AGENTS.md; commands that need approval are in rules/opus.rules.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
