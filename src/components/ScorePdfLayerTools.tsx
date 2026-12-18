@@ -1,13 +1,12 @@
 "use client";
 
 import { Pipette } from "lucide-react";
-import { VButton, VFloatBar, VFOCUS } from "@/components/ScoreViewerUi";
-import { stampTime, type PhotoVersion } from "@/lib/pencil-history";
+import { VFOCUS, VSegmented } from "@/components/ScoreViewerUi";
+import { stampTime, type LayerSigns } from "@/lib/pencil-history";
 
-/** One colour for a whole layer, and the photo history of a pencilled one. */
+/** One colour for a whole layer, pencil or print for its signs, and the words and colours of a change. */
 
-/** Changes since the last photo. Kept out of the layer colours below so they can't be mistaken for one. */
-export const ADDED = "#15803d";
+/** The trace of something that is gone */
 export const ERASED = "#dc2626";
 
 export const LAYER_INKS: { color: string; name: string }[] = [
@@ -89,6 +88,32 @@ export function InkPicker({ value, onChange, label }: { value: string | null; on
   );
 }
 
+/** Recognised bowings and slurs as they were written, or as printed signs. The same switch wherever pencil is listed */
+export function SignSwitch({
+  as,
+  label,
+  disabled,
+  onChange,
+}: {
+  as: LayerSigns["as"];
+  label: string;
+  disabled?: boolean;
+  onChange: (print: boolean) => void;
+}) {
+  return (
+    <VSegmented<LayerSigns["as"]>
+      label={label}
+      value={as}
+      disabled={disabled}
+      options={[
+        { value: "pencil", label: "Pencil" },
+        { value: "printed", label: "Printed signs" },
+      ]}
+      onChange={(v) => v !== as && onChange(v === "printed")}
+    />
+  );
+}
+
 export const shortDate = (stamp: string) => {
   const d = new Date(stampTime(stamp));
   return d.toLocaleDateString(undefined, {
@@ -98,94 +123,37 @@ export const shortDate = (stamp: string) => {
   });
 };
 
-const pageList = (p: number[]) => `page${p.length > 1 ? "s" : ""} ${[...p].sort((a, b) => a - b).join(", ")}`;
+/** The colours of a change off the page: new is green, gone is a red outline, changed is both */
+export function ChangeDot({ kind }: { kind: "added" | "erased" | "changed" }) {
+  return (
+    <span
+      className={`h-2 w-2 shrink-0 rounded-full ${kind === "erased" ? "border border-dashed border-[#f87171]" : "bg-[#4ade80]"} ${
+        kind === "changed" ? "shadow-[0_0_0_1.5px_#1c1915,0_0_0_2.5px_#f87171]" : ""
+      }`}
+      aria-hidden
+    />
+  );
+}
 
-/** "6 added, 2 erased", with the colours they have on the page */
-export function ChangeCount({ added, erased }: { added: number; erased: number }) {
-  if (added + erased === 0) return <span>No changes</span>;
+/** "6 new, 2 changed, 1 gone", with the colours they have on the page */
+export function ChangeCount({ added, erased, changed = 0 }: { added: number; erased: number; changed?: number }) {
+  if (added + erased + changed === 0) return <span>No changes</span>;
   return (
     <span className="inline-flex items-center gap-2.5 tabular-nums">
-      {added > 0 && (
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "#4ade80" }} aria-hidden />
-          {added} added
-        </span>
-      )}
-      {erased > 0 && (
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full border border-dashed border-[#f87171]" aria-hidden />
-          {erased} erased
-        </span>
+      {(
+        [
+          ["added", added, "new"],
+          ["changed", changed, "changed"],
+          ["erased", erased, "gone"],
+        ] as const
+      ).map(([kind, n, word]) =>
+        n > 0 ? (
+          <span key={kind} className="inline-flex items-center gap-1.5">
+            <ChangeDot kind={kind} />
+            {n} {word}
+          </span>
+        ) : null
       )}
     </span>
-  );
-}
-
-export function PhotoHistory({
-  label = "Photos",
-  versions,
-  open,
-  onOpen,
-}: {
-  label?: string | null;
-  /** Newest first */
-  versions: PhotoVersion[];
-  /** Stamp of the version on the page */
-  open: string | null;
-  onOpen: (version: PhotoVersion | null) => void;
-}) {
-  return (
-    <div>
-      {label && <div className="text-xs text-stone-400">{label}</div>}
-      <ul className="-mx-3 mt-0.5 max-h-60 overflow-y-auto">
-        {versions.map((v) => (
-          <li key={v.stamp}>
-            <button
-              type="button"
-              aria-pressed={open === v.stamp}
-              onClick={() => onOpen(open === v.stamp ? null : v)}
-              className={`flex min-h-10 w-full flex-wrap items-center justify-between gap-x-3 rounded-xl px-3 py-2 text-left text-xs transition-colors duration-150 cursor-pointer ${VFOCUS} ${
-                open === v.stamp ? "bg-white/[0.12] text-[#f3efe6]" : "text-stone-300 hover:bg-white/[0.06]"
-              }`}
-            >
-              <span className="text-[13px] font-medium">{shortDate(v.stamp)}</span>
-              {v.changedPages.length > 0 ? (
-                <ChangeCount added={v.added} erased={v.erased} />
-              ) : (
-                <span className="text-stone-400">First photo of {pageList(v.firstPages)}</span>
-              )}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** Over the score while a photo version is on it */
-export function VersionPill({
-  version,
-  latest,
-  here,
-  onClose,
-}: {
-  version: PhotoVersion;
-  latest: boolean;
-  /** What changed on the open page */
-  here: { added: number; erased: number; first: boolean };
-  onClose: () => void;
-}) {
-  return (
-    <VFloatBar label="Photo version" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
-      <span role="status" className="inline-flex flex-wrap items-center gap-x-3 pl-3.5">
-        <span className="font-medium text-stone-100">
-          {latest ? `Changes on ${shortDate(version.stamp)}` : `The page on ${shortDate(version.stamp)}`}
-        </span>
-        {here.first ? <span className="text-stone-400">First photo</span> : <ChangeCount added={here.added} erased={here.erased} />}
-      </span>
-      <VButton size="sm" kind="soft" onClick={onClose}>
-        {latest ? "Hide changes" : "Back to now"}
-      </VButton>
-    </VFloatBar>
   );
 }

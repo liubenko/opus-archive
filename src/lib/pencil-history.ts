@@ -1,11 +1,10 @@
 /**
- * The history of a pencilled page. Every mark lifted from a photo remembers the photo it first
- * appeared in (`takenOn`) and, once rubbed out, the photo it was gone from (`erasedOn`), so any
- * earlier state of the page can be shown again and no second copy of it is stored.
+ * Photos of a pencilled page. Every mark lifted from one remembers the photo it first appeared in
+ * (`takenOn`) and, once rubbed out, the photo it was gone from (`erasedOn`). `mark-history.ts` reads
+ * them back, together with what was changed in the app.
  *
  *  - `reviewPhoto` compares a new photo with what is stored: what is new, what is gone.
  *  - `composePage` turns that, plus the reader's corrections, into the page to store.
- *  - `marksAt` / `historyOf` read it back.
  *
  * A recognised bowing or slur can stand on the page as a printed sign; its handwriting stays with
  * it (`written`) so it can be compared with the next photo and turned back.
@@ -19,17 +18,17 @@ export const PENCIL_INK = "#b45f06";
 export const PENCIL_RED = "#c81e1e";
 
 /** Photos this close together show the same state of the page */
-const SAME_SITTING = 30 * 60 * 1000;
+export const SAME_SITTING = 30 * 60 * 1000;
 
 /** On the page now, as opposed to kept for its history */
-export const isCurrent = (m: OverlayMark) => !m.erasedOn && !m.leftOut;
+export const isCurrent = (m: OverlayMark) => !m.erasedOn && !m.leftOut && !m.gone;
 
 const fromPhoto = (m: OverlayMark) => Boolean(m.takenOn);
 
 export const stampTime = (stamp: string) =>
   new Date(/^\d{4}-\d{2}-\d{2}$/.test(stamp) ? `${stamp}T12:00:00` : stamp).getTime();
 
-const sameSitting = (a: string | undefined, b: string | undefined) =>
+export const sameSitting = (a: string | undefined, b: string | undefined) =>
   Boolean(a && b && Math.abs(stampTime(a) - stampTime(b)) <= SAME_SITTING);
 
 // ---- Handwriting and its printed sign ----
@@ -49,13 +48,24 @@ export function toPrinted(m: OverlayMark, as: PrintedSign | undefined = m.printe
   return { ...rest, ...as, color: ink.color, written: ink };
 }
 
-/** The same mark as it was written. The sign it stood for is remembered. */
+/** The same mark as it was written. The sign it stood for is remembered, the way the reader left it. */
 export function toPencil(m: OverlayMark): OverlayMark {
   if (!m.written || !isBowSign(m.type)) return m;
-  const { written, type, curveHeight, curveShift: _s, anchorY: _a, anchorY2: _b, anchorOffset: _o, scale: _sc, ...rest } = m;
+  const { written, type, curveHeight, curveShift, anchorY, anchorY2, anchorOffset, scale, ...rest } = m;
   const printed: PrintedSign = { type, x: m.x, y: m.y };
-  if (type === "slur") Object.assign(printed, { x2: m.x2, y2: m.y2, curveHeight });
+  if (scale !== undefined) printed.scale = scale;
+  if (type === "slur") Object.assign(printed, { x2: m.x2, y2: m.y2, curveHeight, curveShift, anchorY, anchorY2, anchorOffset });
   return { ...rest, ...written, type: "pencil", printed };
+}
+
+/** Pencil that was moved by this much takes the sign it was read as along */
+export function moveSign({ printed }: OverlayMark, dx: number, dy: number): Pick<OverlayMark, "printed"> {
+  if (!printed) return {};
+  const by = (v: number | undefined, d: number) => (v === undefined ? undefined : v + d);
+  const { x, y, x2, y2, anchorY, anchorY2 } = printed;
+  return {
+    printed: { ...printed, x: x + dx, y: y + dy, x2: by(x2, dx), y2: by(y2, dy), anchorY: by(anchorY, dy), anchorY2: by(anchorY2, dy) },
+  };
 }
 
 const isBowSign = (t: string): t is BowSign => t === "down_bow" || t === "up_bow" || t === "slur";
@@ -230,14 +240,15 @@ export function reviewPhoto({
     // Rubbed out in an earlier photo: history, whatever this one shows
     if (m.erasedOn && !(retake && sameSitting(m.erasedOn, stamp))) continue;
     const { alone, total, covered } = split(r, seenWide);
-    if (m.leftOut) {
+    // Not a marking, or changed or removed in the app: it is still on the paper, which is no news
+    if (m.leftOut || (m.gone && !m.erasedOn)) {
       out.push(widen(r));
       continue;
     }
     const erased = covered < 0.75 && gone(alone, total);
     // In a retake, something that looked erased a moment ago needs to be seen to be back
     const there = m.erasedOn ? covered >= 0.75 : !erased;
-    const { erasedOn: _e, ...mark } = m;
+    const { erasedOn: _e, gone: _g, ...mark } = m;
     items.push({ id: m.id, state: there ? (since ? "same" : "first") : "erased", mark, fresh: false, leftOut: false });
     (there ? kept : rubbed).push(widen(r));
   }
@@ -346,6 +357,26 @@ export function shown(i: ReviewItem, c: ReviewChoices, aspect: number): OverlayM
   return c.print || i.mark.written ? toPrinted({ ...pencil, printed: as }) : { ...pencil, printed: as };
 }
 
+/** A mark as the sign the reader names; null = plain pencil, also when the rest of its layer is printed */
+export function asSign(m: OverlayMark, sign: BowSign | null, aspect: number): OverlayMark {
+  if (!inkOf(m)) return m;
+  const pencil = toPencil(m);
+  return sign ? toPrinted(pencil, signAs(pencil, sign, aspect)) : withoutSign(pencil);
+}
+
+/** The recognised signs of a layer, and how they are shown */
+export interface LayerSigns {
+  /** "24 down-bows and 18 slurs" */
+  found: string;
+  as: "pencil" | "printed" | "mixed";
+}
+export function signsIn(marks: OverlayMark[]): LayerSigns | null {
+  const own = marks.filter((m) => isCurrent(m) && inkOf(m) && signOf(m));
+  if (own.length === 0) return null;
+  const printed = own.filter((m) => m.written).length;
+  return { found: countSigns(own.map(signOf)), as: printed === 0 ? "pencil" : printed === own.length ? "printed" : "mixed" };
+}
+
 /** Plain pencil that is no longer offered as a sign */
 export const withoutSign = ({ printed: _p, ...m }: OverlayMark): OverlayMark => m;
 
@@ -396,81 +427,11 @@ export function rememberDeleted(before: OverlayMark[], after: OverlayMark[]): Ov
   return [...after, ...lost.map((m) => (isCurrent(m) ? { ...toPencil(m), leftOut: true } : m))];
 }
 
-// ---- Reading the history back ----
-
 /** Every photo of one page, oldest first; photos of one sitting count once */
 function stamps(marks: OverlayMark[]): string[] {
   const all = marks.flatMap((m) => [m.takenOn, m.erasedOn]).filter((s): s is string => Boolean(s));
   const sorted = [...new Set(all)].sort((a, b) => stampTime(a) - stampTime(b));
   return sorted.filter((s, i) => i === 0 || !sameSitting(sorted[i - 1], s));
-}
-
-export interface PhotoVersion {
-  stamp: string;
-  /** Last moment that still belongs to this version */
-  until: number;
-  added: number;
-  erased: number;
-  /** Pages photographed for the first time */
-  firstPages: number[];
-  /** Pages where something was added or erased */
-  changedPages: number[];
-}
-
-/** The photo sessions of a layer, newest first */
-export function historyOf(pages: Record<number, { marks: OverlayMark[] }>): PhotoVersion[] {
-  const all = Object.values(pages).flatMap((p) => p.marks.filter(fromPhoto));
-  const times = [...new Set(all.flatMap((m) => [m.takenOn, m.erasedOn]).filter((s): s is string => Boolean(s)))].sort(
-    (a, b) => stampTime(a) - stampTime(b)
-  );
-  const out: PhotoVersion[] = [];
-  for (const s of times) {
-    const v = out[out.length - 1];
-    if (v && stampTime(s) - v.until <= SAME_SITTING) v.until = stampTime(s);
-    else out.push({ stamp: s, until: stampTime(s), added: 0, erased: 0, firstPages: [], changedPages: [] });
-  }
-  for (const [n, p] of Object.entries(pages)) {
-    const own = p.marks.filter(fromPhoto);
-    if (own.length === 0) continue;
-    const start = Math.min(...own.map((m) => stampTime(m.takenOn as string)));
-    for (const v of out) {
-      const within = (s?: string) => Boolean(s && stampTime(s) >= stampTime(v.stamp) && stampTime(s) <= v.until);
-      const first = start >= stampTime(v.stamp) && start <= v.until;
-      if (first) v.firstPages.push(Number(n));
-      const added = first ? 0 : own.filter((m) => !m.leftOut && within(m.takenOn)).length;
-      const erased = own.filter((m) => within(m.erasedOn)).length;
-      v.added += added;
-      v.erased += erased;
-      if (added + erased > 0) v.changedPages.push(Number(n));
-    }
-  }
-  return out.reverse();
-}
-
-export type Look = "added" | "erased" | null;
-
-/**
- * A page's marks as they were after one photo session, with what that session changed.
- * Without a version: the page as it is now. `pencil`: show the handwriting, not the printed signs.
- */
-export function marksAt(marks: OverlayMark[], version: PhotoVersion | null, pencil = false): { mark: OverlayMark; look: Look }[] {
-  const own = marks.filter(fromPhoto);
-  const start = own.length ? Math.min(...own.map((m) => stampTime(m.takenOn as string))) : 0;
-  const out: { mark: OverlayMark; look: Look }[] = [];
-  for (const m of marks) {
-    if (m.leftOut) continue;
-    let look: Look = null;
-    if (version && m.takenOn) {
-      const from = stampTime(version.stamp);
-      const on = stampTime(m.takenOn);
-      const off = m.erasedOn ? stampTime(m.erasedOn) : Infinity;
-      if (on > version.until || off < from) continue;
-      if (off <= version.until) look = "erased";
-      else if (on >= from && start < from) look = "added";
-    } else if (m.erasedOn) continue;
-    out.push({ mark: pencil ? toPencil(m) : m.erasedOn && m.wasPrinted ? toPrinted(m) : m, look });
-  }
-  return out;
 }
 
 /** "24 down-bows, 31 up-bows and 18 slurs"; empty when there are none */

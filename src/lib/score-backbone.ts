@@ -57,8 +57,9 @@ export type OverlayMarkType =
 export const countMarks = (marks: unknown[]): number =>
   marks.filter((m) => {
     const o = m as Partial<OverlayMark> | null;
-    return !o?.erasedOn && !o?.leftOut;
+    return !o?.erasedOn && !o?.leftOut && !o?.gone;
   }).length;
+export const countStrokes = (strokes: unknown[]): number => strokes.filter((s) => !(s as Partial<OverlayStroke> | null)?.gone).length;
 
 /** A bow sign (its centre) or a slur (both ends and its curve), as read from handwriting */
 export interface PrintedSign {
@@ -68,6 +69,12 @@ export interface PrintedSign {
   x2?: number;
   y2?: number;
   curveHeight?: number;
+  /** How the reader had adjusted the printed sign, kept while it is shown as pencil */
+  curveShift?: number;
+  scale?: number;
+  anchorY?: number;
+  anchorY2?: number;
+  anchorOffset?: number;
 }
 
 /** The handwriting a printed sign was made from: its box, outline and colour */
@@ -120,6 +127,12 @@ export interface OverlayMark {
   erasedOn?: string;
   /** The reader said this is not a marking (a stamp, a crease), so later photos leave it out too (always `pencil`) */
   leftOut?: boolean;
+  /** When it got into the app: written there, or with its photo (ISO time). Set when the page is stored */
+  since?: string;
+  /** When it became what it is now in the app. What it was before is kept as a mark of its own, `gone` at that time */
+  changedOn?: string;
+  /** Kept for the history only: when it was removed or changed in the app, or the photo without it arrived */
+  gone?: string;
   /** Pencil that was recognised as a sign, so it can be shown as a printed one */
   printed?: PrintedSign;
   /** Erased pencil that was shown as its printed sign */
@@ -142,6 +155,9 @@ export interface OverlayStroke {
   opacity?: number;
   /** Polyline/pressure points: [x, y] or [x, y, pressure (0..1)] */
   points: ([number, number] | [number, number, number])[];
+  /** When it was drawn and, kept for the history only, removed (ISO time). Set when the page is stored */
+  since?: string;
+  gone?: string;
 }
 
 export interface PageFingerprint {

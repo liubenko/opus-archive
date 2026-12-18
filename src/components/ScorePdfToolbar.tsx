@@ -43,6 +43,8 @@ import {
   VSwitch,
   WELL,
 } from "@/components/ScoreViewerUi";
+import { SignIcon, SIGNS } from "@/components/ScorePdfPencil";
+import type { BowSign } from "@/lib/pencil-signs";
 import {
   DYNAMIC_FONT_FAMILY,
   HIGHLIGHTER_INKS,
@@ -160,8 +162,10 @@ interface ScorePdfToolbarProps {
   /** Opens the finder for printed slurs, fingerings and bowings */
   onCleanUp: () => void;
   onFlipSelectedBowings: () => void;
-  /** Set when the selection has printed signs made from pencil */
-  onSelectedToPencil?: () => void;
+  /** Set when the selection has pencil from a photo, as handwriting or as printed signs */
+  selectedPencil: SelectedPencil | null;
+  /** Shows it as this sign, as the one it was recognised as, or as pencil */
+  onSelectedAs: (sign: BowSign | "recognised" | null) => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
   // Pitch audio preview & Cello algorithmic fingering suggestions (Admin Beta)
@@ -180,6 +184,16 @@ interface ScorePdfToolbarProps {
   aiReadingPassage: boolean;
   canAiVerifySelection: boolean;
   onAiVerifyPassage: () => void;
+}
+
+/** The selected marks that were lifted off a photo */
+export interface SelectedPencil {
+  /** One mark, or several unrecognised ones: they can be told which sign they are */
+  one: boolean;
+  /** How it is shown: as this sign, or as pencil (null) */
+  now: BowSign | null;
+  canPrint: boolean;
+  canWrite: boolean;
 }
 
 /** Keyboard shortcuts handled by ScorePdfPreviewModal (and "?" here). */
@@ -448,7 +462,8 @@ export function ScorePdfToolbar({
   selectedHasBowings,
   onCleanUp,
   onFlipSelectedBowings,
-  onSelectedToPencil,
+  selectedPencil,
+  onSelectedAs,
   onDuplicateSelected,
   onDeleteSelected,
   noteRecognitionBetaEnabled,
@@ -741,17 +756,41 @@ export function ScorePdfToolbar({
         return selectedCount ? (
           <>
             <span className="px-3 font-medium tabular-nums text-stone-100">{selectedCount} selected</span>
-            {selectedHasBowings && (
+            {selectedHasBowings && !selectedPencil?.one && (
               <VButton size="sm" onClick={onFlipSelectedBowings} title="Turn every selected down-bow into an up-bow and back">
                 <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden />
                 Flip bowings
               </VButton>
             )}
-            {onSelectedToPencil && (
-              <VButton size="sm" onClick={onSelectedToPencil} title="Show the handwriting this sign was made from instead">
-                Back to pencil
-              </VButton>
-            )}
+            {selectedPencil &&
+              (selectedPencil.one ? (
+                <div role="group" aria-label="What this mark is" className="flex items-center">
+                  {SIGNS.map(({ sign, name }) => (
+                    <VIcon key={sign} label={name} active={selectedPencil.now === sign} aria-pressed={selectedPencil.now === sign} onClick={() => onSelectedAs(sign)}>
+                      <SignIcon sign={sign} />
+                    </VIcon>
+                  ))}
+                  <VButton size="sm" active={selectedPencil.now === null} onClick={() => onSelectedAs(null)} title="Show it as it was written">
+                    Pencil
+                  </VButton>
+                  <span className="flex max-sm:hidden">
+                    <VSep />
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {selectedPencil.canPrint && (
+                    <VButton size="sm" onClick={() => onSelectedAs("recognised")} title="Show the bowings and slurs recognised in this pencil">
+                      Printed signs
+                    </VButton>
+                  )}
+                  {selectedPencil.canWrite && (
+                    <VButton size="sm" onClick={() => onSelectedAs(null)} title="Show the handwriting these signs were made from">
+                      Pencil
+                    </VButton>
+                  )}
+                </>
+              ))}
             <VButton size="sm" onClick={onDuplicateSelected} title="Duplicate (⌘D)">
               <Copy className="h-3.5 w-3.5" aria-hidden />
               Duplicate
