@@ -6,7 +6,8 @@ import { toRoman } from "@/components/ScorePdfBarMap";
 import { shortDate } from "@/components/ScorePdfLayerTools";
 import { VButton, VFOCUS, VIcon, VSegmented, WELL } from "@/components/ScoreViewerUi";
 import type { PageFit } from "@/components/ScorePdfPencil";
-import { findCachedPdfInLocalVault, savePdfToLocalVault } from "@/lib/pdf-local-vault";
+import { findScore } from "@/lib/find-score";
+import { savePdfToLocalVault } from "@/lib/pdf-local-vault";
 import { notationInEdition, readPdfFit } from "@/lib/pdf-fit";
 import { analyzePdfPageNotation, type PageNotationMap } from "@/lib/pdf-note-snap";
 import { restGroup, type BarBox, type BarMeasure, type ScoreBarMapRow } from "@/lib/score-bar-map";
@@ -447,6 +448,8 @@ export function ComparePanel({
 
   // ---- The PDFs ----
   const shownParts = useMemo(() => parts.filter((p) => mapsOf(p.fileId)[movement]?.bars.length), [parts, mapsOf, movement]);
+  /** Checks a PDF that wasn't saved yet before it is used */
+  const pickRef = useRef<(part: ComparePart, file: File) => Promise<void>>(async () => {});
   const addSource = useCallback(async (part: ComparePart, file: File) => {
     const opened = await openPdf(file);
     if (!alive.current) {
@@ -471,20 +474,24 @@ export function ComparePanel({
       asked.current.add(key);
       void (async () => {
         try {
-          const file = await findCachedPdfInLocalVault({
+          const found = await findScore({
             scoreFileId: part.fileId,
             imslpFileId: part.imslpFileId,
             sha256: part.sha256,
             fileName: part.fileName,
+            workId,
           });
-          if (file) await addSource(part, file);
-          else if (alive.current) setSources((prev) => ({ ...prev, [part.fileId]: "missing" }));
+          if (found?.from === "saved") await addSource(part, found.file);
+          else if (alive.current) {
+            setSources((prev) => ({ ...prev, [part.fileId]: "missing" }));
+            if (found) await pickRef.current(part, found.file);
+          }
         } catch {
           if (alive.current) setSources((prev) => ({ ...prev, [part.fileId]: "missing" }));
         }
       })();
     }
-  }, [shownParts, openFileId, addSource]);
+  }, [shownParts, openFileId, addSource, workId]);
 
   const pickFor = async (part: ComparePart, file: File) => {
     setProblem(null);
@@ -497,12 +504,13 @@ export function ComparePanel({
         setProblem(`${file.name} isn't the ${part.label} PDF these bars were mapped on.`);
         return;
       }
-      await savePdfToLocalVault(file, { workId, scoreFileId: part.fileId, imslpFileId: part.imslpFileId, imslpFilename: part.fileName });
+      await savePdfToLocalVault(file, { workId, scoreFileId: part.fileId, imslpFileId: part.imslpFileId, imslpFilename: part.fileName, label: part.label });
       await addSource(part, file);
     } catch {
       setProblem(`Couldn't open ${file.name}.`);
     }
   };
+  pickRef.current = pickFor;
 
   const sourceOf = (fileId: number) => (fileId === openFileId ? openSource : sources[fileId]);
 

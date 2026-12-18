@@ -53,6 +53,8 @@ import {
 import type { CuratorWork } from "@/lib/program-curator";
 import { ProgramCoPilotPanel } from "./ProgramCoPilotPanel";
 import { MusicianOnboardingModal } from "./MusicianOnboardingModal";
+import { MyScores } from "./MyScores";
+import { listLocalVaultEntries } from "@/lib/pdf-local-vault";
 import {
   getProfileInitials,
   getRoleLabel,
@@ -212,8 +214,14 @@ export function MusicianStudio() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "repertoire" | "practice" | "programs" | "layers" | "reflections"
+    "repertoire" | "practice" | "programs" | "scores" | "layers" | "reflections"
   >("repertoire");
+  /** Saved on this device, so known without signing in */
+  const [savedScores, setSavedScores] = useState(0);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "scores") setActiveTab("scores");
+    void listLocalVaultEntries().then((list) => setSavedScores(list.length));
+  }, []);
   const [toast, setToast] = useState<string | null>(null);
 
   // Musician Profile & Onboarding state (Phase 18)
@@ -1126,7 +1134,8 @@ export function MusicianStudio() {
 
   if (!user) {
     return (
-      <div className="max-w-md mx-auto px-4 py-14 sm:py-20">
+      <>
+        <div className="max-w-md mx-auto px-4 py-14 sm:py-20">
         <div className="bg-white dark:bg-[#191714] rounded-3xl border border-stone-200 dark:border-stone-800 p-8 shadow-sm space-y-6">
           <div className="space-y-2 text-center">
             <div className="w-12 h-12 rounded-2xl bg-[#1a1816] dark:bg-[#d4af6a] text-[#e8d5b0] dark:text-[#11100e] flex items-center justify-center mx-auto">
@@ -1230,7 +1239,13 @@ export function MusicianStudio() {
             </button>
           </form>
         </div>
-      </div>
+        </div>
+        {(savedScores > 0 || activeTab === "scores") && (
+          <div className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
+            <MyScores onCount={setSavedScores} />
+          </div>
+        )}
+      </>
     );
   }
 
@@ -1450,6 +1465,19 @@ export function MusicianStudio() {
         >
           <BookOpen className="w-4 h-4" />
           Recital Programs ({programs.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("scores")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            activeTab === "scores"
+              ? "bg-[#1a1816] dark:bg-[#f3efe6] text-white dark:text-[#11100e]"
+              : "text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
+          }`}
+        >
+          <FileMusic className="w-4 h-4" />
+          My Scores ({savedScores})
         </button>
 
         <button
@@ -2622,6 +2650,9 @@ export function MusicianStudio() {
           )}
         </div>
       )}
+
+      {/* PDFs saved on this device */}
+      {activeTab === "scores" && <MyScores onCount={setSavedScores} />}
 
       {/* TAB 4: MY SCORE OVERLAY LAYERS */}
       {activeTab === "layers" && (
